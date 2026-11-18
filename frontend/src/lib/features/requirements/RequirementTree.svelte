@@ -1,8 +1,8 @@
 <script>
-  import IconChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
   import IconArrowsMoveVertical from '@tabler/icons-svelte-runes/icons/arrows-move-vertical';
   import Lozenge from '../../components/Lozenge.svelte';
   import StateDisplay from '../../components/StateDisplay.svelte';
+  import TreeView from '../../components/TreeView.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { requirementStatusLozenge } from './requirementStatuses.js';
 
@@ -40,11 +40,18 @@
     return { childrenByParent, roots };
   });
 
+  // Flatten to the display order the shared TreeView expects, skipping the
+  // children of collapsed nodes.
   const visibleNodes = $derived.by(() => {
     const out = [];
     const walk = (requirement, depth) => {
       const children = tree.childrenByParent.get(requirement.page_id) ?? [];
-      out.push({ requirement, depth, hasChildren: children.length > 0 });
+      out.push({
+        ...requirement,
+        id: requirement.page_id,
+        depth,
+        hasChildren: children.length > 0,
+      });
       if (children.length > 0 && !collapsed.has(requirement.page_id)) {
         for (const child of children) walk(child, depth + 1);
       }
@@ -53,10 +60,14 @@
     return out;
   });
 
-  function toggle(pageId) {
+  const expandedIds = $derived(
+    new Set([...tree.childrenByParent.keys()].filter((pageId) => !collapsed.has(pageId)))
+  );
+
+  function toggle(ctx) {
     const next = new Set(collapsed);
-    if (next.has(pageId)) next.delete(pageId);
-    else next.add(pageId);
+    if (next.has(ctx.key)) next.delete(ctx.key);
+    else next.add(ctx.key);
     collapsed = next;
   }
 </script>
@@ -70,114 +81,56 @@
     description={t('requirements.emptyDescription')}
   />
 {:else}
-  <ul class="requirement-tree" data-testid="requirement-tree">
-    {#each visibleNodes as node (node.requirement.page_id)}
-      <li class="requirement-tree__node">
-        <div
-          class="requirement-tree__row"
-          style="padding-left: calc(0.5rem + {node.depth} * 1.25rem)"
-          data-testid="requirement-tree-row"
-          data-page-id={node.requirement.page_id}
+  <TreeView
+    nodes={visibleNodes}
+    {expandedIds}
+    testId="requirement-tree"
+    rowTestid={(ctx) => `requirement-tree-row`}
+    rowClass={() => 'requirement-tree__row'}
+    baseIndent={0.5}
+    indentStep={1.25}
+    toggleTestid="requirement-tree-toggle"
+    onToggle={toggle}
+    rowAttrs={(ctx) => ({ 'data-page-id': ctx.key })}
+  >
+    {#snippet content(ctx)}
+      <button
+        type="button"
+        class="requirement-tree__main"
+        data-testid="requirement-tree-open"
+        onclick={() => onSelect(ctx.node)}
+      >
+        <Lozenge color="blue">{ctx.node.key}</Lozenge>
+        <span class="requirement-tree__title">{ctx.node.page_title}</span>
+        <Lozenge color={requirementStatusLozenge(ctx.node.status)}>
+          {t(`requirements.status.${ctx.node.status}`)}
+        </Lozenge>
+      </button>
+    {/snippet}
+    {#snippet actions(ctx)}
+      {#if canEdit}
+        <button
+          type="button"
+          class="requirement-tree__move"
+          title={t('common.move')}
+          aria-label={t('common.move')}
+          data-testid="requirement-tree-move"
+          onclick={() => onMove(ctx.node)}
         >
-          {#if node.hasChildren}
-            <button
-              type="button"
-              class="requirement-tree__toggle"
-              aria-label={collapsed.has(node.requirement.page_id)
-                ? t('common.expand')
-                : t('common.collapse')}
-              aria-expanded={!collapsed.has(node.requirement.page_id)}
-              data-testid="requirement-tree-toggle"
-              onclick={() => toggle(node.requirement.page_id)}
-            >
-              <IconChevronRight
-                size={14}
-                class={collapsed.has(node.requirement.page_id) ? '' : 'is-expanded'}
-              />
-            </button>
-          {:else}
-            <span class="requirement-tree__toggle-spacer" aria-hidden="true"></span>
-          {/if}
-
-          <button
-            type="button"
-            class="requirement-tree__main"
-            data-testid="requirement-tree-open"
-            onclick={() => onSelect(node.requirement)}
-          >
-            <Lozenge color="blue">{node.requirement.key}</Lozenge>
-            <span class="requirement-tree__title">{node.requirement.page_title}</span>
-            <Lozenge color={requirementStatusLozenge(node.requirement.status)}>
-              {t(`requirements.status.${node.requirement.status}`)}
-            </Lozenge>
-          </button>
-
-          {#if canEdit}
-            <button
-              type="button"
-              class="requirement-tree__move"
-              title={t('common.move')}
-              aria-label={t('common.move')}
-              data-testid="requirement-tree-move"
-              onclick={() => onMove(node.requirement)}
-            >
-              <IconArrowsMoveVertical size={14} />
-            </button>
-          {/if}
-        </div>
-      </li>
-    {/each}
-  </ul>
+          <IconArrowsMoveVertical size={14} />
+        </button>
+      {/if}
+    {/snippet}
+  </TreeView>
 {/if}
 
 <style>
-  .requirement-tree {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .requirement-tree__node {
-    list-style: none;
-  }
-  .requirement-tree__row {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
+  :global(.requirement-tree__row) {
     min-height: 2.25rem;
     border-bottom: 1px solid var(--ds-border);
   }
-  .requirement-tree__row:hover {
+  :global(.requirement-tree__row:hover) {
     background: var(--ds-background-neutral-hovered);
-  }
-  .requirement-tree__toggle,
-  .requirement-tree__move {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 1.5rem;
-    height: 1.5rem;
-    border: none;
-    border-radius: 0.25rem;
-    background: transparent;
-    color: var(--ds-text-subtle);
-    cursor: pointer;
-  }
-  .requirement-tree__toggle:hover,
-  .requirement-tree__move:hover {
-    background: var(--ds-background-neutral);
-    color: var(--ds-text);
-  }
-  .requirement-tree__toggle :global(svg) {
-    transition: transform 120ms ease;
-  }
-  .requirement-tree__toggle :global(svg.is-expanded) {
-    transform: rotate(90deg);
-  }
-  .requirement-tree__toggle-spacer {
-    display: inline-block;
-    flex-shrink: 0;
-    width: 1.5rem;
   }
   .requirement-tree__main {
     display: flex;
@@ -199,5 +152,22 @@
     white-space: nowrap;
     color: var(--ds-text);
     font-size: 0.875rem;
+  }
+  .requirement-tree__move {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 1.5rem;
+    height: 1.5rem;
+    border: none;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--ds-text-subtle);
+    cursor: pointer;
+  }
+  .requirement-tree__move:hover {
+    background: var(--ds-background-neutral);
+    color: var(--ds-text);
   }
 </style>

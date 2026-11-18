@@ -40740,6 +40740,50 @@
                 "description": "The key value.",
                 "type": "string"
               },
+              "labels": {
+                "description": "The labels value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "description": "The color value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "color",
+                    "created_at",
+                    "id",
+                    "name",
+                    "updated_at",
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "linked_item_count": {
                 "description": "The linked item count value.",
                 "type": "integer"
@@ -40800,6 +40844,7 @@
               "id",
               "is_test_covered",
               "key",
+              "labels",
               "linked_item_count",
               "linked_test_count",
               "page_id",
@@ -41686,6 +41731,50 @@
                 "description": "The key value.",
                 "type": "string"
               },
+              "labels": {
+                "description": "The labels value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "description": "The color value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "color",
+                    "created_at",
+                    "id",
+                    "name",
+                    "updated_at",
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "linked_item_count": {
                 "description": "The linked item count value.",
                 "type": "integer"
@@ -41746,6 +41835,7 @@
               "id",
               "is_test_covered",
               "key",
+              "labels",
               "linked_item_count",
               "linked_test_count",
               "page_id",
@@ -41795,6 +41885,50 @@
                 "key": {
                   "description": "The key value.",
                   "type": "string"
+                },
+                "labels": {
+                  "description": "The labels value.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "color": {
+                        "description": "The color value.",
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "description": "The created at value.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "id": {
+                        "description": "The id value.",
+                        "type": "integer"
+                      },
+                      "name": {
+                        "description": "The name value.",
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "description": "The updated at value.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "workspace_id": {
+                        "description": "The workspace id value.",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "color",
+                      "created_at",
+                      "id",
+                      "name",
+                      "updated_at",
+                      "workspace_id"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 },
                 "linked_item_count": {
                   "description": "The linked item count value.",
@@ -41856,6 +41990,7 @@
                 "id",
                 "is_test_covered",
                 "key",
+                "labels",
                 "linked_item_count",
                 "linked_test_count",
                 "page_id",
@@ -41912,6 +42047,50 @@
                   "description": "The key value.",
                   "type": "string"
                 },
+                "labels": {
+                  "description": "The labels value.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "color": {
+                        "description": "The color value.",
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "description": "The created at value.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "id": {
+                        "description": "The id value.",
+                        "type": "integer"
+                      },
+                      "name": {
+                        "description": "The name value.",
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "description": "The updated at value.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "workspace_id": {
+                        "description": "The workspace id value.",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "color",
+                      "created_at",
+                      "id",
+                      "name",
+                      "updated_at",
+                      "workspace_id"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "linked_item_count": {
                   "description": "The linked item count value.",
                   "type": "integer"
@@ -41972,6 +42151,7 @@
                 "id",
                 "is_test_covered",
                 "key",
+                "labels",
                 "linked_item_count",
                 "linked_test_count",
                 "page_id",
@@ -65615,6 +65795,50 @@
                 "description": "The key value.",
                 "type": "string"
               },
+              "labels": {
+                "description": "The labels value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "description": "The color value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "color",
+                    "created_at",
+                    "id",
+                    "name",
+                    "updated_at",
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "linked_item_count": {
                 "description": "The linked item count value.",
                 "type": "integer"
@@ -65675,6 +65899,7 @@
               "id",
               "is_test_covered",
               "key",
+              "labels",
               "linked_item_count",
               "linked_test_count",
               "page_id",
@@ -98588,6 +98813,50 @@
                 "description": "The key value.",
                 "type": "string"
               },
+              "labels": {
+                "description": "The labels value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "description": "The color value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "color",
+                    "created_at",
+                    "id",
+                    "name",
+                    "updated_at",
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "linked_item_count": {
                 "description": "The linked item count value.",
                 "type": "integer"
@@ -98648,6 +98917,7 @@
               "id",
               "is_test_covered",
               "key",
+              "labels",
               "linked_item_count",
               "linked_test_count",
               "page_id",
@@ -99138,6 +99408,50 @@
                 "description": "The key value.",
                 "type": "string"
               },
+              "labels": {
+                "description": "The labels value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "description": "The color value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "color",
+                    "created_at",
+                    "id",
+                    "name",
+                    "updated_at",
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "linked_item_count": {
                 "description": "The linked item count value.",
                 "type": "integer"
@@ -99198,6 +99512,7 @@
               "id",
               "is_test_covered",
               "key",
+              "labels",
               "linked_item_count",
               "linked_test_count",
               "page_id",
@@ -99247,6 +99562,50 @@
                 "description": "The key value.",
                 "type": "string"
               },
+              "labels": {
+                "description": "The labels value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "description": "The color value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "color",
+                    "created_at",
+                    "id",
+                    "name",
+                    "updated_at",
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "linked_item_count": {
                 "description": "The linked item count value.",
                 "type": "integer"
@@ -99307,6 +99666,7 @@
               "id",
               "is_test_covered",
               "key",
+              "labels",
               "linked_item_count",
               "linked_test_count",
               "page_id",

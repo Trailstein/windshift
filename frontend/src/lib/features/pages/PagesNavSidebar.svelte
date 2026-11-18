@@ -13,8 +13,6 @@
   import Book from '@tabler/icons-svelte-runes/icons/book';
   import X from '@tabler/icons-svelte-runes/icons/x';
   import Search from '@tabler/icons-svelte-runes/icons/search';
-  import ChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
-  import ChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
   import ChevronsDown from '@tabler/icons-svelte-runes/icons/chevrons-down';
   import ChevronsUp from '@tabler/icons-svelte-runes/icons/chevrons-up';
   import Archive from '@tabler/icons-svelte-runes/icons/archive';
@@ -23,6 +21,7 @@
   import EmptyState from '../../components/EmptyState.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
   import Tooltip from '../../components/Tooltip.svelte';
+  import TreeView from '../../components/TreeView.svelte';
   import Input from '../../components/Input.svelte';
   import PageMoveDialog from './PageMoveDialog.svelte';
   import PagePermissionsDialog from './PagePermissionsDialog.svelte';
@@ -180,6 +179,33 @@
     return visibleIds.has(page.id) && !isPageHit(page);
   }
 
+  // Row presentation for the shared TreeView: active/dimmed plus the live
+  // drag-and-drop affordances. Attributes carry the data hooks the page specs
+  // and drag-and-drop tests rely on.
+  function pageRowClass(ctx) {
+    const dropMode = dndState.get(ctx.key)?.dropMode;
+    const classes = [];
+    if (isAncestorOnly(ctx.node)) classes.push('dimmed');
+    if (dropMode === 'top') classes.push('drop-top');
+    else if (dropMode === 'bottom') classes.push('drop-bottom');
+    else if (dropMode === 'child') classes.push('drop-on');
+    return classes.join(' ');
+  }
+
+  function pageRowAttrs(ctx) {
+    const page = ctx.node;
+    const hasChildren = (childCountById.get(page.id) || 0) > 0;
+    const isExpanded = effectiveExpanded.has(page.id);
+    const isOver = dndState.get(page.id)?.over;
+    const dropMode = dndState.get(page.id)?.dropMode;
+    return {
+      'data-page-row': page.id,
+      'data-page-id': page.id,
+      'data-expanded': hasChildren ? String(isExpanded) : undefined,
+      'data-drop-mode': isOver ? dropMode : undefined,
+    };
+  }
+
   // Number of direct children per page id. Drives the per-row chevron
   // (only render it on rows that actually have children).
   let childCountById = $derived.by(() => {
@@ -232,6 +258,15 @@
     }
     return out;
   });
+
+  // The shared TreeView reads `hasChildren` off each node; pages carry only
+  // parent ids, so annotate the visible slice before rendering.
+  let treeNodes = $derived.by(() =>
+    visibleRows.map((page) => ({
+      ...page,
+      hasChildren: (childCountById.get(page.id) || 0) > 0,
+    }))
+  );
 
   function onFilterToggle(label) {
     labelLookup.set(label.id, label);
@@ -833,92 +868,66 @@
       />
     </div>
   {:else}
-    <ul class="tree" data-testid="page-tree">
-      {#each visibleRows as page (page.id)}
-        {@const dropMode = dndState.get(page.id)?.dropMode}
-        {@const isOver = dndState.get(page.id)?.over}
-        {@const hasChildren = (childCountById.get(page.id) || 0) > 0}
-        {@const isExpanded = expandedIds.has(page.id)}
-        {@const dimmed = isAncestorOnly(page)}
+    <TreeView
+      nodes={treeNodes}
+      expandedIds={effectiveExpanded}
+      selectedId={activePageId}
+      testId="page-tree"
+      baseIndent={1}
+      indentStep={0.75}
+      rowTestid={(ctx) => `page-tree-item-${ctx.key}`}
+      rowClass={pageRowClass}
+      rowAttrs={pageRowAttrs}
+      rowAction={wirePageDnd}
+      rowActionParams={(ctx) => ctx.key}
+      toggleLabel={(ctx) => t('pages.toggleSubtreeAria', { title: ctx.node.title })}
+      toggleTooltip={(ctx) => t('pages.toggleSubtreeAria', { title: ctx.node.title })}
+      toggleTestid="page-tree-chevron"
+      onToggle={(ctx) => toggleNode(ctx.key)}
+    >
+      {#snippet content(ctx)}
+        {@const page = ctx.node}
         {@const PageIcon = page.metadata?.icon ? workspaceIconMap[page.metadata.icon] : null}
         {@const pageColor = page.metadata?.color || 'var(--ds-text-subtle)'}
-        <li
-          class="tree-item"
-          class:active={activePageId === page.id}
-          class:drop-top={dropMode === 'top'}
-          class:drop-bottom={dropMode === 'bottom'}
-          class:drop-on={dropMode === 'child'}
-          class:dimmed
-          use:wirePageDnd={page.id}
-          data-page-row={page.id}
-          data-testid={`page-tree-item-${page.id}`}
-          data-page-id={page.id}
-          data-expanded={hasChildren ? String(isExpanded) : undefined}
-          data-drop-mode={isOver ? dropMode : undefined}
-          style="padding-left: {1 + page.depth * 0.75}rem"
+        <button
+          class="page-button"
+          class:active={ctx.active}
+          class:dimmed={isAncestorOnly(page)}
+          type="button"
+          onclick={() => selectPage(page.id)}
+          data-testid="page-tree-page"
         >
-          {#if hasChildren}
-            <Tooltip
-              content={t('pages.toggleSubtreeAria', { title: page.title })}
-              placement="bottom"
-              class="inline-flex"
-            >
-              <button
-                type="button"
-                class="chevron"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  toggleNode(page.id);
-                }}
-                aria-expanded={isExpanded}
-                aria-label={t('pages.toggleSubtreeAria', { title: page.title })}
-                data-testid="page-tree-chevron"
-              >
-                {#if isExpanded}
-                  <ChevronDown size={14} />
-                {:else}
-                  <ChevronRight size={14} />
-                {/if}
-              </button>
-            </Tooltip>
-          {:else}
-            <span class="chevron chevron--placeholder" aria-hidden="true"></span>
+          {#if PageIcon}
+            <PageIcon size={14} class="page-button__icon" style="color: {pageColor};" aria-hidden="true" />
           {/if}
-          <button
-            class="page-button"
-            type="button"
-            onclick={() => selectPage(page.id)}
-            data-testid="page-tree-page"
-          >
-            {#if PageIcon}
-              <PageIcon size={14} class="page-button__icon" style="color: {pageColor};" aria-hidden="true" />
-            {/if}
-            <span class="page-button__title">{page.title}</span>
-            {#if requirementKeysByPageId.get(page.id)}
-              <Lozenge color="blue" class="page-button__requirement-key">
-                {requirementKeysByPageId.get(page.id)}
-              </Lozenge>
-            {/if}
-          </button>
-          <span class="kebab-slot">
-            {#if kebabItems(page).length > 0}
-              <Tooltip content={t('common.actions')} placement="bottom" class="inline-flex">
-                <DropdownMenu
-                  triggerIcon={Dots}
-                  triggerIconClass="w-4 h-4"
-                  items={kebabItems(page)}
-                  showChevron={false}
-                  iconOnly={true}
-                  placement="bottom-end"
-                  triggerClass="kebab-trigger"
-                  triggerTestid="page-kebab"
-                />
-              </Tooltip>
-            {/if}
-          </span>
-        </li>
-      {/each}
-    </ul>
+          <span class="page-button__title">{page.title}</span>
+          {#if requirementKeysByPageId.get(page.id)}
+            <Lozenge color="blue" class="page-button__requirement-key">
+              {requirementKeysByPageId.get(page.id)}
+            </Lozenge>
+          {/if}
+        </button>
+      {/snippet}
+      {#snippet actions(ctx)}
+        {@const page = ctx.node}
+        <span class="kebab-slot">
+          {#if kebabItems(page).length > 0}
+            <Tooltip content={t('common.actions')} placement="bottom" class="inline-flex">
+              <DropdownMenu
+                triggerIcon={Dots}
+                triggerIconClass="w-4 h-4"
+                items={kebabItems(page)}
+                showChevron={false}
+                iconOnly={true}
+                placement="bottom-end"
+                triggerClass="kebab-trigger"
+                triggerTestid="page-kebab"
+              />
+            </Tooltip>
+          {/if}
+        </span>
+      {/snippet}
+    </TreeView>
   {/if}
 </ScrollableSidebar>
 
@@ -1084,93 +1093,14 @@
     text-decoration: underline;
   }
 
-  .tree {
-    list-style: none;
-    padding: 0.5rem 0;
-    margin: 0;
-  }
-
-  .tree-item {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding-right: 0.5rem;
-    transition: background-color var(--duration-fast, 100ms) ease;
-  }
-
-  .tree-item.dimmed .page-button {
+  .page-button.dimmed {
     color: var(--ds-text-subtle);
     opacity: 0.7;
   }
 
-  .chevron {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.125rem;
-    height: 1.125rem;
-    flex-shrink: 0;
-    border: none;
-    background: transparent;
-    color: var(--ds-text-subtle);
-    border-radius: 0.25rem;
-    cursor: pointer;
-    padding: 0;
-  }
-
-  .chevron:hover {
-    background: var(--ds-background-neutral-hovered);
-    color: var(--ds-text);
-  }
-
-  /* Empty slot keeps title text aligned with rows that DO have a chevron,
-     so leaf and branch rows share a left edge. */
-  .chevron--placeholder {
-    cursor: default;
-  }
-
-  .chevron--placeholder::before {
-    content: '';
-    width: 0.25rem;
-    height: 0.25rem;
-    border: 1px solid currentColor;
-    border-radius: 9999px;
-    opacity: 0.7;
-  }
-
-  .chevron--placeholder:hover {
-    background: transparent;
-    color: var(--ds-text-subtle);
-  }
-
-  .tree-item.active .page-button {
+  .page-button.active {
     background: var(--ds-surface-selected);
     font-weight: 500;
-  }
-
-  /* Drop affordances: a thin line for sibling drops, full-row tint for child drops */
-  .tree-item.drop-top::before,
-  .tree-item.drop-bottom::after {
-    content: '';
-    position: absolute;
-    left: 0.25rem;
-    right: 0.25rem;
-    height: 2px;
-    background: var(--ds-border-focused, #3b82f6);
-    pointer-events: none;
-  }
-
-  .tree-item.drop-top::before {
-    top: -1px;
-  }
-
-  .tree-item.drop-bottom::after {
-    bottom: -1px;
-  }
-
-  .tree-item.drop-on {
-    background: color-mix(in srgb, var(--ds-border-focused, #3b82f6) 12%, transparent);
   }
 
   .page-button {
@@ -1215,8 +1145,8 @@
     transition: opacity var(--duration-fast, 100ms) ease;
   }
 
-  .tree-item:hover .kebab-slot,
-  .tree-item:focus-within .kebab-slot {
+  :global(.tree-item:hover) .kebab-slot,
+  :global(.tree-item:focus-within) .kebab-slot {
     opacity: 1;
   }
 

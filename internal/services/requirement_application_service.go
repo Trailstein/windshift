@@ -11,14 +11,15 @@ import (
 // RequirementView is the application-level response envelope for requirements.
 type RequirementView struct {
 	models.Requirement
-	Key             string `json:"key"`
-	PageTitle       string `json:"page_title"`
-	PageID          int    `json:"page_id"`
-	ParentID        *int   `json:"parent_id"`
-	Depth           int    `json:"depth"`
-	LinkedItemCount int    `json:"linked_item_count"`
-	LinkedTestCount int    `json:"linked_test_count"`
-	IsTestCovered   bool   `json:"is_test_covered"`
+	Key             string             `json:"key"`
+	PageTitle       string             `json:"page_title"`
+	PageID          int                `json:"page_id"`
+	ParentID        *int               `json:"parent_id"`
+	Depth           int                `json:"depth"`
+	Labels          []models.PageLabel `json:"labels"`
+	LinkedItemCount int                `json:"linked_item_count"`
+	LinkedTestCount int                `json:"linked_test_count"`
+	IsTestCovered   bool               `json:"is_test_covered"`
 }
 
 // RequirementKeyView is a minimal requirement identity for navigation maps.
@@ -96,7 +97,31 @@ func (s *RequirementApplicationService) List(userID, workspaceID int, filter Req
 	for _, row := range rows {
 		views = append(views, requirementViewFromRow(row, workspaceKey))
 	}
+	if err := s.preloadViewLabels(views); err != nil {
+		return nil, 0, err
+	}
 	return views, total, nil
+}
+
+// preloadViewLabels attaches page labels to requirement views in one query so
+// the registry tree can filter by label like the paginated list does.
+func (s *RequirementApplicationService) preloadViewLabels(views []RequirementView) error {
+	if len(views) == 0 {
+		return nil
+	}
+	pages := make([]models.Page, len(views))
+	index := make(map[int]int, len(views))
+	for i := range views {
+		pages[i] = models.Page{ID: views[i].PageID}
+		index[views[i].PageID] = i
+	}
+	if err := s.pages.PreloadLabels(pages); err != nil {
+		return err
+	}
+	for i := range pages {
+		views[index[pages[i].ID]].Labels = pages[i].Labels
+	}
+	return nil
 }
 
 // ListTree returns every visible requirement in a workspace, unpaginated, so
@@ -352,6 +377,9 @@ func (s *RequirementApplicationService) buildView(req *models.Requirement) (*Req
 	if err != nil {
 		return nil, err
 	}
+	if err := s.pages.PreloadLabelsForPage(page); err != nil {
+		return nil, err
+	}
 	return &RequirementView{
 		Requirement:     *req,
 		Key:             models.FormatRequirementKey(workspaceKey, req.RequirementNumber),
@@ -359,6 +387,7 @@ func (s *RequirementApplicationService) buildView(req *models.Requirement) (*Req
 		PageID:          req.PageID,
 		ParentID:        page.ParentID,
 		Depth:           page.Depth,
+		Labels:          page.Labels,
 		LinkedItemCount: counts.LinkedItemCount,
 		LinkedTestCount: counts.LinkedTestCount,
 		IsTestCovered:   counts.LinkedTestCount > 0,

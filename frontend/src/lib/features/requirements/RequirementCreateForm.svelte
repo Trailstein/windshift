@@ -2,8 +2,8 @@
   import Button from '../../components/Button.svelte';
   import FormField from '../../components/FormField.svelte';
   import Input from '../../components/Input.svelte';
-  import Textarea from '../../components/Textarea.svelte';
   import Select from '../../components/Select.svelte';
+  import LazyMilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
   import UserPicker from '../../pickers/UserPicker.svelte';
   import PagePicker from '../../pickers/PagePicker.svelte';
   import { t } from '../../stores/i18n.svelte.js';
@@ -31,6 +31,10 @@
   } = $props();
 
   let previousRequirementType = $state(DEFAULT_REQUIREMENT_TYPE);
+  // Milkdown initializes once from its `content` prop, so a template reset
+  // remounts it by bumping this key rather than pushing the new markdown into
+  // a live editor.
+  let editorKey = $state(0);
 
   const typeOptions = $derived(requirementTypeOptions(t));
   const statusOptions = $derived(requirementStatusOptions(t));
@@ -49,6 +53,7 @@
   function applyTemplate(type) {
     content = applyStarterTemplate(type, t);
     contentTouched = false;
+    editorKey += 1;
   }
 
   async function confirmReplace() {
@@ -119,12 +124,18 @@
 
     <FormField label={t('requirements.fieldContent')} class="create-form__content">
       <div class="content-field">
-        <Textarea
-          bind:value={content}
-          rows={16}
-          oninput={onContentInput}
-          disabled={disabled || saving}
-        />
+        {#key editorKey}
+          <LazyMilkdownEditor
+            bind:content
+            placeholder={t('requirements.fieldContent')}
+            showToolbar={true}
+            {workspaceId}
+            entityType="page"
+            readonly={disabled || saving}
+            onContentChange={onContentInput}
+            testId="requirement-create-editor"
+          />
+        {/key}
         <Button variant="ghost" size="sm" onclick={resetToTemplate} disabled={disabled || saving}>
           {t('requirements.templates.reset')}
         </Button>

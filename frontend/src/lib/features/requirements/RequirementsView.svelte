@@ -57,7 +57,7 @@ import { getAssignableUsers } from '../../api/users.js';
   let detailError = $state('');
   let historyOpen = $state(false);
   let savingMeta = $state(false);
-  let viewMode = $state('list');
+  let viewMode = $state('tree');
   let treeRows = $state([]);
   let treeLoading = $state(false);
   let moveOpen = $state(false);
@@ -140,6 +140,44 @@ import { getAssignableUsers } from '../../api/users.js';
     void loadTree();
   }
 
+  // The tree endpoint is unpaginated, so registry filters apply client-side.
+  // A matching requirement keeps its ancestors so the hierarchy stays visible.
+  const filteredTreeRows = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const matches = (row) => {
+      if (q) {
+        const haystack =
+          `${row.key ?? ''} ${row.page_title ?? ''} ${row.requirement_number ?? ''}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      if (filterType && row.requirement_type !== filterType) return false;
+      if (filterStatus && row.status !== filterStatus) return false;
+      if (filterOwnerId && row.owner_id !== filterOwnerId) return false;
+      if (filterItemLinks === 'true' && !(row.linked_item_count > 0)) return false;
+      if (filterItemLinks === 'false' && row.linked_item_count > 0) return false;
+      if (filterTestLinks === 'true' && !(row.linked_test_count > 0)) return false;
+      if (filterTestLinks === 'false' && row.linked_test_count > 0) return false;
+      if (selectedLabelIds.size > 0) {
+        const labelIds = new Set((row.labels ?? []).map((label) => label.id));
+        if (![...selectedLabelIds].every((id) => labelIds.has(id))) return false;
+      }
+      return true;
+    };
+    const byPageId = new Map(treeRows.map((row) => [row.page_id, row]));
+    const keep = new Set();
+    for (const row of treeRows) {
+      if (!matches(row)) continue;
+      keep.add(row.page_id);
+      let parent = row.parent_id != null ? byPageId.get(row.parent_id) : null;
+      let guard = 0;
+      while (parent && guard++ < 64) {
+        keep.add(parent.page_id);
+        parent = parent.parent_id != null ? byPageId.get(parent.parent_id) : null;
+      }
+    }
+    return treeRows.filter((row) => keep.has(row.page_id));
+  });
+
   async function loadList() {
     loading = true;
     error = '';
@@ -190,6 +228,7 @@ import { getAssignableUsers } from '../../api/users.js';
 
   function applyFilters() {
     pageIndex = 0;
+    if (viewMode === 'tree') return;
     void loadList();
   }
 
@@ -418,19 +457,17 @@ import { getAssignableUsers } from '../../api/users.js';
       {/snippet}
     </PageHeader>
 
-    {#if viewMode === 'list'}
-      <RequirementListFilters
-        {workspaceId}
-        bind:searchQuery
-        bind:filterType
-        bind:filterStatus
-        bind:filterOwnerId
-        bind:filterItemLinks
-        bind:filterTestLinks
-        bind:selectedLabelIds
-        onchange={applyFilters}
-      />
-    {/if}
+    <RequirementListFilters
+      {workspaceId}
+      bind:searchQuery
+      bind:filterType
+      bind:filterStatus
+      bind:filterOwnerId
+      bind:filterItemLinks
+      bind:filterTestLinks
+      bind:selectedLabelIds
+      onchange={applyFilters}
+    />
 
     {#if error}
       <p class="mb-3 text-sm text-[var(--ds-text-danger)]">{error}</p>
@@ -439,7 +476,7 @@ import { getAssignableUsers } from '../../api/users.js';
     <div class="requirements-list__table min-h-0 min-w-0 flex-1">
     {#if viewMode === 'tree'}
       <RequirementTree
-        rows={treeRows}
+        rows={filteredTreeRows}
         loading={treeLoading}
         {canEdit}
         onSelect={openRow}
