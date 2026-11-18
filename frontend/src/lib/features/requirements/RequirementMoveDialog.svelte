@@ -86,12 +86,20 @@
   <ModalHeader title={t('requirements.moveTitle')} onclose={() => (open = false)} />
   <div class="p-6">
     <FormField label={t('requirements.moveParent')}>
-      <Select bind:value={selectedParent} options={parentOptions} disabled={saving} />
+      <Select
+        id="requirement-move-parent"
+        bind:value={selectedParent}
+        options={parentOptions}
+        disabled={saving}
+        dataTestid="requirement-move-parent"
+      />
     </FormField>
   </div>
   <DialogFooter
     cancelLabel={t('common.cancel')}
     confirmLabel={t('common.move')}
+    confirmTestid="requirement-move-confirm"
+    cancelTestid="requirement-move-cancel"
     loading={saving}
     onCancel={() => (open = false)}
     onConfirm={submit}
