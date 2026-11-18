@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"windshift/internal/database"
@@ -395,5 +396,108 @@ func TestRequirementApplicationListFiltersByTypeAndStatus(t *testing.T) {
 	}
 	if total != 1 || len(views) != 1 || views[0].RequirementType != models.RequirementTypeBusinessRule {
 		t.Fatalf("expected one approved business rule, got total=%d views=%+v", total, views)
+	}
+}
+
+func TestRequirementApplicationMoveReparentsAndRecordsHistory(t *testing.T) {
+	f := newRequirementApplicationFixture(t)
+	parent, err := f.app.Create(AuditActor{UserID: f.adminID}, CreateRequirementInput{
+		WorkspaceID:     f.wsID,
+		Title:           "Parent requirement",
+		RequirementType: models.RequirementTypeUseCase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := f.app.Create(AuditActor{UserID: f.adminID}, CreateRequirementInput{
+		WorkspaceID:     f.wsID,
+		Title:           "Child requirement",
+		RequirementType: models.RequirementTypeUseCase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	moved, err := f.app.Move(AuditActor{UserID: f.adminID}, f.wsID, child.RequirementNumber, MoveRequirementInput{
+		ParentID: &parent.PageID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.ParentID == nil || *moved.ParentID != parent.PageID {
+		t.Fatalf("expected child under parent page %d, got %+v", parent.PageID, moved.ParentID)
+	}
+
+	tree, err := f.app.ListTree(f.adminID, f.wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawChild bool
+	for _, view := range tree {
+		if view.PageID != child.PageID {
+			continue
+		}
+		sawChild = true
+		if view.ParentID == nil || *view.ParentID != parent.PageID || view.Depth != 1 {
+			t.Fatalf("expected child depth 1 under parent, got parent=%v depth=%d", view.ParentID, view.Depth)
+		}
+	}
+	if !sawChild {
+		t.Fatal("child requirement missing from tree")
+	}
+
+	history, err := f.app.ListHistory(f.adminID, f.wsID, child.RequirementNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded bool
+	for _, entry := range history {
+		if entry.FieldName == models.RequirementHistoryFieldParent {
+			recorded = true
+			if entry.NewValue == nil || *entry.NewValue != strconv.Itoa(parent.PageID) {
+				t.Fatalf("unexpected parent history value %+v", entry.NewValue)
+			}
+		}
+	}
+	if !recorded {
+		t.Fatal("expected parent_id history entry after move")
+	}
+
+	back, err := f.app.Move(AuditActor{UserID: f.adminID}, f.wsID, child.RequirementNumber, MoveRequirementInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.ParentID != nil {
+		t.Fatalf("expected top-level requirement after moving back, got parent %v", back.ParentID)
+	}
+}
+
+func TestRequirementApplicationMoveRejectsInvalidParent(t *testing.T) {
+	f := newRequirementApplicationFixture(t)
+	requirement, err := f.app.Create(AuditActor{UserID: f.adminID}, CreateRequirementInput{
+		WorkspaceID:     f.wsID,
+		Title:           "Movable requirement",
+		RequirementType: models.RequirementTypeUseCase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := f.pages.Create(f.adminID, CreatePageInput{WorkspaceID: f.wsID, Title: "Plain page"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.app.Move(AuditActor{UserID: f.adminID}, f.wsID, requirement.RequirementNumber, MoveRequirementInput{
+		ParentID: &plain.ID,
+	}); !errors.Is(err, ErrRequirementParentNotRequirement) {
+		t.Fatalf("expected ErrRequirementParentNotRequirement, got %v", err)
+	}
+	if _, err := f.app.Move(AuditActor{UserID: f.adminID}, f.wsID, requirement.RequirementNumber, MoveRequirementInput{
+		ParentID: &requirement.PageID,
+	}); !errors.Is(err, ErrRequirementMoveIntoSelf) {
+		t.Fatalf("expected ErrRequirementMoveIntoSelf, got %v", err)
+	}
+	if _, err := f.app.Move(AuditActor{UserID: f.viewer}, f.wsID, requirement.RequirementNumber, MoveRequirementInput{}); !errors.Is(err, ErrRequirementNotFound) {
+		t.Fatalf("expected opaque move denial for viewer, got %v", err)
 	}
 }
