@@ -324,29 +324,59 @@ type TimeProjectCategory struct {
 
 // TimeProject represents a time tracking project
 type TimeProject struct {
-	ID            int            `json:"id"`
-	CustomerID    *int           `json:"customer_id,omitempty"` // Now optional
-	CategoryID    *int           `json:"category_id,omitempty"` // Link to project category
-	Name          string         `json:"name"`
-	Description   string         `json:"description"`
-	Status        string         `json:"status"` // Active, On Hold, Completed, Archived
-	Color         string         `json:"color,omitempty"`
-	HourlyRate    float64        `json:"hourly_rate"`
-	Settings      map[string]any `json:"settings,omitempty"` // Flexible JSON attributes (e.g., max_hours)
-	CreatedAt     time.Time      `json:"created_at"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	CustomerName  string         `json:"customer_name,omitempty"`
-	CategoryName  string         `json:"category_name,omitempty"`
-	CategoryColor string         `json:"category_color,omitempty"`
-	TotalHours    *float64       `json:"total_hours,omitempty"` // Computed from worklogs
-	IsManager     bool           `json:"is_manager,omitempty"`  // Whether current user is a manager of this project
+	ID           int            `json:"id"`
+	CustomerID   *int           `json:"customer_id,omitempty"` // Now optional
+	CategoryID   *int           `json:"category_id,omitempty"` // Link to project category
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	Status       string         `json:"status"` // Active, On Hold, Completed, Archived
+	Color        string         `json:"color,omitempty"`
+	HourlyRate   float64        `json:"hourly_rate"`
+	Settings     map[string]any `json:"settings,omitempty"` // Flexible JSON attributes (e.g., max_hours)
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+	CustomerName string         `json:"customer_name,omitempty"`
+	// CustomerBuiltinKey identifies a system-managed customer (e.g. the
+	// no-customer placeholder) so clients can localize its display name.
+	CustomerBuiltinKey string   `json:"customer_builtin_key,omitempty"`
+	CategoryName       string   `json:"category_name,omitempty"`
+	CategoryColor      string   `json:"category_color,omitempty"`
+	TotalHours         *float64 `json:"total_hours,omitempty"` // Computed from worklogs
+	IsManager          bool     `json:"is_manager,omitempty"`  // Whether current user is a manager of this project
 }
 
-// Worklog represents a time tracking entry
+// TimeWorklogDraft is a persisted, user-owned incomplete time entry. It is
+// produced when a timer stops without complete booking information, or when a
+// user starts a manual entry and saves it incomplete. Booking a draft creates a
+// time_worklogs row and deletes the draft atomically.
+type TimeWorklogDraft struct {
+	ID              int    `json:"id"`
+	UserID          int    `json:"user_id"`
+	ProjectID       *int   `json:"project_id,omitempty"`
+	ItemID          *int   `json:"item_id,omitempty"`
+	WorkspaceID     *int   `json:"workspace_id,omitempty"`
+	Description     string `json:"description"`
+	Date            *int64 `json:"date,omitempty"`
+	StartTime       *int64 `json:"start_time,omitempty"`
+	EndTime         *int64 `json:"end_time,omitempty"`
+	DurationMins    *int   `json:"duration_minutes,omitempty"`
+	Source          string `json:"source"`
+	SourceTimerID   *int   `json:"source_timer_id,omitempty"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+	Version         int    `json:"version"`
+	ProjectName     string `json:"project_name,omitempty"`
+	ItemTitle       string `json:"item_title,omitempty"`
+	WorkspaceKey    string `json:"workspace_key,omitempty"`
+	WorkspaceName   string `json:"workspace_name,omitempty"`
+	CustomerName    string `json:"customer_name,omitempty"`
+	CustomerBuiltin string `json:"customer_builtin_key,omitempty"`
+}
+
 type Worklog struct {
 	ID                  int      `json:"id"`
 	ProjectID           int      `json:"project_id"`
-	CustomerID          int      `json:"customer_id"`
+	CustomerID          int      `json:"customer_id"`       // Derived from the project; worklogs do not store a customer.
 	UserID              *int     `json:"user_id,omitempty"` // User who created the worklog
 	ItemID              *int     `json:"item_id,omitempty"` // Optional link to work item
 	Description         string   `json:"description"`
@@ -357,6 +387,7 @@ type Worklog struct {
 	CreatedAt           int64    `json:"created_at"` // Unix timestamp
 	UpdatedAt           int64    `json:"updated_at"` // Unix timestamp
 	CustomerName        string   `json:"customer_name,omitempty"`
+	CustomerBuiltinKey  string   `json:"customer_builtin_key,omitempty"`
 	ProjectName         string   `json:"project_name,omitempty"`
 	UserName            string   `json:"user_name,omitempty"`             // Name of user who created the worklog
 	ItemTitle           string   `json:"item_title,omitempty"`            // Title of linked work item
@@ -368,17 +399,20 @@ type Worklog struct {
 }
 
 // ActiveTimer represents a running timer
+//
+// ProjectID is nullable: a timer may run before booking information is known.
 type ActiveTimer struct {
 	ID                  int     `json:"id"`
 	WorkspaceID         int     `json:"workspace_id"`
 	ItemID              *int    `json:"item_id,omitempty"` // Optional link to work item
-	ProjectID           int     `json:"project_id"`
+	ProjectID           *int    `json:"project_id,omitempty"`
 	UserID              int     `json:"user_id"`
 	Description         string  `json:"description"`
 	StartTimeUTC        int64   `json:"start_time_utc"` // Unix timestamp in UTC
 	CreatedAt           int64   `json:"created_at"`     // Unix timestamp
 	ProjectName         *string `json:"project_name,omitempty"`
 	CustomerName        *string `json:"customer_name,omitempty"`
+	CustomerBuiltinKey  *string `json:"customer_builtin_key,omitempty"`
 	ItemTitle           *string `json:"item_title,omitempty"`
 	WorkspaceName       *string `json:"workspace_name,omitempty"`
 	WorkspaceKey        *string `json:"workspace_key,omitempty"`
@@ -646,8 +680,8 @@ type TestCoverageConfiguration struct {
 	ID                     int       `json:"id"`
 	WorkspaceID            *int      `json:"workspace_id,omitempty"`
 	CollectionID           *int      `json:"collection_id,omitempty"`
-	RequirementItemTypeIDs []int    `json:"requirement_item_type_ids"` // Deprecated: legacy work-item scope; retained for read compatibility.
-	RequirementTypes       []string `json:"requirement_types"`
+	RequirementItemTypeIDs []int     `json:"requirement_item_type_ids"` // Deprecated: legacy work-item scope; retained for read compatibility.
+	RequirementTypes       []string  `json:"requirement_types"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }
@@ -678,23 +712,23 @@ type TestCoverageSummary struct {
 
 // RequirementCoverageItem represents a single requirement with its coverage status
 type RequirementCoverageItem struct {
-	ItemID              int    `json:"item_id,omitempty"`
-	WorkspaceKey        string `json:"workspace_key"`
-	WorkspaceItemNum    int    `json:"workspace_item_number,omitempty"`
-	PageID              int    `json:"page_id,omitempty"`
-	RequirementNumber   int    `json:"requirement_number,omitempty"`
-	RequirementKey      string `json:"requirement_key,omitempty"`
-	RequirementType     string `json:"requirement_type,omitempty"`
-	Status              string `json:"status,omitempty"`
-	Title               string `json:"title"`
-	ItemTypeID          int    `json:"item_type_id,omitempty"`
-	ItemTypeName        string `json:"item_type_name,omitempty"`
-	ItemTypeIcon        string `json:"item_type_icon,omitempty"`
-	ItemTypeColor       string `json:"item_type_color,omitempty"`
-	StatusID            *int   `json:"status_id,omitempty"`
-	StatusName          string `json:"status_name,omitempty"`
-	IsCovered           bool   `json:"is_covered"`
-	LinkedTestCount     int    `json:"linked_test_count"`
+	ItemID            int    `json:"item_id,omitempty"`
+	WorkspaceKey      string `json:"workspace_key"`
+	WorkspaceItemNum  int    `json:"workspace_item_number,omitempty"`
+	PageID            int    `json:"page_id,omitempty"`
+	RequirementNumber int    `json:"requirement_number,omitempty"`
+	RequirementKey    string `json:"requirement_key,omitempty"`
+	RequirementType   string `json:"requirement_type,omitempty"`
+	Status            string `json:"status,omitempty"`
+	Title             string `json:"title"`
+	ItemTypeID        int    `json:"item_type_id,omitempty"`
+	ItemTypeName      string `json:"item_type_name,omitempty"`
+	ItemTypeIcon      string `json:"item_type_icon,omitempty"`
+	ItemTypeColor     string `json:"item_type_color,omitempty"`
+	StatusID          *int   `json:"status_id,omitempty"`
+	StatusName        string `json:"status_name,omitempty"`
+	IsCovered         bool   `json:"is_covered"`
+	LinkedTestCount   int    `json:"linked_test_count"`
 }
 
 // TestCoverageListResponse represents the paginated response for requirements list
@@ -798,6 +832,17 @@ const (
 	ActionTriggerItemLinked       ActionTriggerType = "item_linked"
 	ActionTriggerManual           ActionTriggerType = "manual"
 
+	// ActionTriggerStatusLoop fires when an item's status is set to the status it
+	// already has and the item's workflow declares a self-transition for that
+	// status (from_status_id == to_status_id). ToStatusID optionally filters the
+	// looped status; ItemTypeID optionally filters the item type.
+	ActionTriggerStatusLoop ActionTriggerType = "status_loop"
+
+	// SLA-driven triggers emitted in the breach/warning transaction. They are
+	// configuration consumers, not fields on imported SLA goals.
+	ActionTriggerSLABreached ActionTriggerType = "sla_breached"
+	ActionTriggerSLAWarning  ActionTriggerType = "sla_warning"
+
 	// SCM-driven triggers emitted by the repo-sync loop when a new git ref
 	// matching the per-repository pattern is observed. Payload (in
 	// ActionEvent.NewValues) carries: ref.name, ref.short, ref.sha,
@@ -812,6 +857,13 @@ const (
 	// (scm_pr_merged).
 	ActionTriggerSCMPRLinked ActionTriggerType = "scm_pr_linked"
 	ActionTriggerSCMPRMerged ActionTriggerType = "scm_pr_merged"
+
+	// Helpdesk triggers (WI-1132). comment_created fires after a comment is
+	// committed; NewValues carries comment_is_private and
+	// comment_from_customer. item_inactive fires from the inactivity
+	// sweeper for stale open tickets.
+	ActionTriggerCommentCreated ActionTriggerType = "comment_created"
+	ActionTriggerItemInactive   ActionTriggerType = "item_inactive"
 )
 
 // ActionNodeType defines the type of action node
@@ -847,6 +899,24 @@ const (
 	// row on scm_tag_created events. Registered via the node-executor
 	// registry rather than the legacy switch in action_service.go.
 	ActionNodeCreateMilestone ActionNodeType = "create_milestone"
+	// ActionNodeInsertCannedResponse renders a workspace canned response
+	// (WI-1138) with the execution variables and posts it as a comment on the
+	// trigger item. Private snippets become private comments; public snippets
+	// become public comments and flow through the normal reply-email path.
+	ActionNodeInsertCannedResponse ActionNodeType = "insert_canned_response"
+	// ActionNodeNotifyCustomer emails the portal customer who created the
+	// trigger item through the same threaded transport as reply
+	// notifications (WI-1132).
+	ActionNodeNotifyCustomer ActionNodeType = "notify_customer"
+	// ActionNodeAdjustLabels adds and removes item labels on the trigger
+	// item (WI-1132).
+	ActionNodeAdjustLabels ActionNodeType = "adjust_labels"
+	// ActionNodeExecuteScript runs an author-supplied JavaScript function body
+	// through Sobek with the effective action executor's identity (WI-2174).
+	// The script may call the canonical v2 REST API through a server-minted,
+	// short-lived bearer token scoped to that executor; it never chooses its
+	// own identity or credentials.
+	ActionNodeExecuteScript ActionNodeType = "execute_script"
 )
 
 // IsIterator reports whether this node type fans out — i.e. the engine must
@@ -863,6 +933,10 @@ const (
 	ActionStatusCompleted ActionExecutionStatus = "completed"
 	ActionStatusFailed    ActionExecutionStatus = "failed"
 	ActionStatusSkipped   ActionExecutionStatus = "skipped"
+	// ActionStatusReconciliationRequired marks an execution that committed a
+	// partial side effect (an execute_script write) and then failed. Durable
+	// replay must not rerun it; an operator reconciles the partial write.
+	ActionStatusReconciliationRequired ActionExecutionStatus = "reconciliation_required"
 )
 
 // Action represents a workspace-scoped automation definition
@@ -881,9 +955,13 @@ type Action struct {
 	ActorUserID *int `json:"actor_user_id,omitempty"`
 	// AllowedRoleIDs restricts a manual action to members of these workspace
 	// roles. An empty list means every workspace editor may trigger it.
-	AllowedRoleIDs []int     `json:"allowed_role_ids"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	AllowedRoleIDs []int `json:"allowed_role_ids"`
+	// CurrentRevisionID points at the immutable definition revision that the
+	// runtime executes. It is set on every successful definition write and is
+	// captured on each execution log so an operator can reconstruct what ran.
+	CurrentRevisionID *int      `json:"current_revision_id,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 	// Joined fields for API responses
 	CreatorName string       `json:"creator_name,omitempty"`
 	ActorName   string       `json:"actor_name,omitempty"`
@@ -913,6 +991,15 @@ type ActionTriggerConfig struct {
 	RepositoryFullName string `json:"repository_full_name,omitempty"`
 
 	RespondToCascades bool `json:"respond_to_cascades,omitempty"` // If true, action responds to events triggered by other actions
+
+	// For comment_created triggers (WI-1132): when true only customer
+	// comments (portal customer or email-intake sender) match; when false
+	// only agent-authored comments match; nil matches any author.
+	FromCustomer *bool `json:"from_customer,omitempty"`
+
+	// For item_inactive triggers (WI-1132): the open item must have had no
+	// comment or update for this many hours before the trigger fires.
+	InactiveHours int `json:"inactive_hours,omitempty"`
 }
 
 // ActionNode represents a step in the action flow
@@ -929,6 +1016,12 @@ type ActionNode struct {
 
 // FlowNodeID returns the node's ID for generic action-flow helpers.
 func (n ActionNode) FlowNodeID() int { return n.ID }
+
+// GetID returns the node's ID for the shared action-flow runner.
+func (n ActionNode) GetID() int { return n.ID }
+
+// GetNodeType returns the node type for the shared action-flow runner.
+func (n ActionNode) GetNodeType() string { return string(n.NodeType) }
 
 // SetFlowActionID sets the node's action ID for generic action-flow helpers.
 func (n *ActionNode) SetFlowActionID(id int) { n.ActionID = id }
@@ -952,6 +1045,15 @@ type ActionEdge struct {
 
 // SetFlowActionID sets the edge's action ID for generic action-flow helpers.
 func (e *ActionEdge) SetFlowActionID(id int) { e.ActionID = id }
+
+// GetSourceNodeID returns the edge's source node ID for the shared runner.
+func (e ActionEdge) GetSourceNodeID() int { return e.SourceNodeID }
+
+// GetTargetNodeID returns the edge's target node ID for the shared runner.
+func (e ActionEdge) GetTargetNodeID() int { return e.TargetNodeID }
+
+// GetEdgeType returns the edge's routing type for the shared runner.
+func (e ActionEdge) GetEdgeType() string { return e.EdgeType }
 
 // FlowSourceNodeID returns the edge's source node ID for generic action-flow helpers.
 func (e ActionEdge) FlowSourceNodeID() int { return e.SourceNodeID }
@@ -986,6 +1088,9 @@ type ActionExecutionLog struct {
 	CompletedAt          *time.Time            `json:"completed_at,omitempty"`
 	ErrorMessage         string                `json:"error_message,omitempty"`
 	ExecutionTrace       string                `json:"execution_trace,omitempty"` // JSON step log
+	// DefinitionRevisionID is the immutable definition revision this execution
+	// actually ran. Nil for executions recorded before revisions existed.
+	DefinitionRevisionID *int `json:"definition_revision_id,omitempty"`
 	// Joined fields for API responses
 	ActionName      string `json:"action_name,omitempty"`
 	ItemTitle       string `json:"item_title,omitempty"`
@@ -1001,13 +1106,26 @@ type ActionEvent struct {
 	WorkspaceID int               `json:"workspace_id"`
 	ItemID      int               `json:"item_id"`
 	ActorUserID int               `json:"actor_user_id"`
-	OldValues   map[string]any    `json:"old_values,omitempty"` // Previous field values
-	NewValues   map[string]any    `json:"new_values,omitempty"` // New field values
+	// ItemTypeID is the item's type at event time. NewValues carries only
+	// changed fields for item.updated, so type-filter matching reads this
+	// instead. Nil on events that predate the field.
+	ItemTypeID *int           `json:"item_type_id,omitempty"`
+	OldValues  map[string]any `json:"old_values,omitempty"` // Previous field values
+	NewValues  map[string]any `json:"new_values,omitempty"` // New field values
 	// Cascade control fields for loop prevention
 	TriggeredByAction bool   `json:"triggered_by_action,omitempty"` // True if this event was emitted by an action
 	ExecutionChainID  string `json:"execution_chain_id,omitempty"`  // UUID to look up cached chain state for cycle detection
 	CascadeDepth      int    `json:"cascade_depth,omitempty"`       // Depth level of this event (0 = user-triggered)
-	SourceApplication string `json:"source_application,omitempty"`  // "workspace", "logbook", or "asset"
+	SourceApplication string `json:"source_application,omitempty"`  // "workspace" or "asset"
+	// TriggerCommentIsPrivate carries the privacy of a comment_created
+	// trigger across cascades. Customer-visible nodes must not emit
+	// outward-facing output when it is set.
+	TriggerCommentIsPrivate bool `json:"trigger_comment_is_private,omitempty"`
+	// ActorKind/SourceKind preserve provenance on the durable side-effect event
+	// so consumers can apply the same import and suppression rules as canonical
+	// domain facts. Empty defaults to system/side_effect.
+	ActorKind  string `json:"actor_kind,omitempty"`
+	SourceKind string `json:"source_kind,omitempty"`
 }
 
 // ExecutionContext holds context during action execution
@@ -1028,11 +1146,30 @@ type ExecutionContext struct {
 	StepResults      []StepResult   `json:"step_results,omitempty"`
 	// ChainID is set when this action is part of a cascade chain (for emitting chained events)
 	ChainID string `json:"-"` // Not serialized - internal use only
+	// TriggerCommentIsPrivate is true when this execution, directly or through
+	// a cascade, descends from a private/internal comment. Nodes that produce
+	// customer-visible output must stay internal or skip.
+	TriggerCommentIsPrivate bool `json:"-"`
 	// TotalSteps counts every node execution within this action invocation,
 	// including iterator body nodes summed across iterations. Bounded by the
 	// engine's per-flow step budget so a misconfigured nested iterator can't
 	// fan out into millions of executions before the cascade-depth guard fires.
 	TotalSteps int `json:"-"`
+	// ExecutionLogID is the persisted action_execution_logs row for this run,
+	// when one exists. Script REST calls carry it as trusted provenance.
+	ExecutionLogID int `json:"-"`
+	// DefinitionRevisionID is the immutable definition revision this execution
+	// is bound to, when known. Script REST calls carry it as trusted provenance.
+	DefinitionRevisionID *int `json:"-"`
+	// ReconciliationRequired is set when an execute_script node committed a
+	// mutating REST call and the flow later failed. Durable replay must not
+	// rerun the flow, because the committed write would be repeated.
+	ReconciliationRequired bool `json:"-"`
+	// ScriptWriteMarked records that the write-ahead reconciliation marker has
+	// already been persisted for this execution. It is shared across every
+	// script node and iterator pass in the flow so repeated marking of the same
+	// log is a no-op rather than an invalid-state failure.
+	ScriptWriteMarked bool `json:"-"`
 }
 
 // StepResult holds the result of executing a single node
@@ -1165,6 +1302,41 @@ type AddCommentNodeConfig struct {
 	IsPrivate bool   `json:"is_private"`
 }
 
+// InsertCannedResponseNodeConfig configures an insert_canned_response node
+// (WI-1138). The referenced canned response must be active; private snippets
+// are inserted as private comments.
+type InsertCannedResponseNodeConfig struct {
+	CannedResponseID int `json:"canned_response_id"`
+}
+
+// NotifyCustomerNodeConfig configures a notify_customer node (WI-1132). The
+// message supports {{variable}} templates and is emailed to the portal
+// customer who created the item.
+type NotifyCustomerNodeConfig struct {
+	Subject string `json:"subject,omitempty"`
+	Message string `json:"message"`
+}
+
+// AdjustLabelsNodeConfig configures an adjust_labels node (WI-1132). At
+// least one of the two lists must be non-empty.
+type AdjustLabelsNodeConfig struct {
+	AddLabelIDs    []int `json:"add_label_ids,omitempty"`
+	RemoveLabelIDs []int `json:"remove_label_ids,omitempty"`
+}
+
+// ExecuteScriptNodeConfig configures an execute_script node (WI-2174). Source
+// is a JavaScript function body; an explicit return value becomes the node's
+// JSON output. OutputVariable names the execution-context variable that
+// downstream nodes read; it may not shadow reserved actor/context variables.
+// TimeoutMs and MaxAPICalls narrow the server-enforced budgets and are clamped
+// to the hard caps so a definition can never widen them.
+type ExecuteScriptNodeConfig struct {
+	Source         string `json:"source"`
+	OutputVariable string `json:"output_variable,omitempty"`
+	TimeoutMs      int    `json:"timeout_ms,omitempty"`
+	MaxAPICalls    int    `json:"max_api_calls,omitempty"`
+}
+
 // NotifyUserNodeConfig configures a notify_user node
 type NotifyUserNodeConfig struct {
 	Recipients []string `json:"recipients,omitempty"` // "assignee", "creator", or specific user IDs
@@ -1197,6 +1369,14 @@ type AssetFieldMapping struct {
 	SourceType    string `json:"source_type"`     // "item_field", "literal", or "variable"
 	SourceValue   string `json:"source_value"`    // Field name, literal value, or template
 	TargetFieldID string `json:"target_field_id"` // Asset field to update
+}
+
+// CreateItemNodeConfig configures a create_item node
+type CreateItemNodeConfig struct {
+	WorkspaceID int    `json:"workspace_id"`
+	ItemTypeID  int    `json:"item_type_id"`
+	Title       string `json:"title"`       // Title template (supports {{variables}})
+	Description string `json:"description"` // Description template (optional)
 }
 
 // CreateAssetNodeConfig configures a create_asset node
@@ -1500,6 +1680,7 @@ type CreateActionRequest struct {
 	Description    string            `json:"description,omitempty"`
 	TriggerType    ActionTriggerType `json:"trigger_type"`
 	TriggerConfig  string            `json:"trigger_config,omitempty"`
+	IsEnabled      *bool             `json:"is_enabled,omitempty"`
 	ActorUserID    *int              `json:"actor_user_id,omitempty"` // requires action.set_actor global permission
 	AllowedRoleIDs []int             `json:"allowed_role_ids,omitempty"`
 	Nodes          []ActionNode      `json:"nodes,omitempty"`

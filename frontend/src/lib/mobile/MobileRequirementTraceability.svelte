@@ -1,9 +1,16 @@
 <script>
-  import { ChevronDown, ChevronRight, Link2, Loader, Plus, Trash2 } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+import ChevronRight from '@lucide/svelte/icons/chevron-right';
+import Link2 from '@lucide/svelte/icons/link-2';
+import Loader from '@lucide/svelte/icons/loader';
+import Plus from '@lucide/svelte/icons/plus';
+import Trash2 from '@lucide/svelte/icons/trash-2';
+import { linkTypes, links } from '../api/configuration.js';
+import { pages } from '../api/pages.js';
+import { tests } from '../api/tests/index.js';
   import { navigate } from '../router.js';
   import { t } from '../stores/i18n.svelte.js';
-  import { errorToast } from '../stores/toasts.svelte.js';
+  import { errorToast, surfaceError } from '../stores/toasts.svelte.js';
   import Lozenge from '../components/Lozenge.svelte';
   import ItemTypeIcon from '../components/ItemTypeIcon.svelte';
   import { buildRequirementKeyByPageId, traceabilityEntityHref } from '../features/requirements/requirementKeyMap.js';
@@ -121,10 +128,10 @@
   async function ensureLinkTypesLoaded() {
     if (linkTypesCache.length > 0) return;
     try {
-      const resp = await api.linkTypes.getAll();
+      const resp = await linkTypes.getAll();
       linkTypesCache = Array.isArray(resp) ? resp : (resp?.data ?? []);
     } catch (err) {
-      console.error('failed to load link types', err);
+      surfaceError(err, { context: 'load requirement link types', silent: true });
     }
   }
 
@@ -134,7 +141,7 @@
     loading = true;
     loadError = '';
     try {
-      const resp = await api.links.getForPage(pageId);
+      const resp = await links.getForPage(pageId);
       if (requestSeq !== loadRequestSeq) return;
       pageLinks = mergePageLinks(resp);
     } catch (err) {
@@ -192,7 +199,7 @@
         default:
           return;
       }
-      const link = await api.links.create(payload);
+      const link = await links.create(payload);
       await mergeCreatedLink(link);
     } catch (err) {
       const message =
@@ -210,19 +217,19 @@
   async function runAddSearch(q) {
     switch (addKind) {
       case 'item':
-        return api.links.search(q, 'item', 10);
+        return links.search(q, 'item', 10);
       case 'test': {
-        const results = await api.tests.testCases.getAll(workspaceId, { all: true, q, limit: 10 });
+        const results = await tests.testCases.getAll(workspaceId, { all: true, q, limit: 10 });
         return Array.isArray(results) ? results : (results?.data ?? []);
       }
       case 'specifies':
       case 'genericPage': {
-        const results = await api.pages.searchPages(workspaceId, q, { limit: 10 });
+        const results = await pages.searchPages(workspaceId, q, { limit: 10 });
         const rows = Array.isArray(results) ? results : (results?.data ?? []);
         return rows.filter((page) => page?.id !== pageId);
       }
       case 'asset':
-        return api.links.search(q, 'asset', 10);
+        return links.search(q, 'asset', 10);
       default:
         return [];
     }
@@ -251,7 +258,7 @@
     if (unlinkTarget == null) return;
     unlinkBusy = true;
     try {
-      await api.links.delete(unlinkTarget);
+      await links.delete(unlinkTarget);
       pageLinks = pageLinks.filter((link) => link.id !== unlinkTarget);
       unlinkTarget = null;
       unlinkSheetOpen = false;
@@ -266,6 +273,13 @@
     const pageMeta = entity.type === 'page' ? requirementKeyByPageId.get(entity.id) : null;
     const href = traceabilityEntityHref(entity, workspaceId, pageMeta);
     if (href) navigate(href);
+  }
+
+  // Display key for a work item: "PROJ-123" when the workspace key is known,
+  // otherwise the bare item number so the row still identifies the item.
+  function entityKey(entity) {
+    const number = entity.itemNumber ?? entity.id;
+    return entity.workspaceKey ? `${entity.workspaceKey}-${number}` : String(number ?? '');
   }
 </script>
 
@@ -322,7 +336,7 @@
                         {#if linkDirectionLabel(link, pageId, linkTypesCache)}
                           <span class="relation">{linkDirectionLabel(link, pageId, linkTypesCache)}</span>
                         {/if}
-                        <span class="key">{entity.workspaceKey || 'WORK'}-{entity.itemNumber ?? entity.id}</span>
+                        <span class="key">{entityKey(entity)}</span>
                         <span class="title">{entity.title}</span>
                       </span>
                     </button>
@@ -774,7 +788,7 @@
   .key {
     font-size: 0.75rem;
     color: var(--ds-text-subtle);
-    font-family: var(--ds-font-family-mono, monospace);
+    font-family: var(--ds-font-mono, monospace);
   }
 
   .title {

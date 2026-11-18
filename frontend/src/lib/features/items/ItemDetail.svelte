@@ -1,23 +1,44 @@
+<script module>
+  // Site title from index.html, captured once so nested item views (e.g. a modal
+  // over an item page) don't stack item titles on top of each other.
+  const siteTitle = typeof document !== 'undefined' ? document.title : '';
+</script>
+
 <script>
   import { onMount, onDestroy, untrack } from 'svelte';
   import { copyToClipboard } from '../../utils/clipboard.js';
   import { useEventListener } from 'runed';
-  import { api } from '../../api.js';
+  import { time } from '../../api/time.js';
+  import { recurrence } from '../../api/recurrence.js';
+  import { items as itemsApi } from '../../api/items.js';
+  import TransitionScreenModal from '../../dialogs/TransitionScreenModal.svelte';
+  import { ai } from '../../api/ai.js';
   import { navigate, currentRoute } from '../../router.js';
   import { publicBaseURL } from '../../runtime/contextPath.js';
-  import { workspacePermissions, itemDetailStore } from '../../stores';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { itemDetailStore } from '../../stores/itemDetailStore.svelte.js';
+  import { timeLogStore } from '../../stores/timeLogStore.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { getShortcut, matchesShortcut, isTypingInField } from '../../utils/keyboardShortcuts.js';
-  import { Trash2, X, Copy, BookOpen, Search, GitBranch, Repeat, FolderInput } from '@lucide/svelte';
-  import { Bookmark, BookmarkCheck, ExternalLink } from '@lucide/svelte';
-  import { addToast, successToast, errorToast, infoToast } from '../../stores/toasts.svelte.js';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import X from '@lucide/svelte/icons/x';
+  import Copy from '@lucide/svelte/icons/copy';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Search from '@lucide/svelte/icons/search';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitMerge from '@lucide/svelte/icons/git-merge';
+  import Repeat from '@lucide/svelte/icons/repeat';
+  import FolderInput from '@lucide/svelte/icons/folder-input';
+  import Bookmark from '@lucide/svelte/icons/bookmark';
+  import BookmarkCheck from '@lucide/svelte/icons/bookmark-check';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import { addToast, successToast, errorToast, infoToast, surfaceError } from '../../stores/toasts.svelte.js';
   import { timerStore } from '../../stores/timerStore.svelte.js';
   import { useItemAttachments } from '../../composables/useItemAttachments.svelte.js';
-  import { useWorkItemPoller } from '../../composables/useWorkItemPoller.svelte.js';
   import { useItemEventStream } from '../../composables/useItemEventStream.svelte.js';
-  import { itemLiveUpdates } from '../../stores/itemLiveUpdates.svelte.js';
   import { notificationActions } from '../../stores/notifications.js';
   import { agentRuns } from '../../stores/agentRuns.svelte.js';
+  import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
   import {
     registerContextCommands,
     unregisterContextCommands,
@@ -33,10 +54,11 @@ import AIConfirmModal from '../../dialogs/AIConfirmModal.svelte';
 import CatchMeUpBriefing from './CatchMeUpBriefing.svelte';
 import FindSimilarResults from './FindSimilarResults.svelte';
 import ItemMoveWorkspaceDialog from './ItemMoveWorkspaceDialog.svelte';
+import ItemMergeDialog from './ItemMergeDialog.svelte';
+import ItemSplitDialog from './ItemSplitDialog.svelte';
 
   // Import the shared content component
   import ItemDetailContent from '../items/ItemDetailContent.svelte';
-import TimeLogModal from '../../dialogs/TimeLogModal.svelte';
 import TestCaseViewModal from '../../dialogs/TestCaseViewModal.svelte';
 import RecurrenceEditor from '../../editors/RecurrenceEditor.svelte';
 import Button from '../../components/Button.svelte';
@@ -67,38 +89,56 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   let item = $derived(itemDetailStore.item);
   let workspace = $derived(itemDetailStore.workspace);
 
-  // Keep the open issue detail in sync with agent/background changes. While the
-  // SSE stream is healthy the poller is demoted (it resumes automatically if the
-  // stream drops or is unsupported).
-  useWorkItemPoller(() => itemDetailStore.refreshCurrentItem(), {
-    enabled: () => !itemLiveUpdates.isLive(itemId),
+  // Show "KEY-123 Title - <site title>" in the browser tab while the item is open;
+  // restore the previous title when the detail view closes.
+  const previousDocumentTitle = document.title;
+  $effect(() => {
+    if (!item?.workspace_item_number) return;
+    const k = item.workspace_key || workspace?.key;
+    const itemKey = k ? `${k}-${item.workspace_item_number}` : `ITEM-${item.workspace_item_number}`;
+    document.title = `${itemKey} ${item.title || ''}`.trim() + ` - ${siteTitle}`;
+  });
+  onDestroy(() => {
+    document.title = previousDocumentTitle;
   });
 
-  // Live updates (WI-484): push changes instead of waiting for the 30s poll.
-  // Maps each event kind to a targeted reload. Recovery after a connection gap
-  // and explicit server reload events run a full loadData() reconciliation; the
-  // initial healthy connection does not duplicate the route's bootstrap load.
-  const liveStream = useItemEventStream(() => itemId, {
-    // Full reconcile (reconnect/server reload): reload the item AND comments.
-    // Comments is a separate component, so loadData() alone would leave it stale.
+  // A reconcile request that arrives while the detail is loading must not be
+  // dropped: queue it and run once the in-flight load settles.
+  let reconcilePending = $state(false);
+
+  function runFullReconcile() {
+    if (itemDetailStore.loading) {
+      reconcilePending = true;
+      return Promise.resolve();
+    }
+    reconcilePending = false;
+    // A background reconcile of the item already on screen is not a view
+    // transition. Dimming the content here made every field save flicker.
+    return loadData().then((loaded) => {
+      if (loaded) populateDropdownItems();
+    });
+  }
+
+  $effect(() => {
+    if (reconcilePending && !itemDetailStore.loading) {
+      void runFullReconcile().catch((err) => surfaceError(err, { silent: true, context: 'sseReconcile' }));
+    }
+  });
+
+  // Live updates (WI-484): the stream is coarse, so any change pushes a full
+  // reconcile instead of waiting for a poll. Comments, SCM links, and Zammad
+  // links are separate components, so the reconcile also nudges them.
+  //
+  // A key route (/workspace/WI/item/123) starts with the workspace item number
+  // in itemId, which is not the global item id. Opening the stream with it
+  // would target the wrong item (or 404); wait for the resolved item instead.
+  const liveStream = useItemEventStream(() => (canonicalizeKeyRoute ? (item?.id ?? null) : itemId), {
     onReconcile: () => {
-      if (!itemDetailStore.loading) {
-        loadData().catch((err) => console.error('SSE reconcile failed:', err));
-      }
       window.dispatchEvent(new CustomEvent('item-comments-changed', { detail: { itemId } }));
       window.dispatchEvent(new CustomEvent('item-scm-links-changed', { detail: { itemId } }));
       window.dispatchEvent(new CustomEvent('item-zammad-links-changed', { detail: { itemId } }));
+      return runFullReconcile();
     },
-    onItem: () => itemDetailStore.refreshCurrentItem().catch((err) => console.error('SSE item refresh failed:', err)),
-    onChildren: () => itemDetailStore.loadChildItems().catch((err) => console.error('SSE children refresh failed:', err)),
-    onComment: () => window.dispatchEvent(new CustomEvent('item-comments-changed', { detail: { itemId } })),
-    // Generic and SCM links have independent targeted refresh paths. A link
-    // event must not restart the full item-detail bootstrap.
-    onLinks: () => {
-      itemDetailStore.loadLinks().catch((err) => console.error('SSE links refresh failed:', err));
-      window.dispatchEvent(new CustomEvent('item-scm-links-changed', { detail: { itemId } }));
-    },
-    onZammad: () => window.dispatchEvent(new CustomEvent('item-zammad-links-changed', { detail: { itemId } })),
     // The viewed item was deleted (its own topic published `deleted`). This is
     // authoritative — mark it gone so the view closes instead of refetching
     // (which would 404) and showing stale data.
@@ -118,17 +158,41 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     itemDetailStore.notFound = false;
     showDeletionFeedback();
     if (isModal && onclose) {
-      onclose({ hasChanges: false });
+      onclose();
     } else if (!isModal) {
       closeModal();
     }
   });
 
+  // Whether the open ticket is a merged duplicate comes straight from the
+  // detail summary via the store; no extra request.
+  let mergedInto = $derived(itemDetailStore.mergedIntoItemId);
+
+  function openMergeDialog(duplicate = null) {
+    mergePreselected = duplicate;
+    showMergeDialog = true;
+  }
+
+  function handleMerged() {
+    successToast(t('items.mergeSuccess'));
+    // The moved comments land on this ticket; the comments tab listens for
+    // this event and refreshes without waiting for its poll cadence.
+    window.dispatchEvent(new CustomEvent('reload-item-detail', { detail: { itemId: item?.id } }));
+  }
+
+  function handleSplit(result) {
+    successToast(t('items.splitSuccess'));
+    window.dispatchEvent(new CustomEvent('reload-item-detail', { detail: { itemId: item?.id } }));
+    if (result?.split_item_id && workspaceId) {
+      navigate(`/workspaces/${workspaceId}/items/${result.split_item_id}`);
+    }
+  }
+
   // Instant refresh after the AI chat agent completes a run — don't make
   // the user wait up to 30s for the next poll tick to see the agent's effects.
   $effect(() => agentRuns.subscribe(() => {
     itemDetailStore.refreshCurrentItem().catch((err) => {
-      console.error('Failed to refresh item after agent run:', err);
+      surfaceError(err, { context: 'refreshAfterAgentRun' });
     });
   }));
 
@@ -138,11 +202,21 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   // Recurrence state
   let recurrenceRule = $state(null);
   let showRecurrenceModal = $state(false);
+  // Transition screen requested from the status picker (WI-1835).
+  let transitionScreen = $state(null);
+  let showTransitionScreen = $state(false);
   let recurrenceEditorRef = $state(null);
   let recurrenceSaving = $state(false);
 
   // Cross-workspace move state
   let showWorkspaceMoveDialog = $state(false);
+
+  // Ticket lifecycle (merge/split) state
+  let showMergeDialog = $state(false);
+  let showSplitDialog = $state(false);
+  // Candidate passed in when the merge dialog is opened from the duplicates
+  // panel; null when opened from the actions menu.
+  let mergePreselected = $state(null);
 
   // Item type change state
   let showTypeChangeModal = $state(false);
@@ -154,9 +228,27 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
   let availableSubIssueTypes = $derived(itemDetailStore.availableSubIssueTypes);
 
+  // Identity of a key-addressed route (workspace key + item number), or null
+  // for numeric/global routes.
+  function lookupIdentity(key, number) {
+    return key ? `${key}\u0000${number}` : null;
+  }
+
   // Track itemId changes for reactivity
   // svelte-ignore state_referenced_locally
   let previousItemId = $state(itemId);
+
+  // The requested key-route identity. Item numbers repeat across workspaces, so
+  // itemId alone cannot tell a same-number destination in another workspace
+  // apart from a re-render of the current one.
+  // svelte-ignore state_referenced_locally
+  let previousLookupKey = lookupIdentity(workspaceKey, itemNumber);
+
+  // Guards asynchronous load continuations. Every navigation and unmount bumps
+  // the generation, so a superseded load cannot rewrite route identity or
+  // canonicalize the URL after the user has moved on.
+  let loadGeneration = 0;
+  let destroyed = false;
 
   // Timer guard flag to prevent duplicate timer starts
   let isStartingTimer = $state(false);
@@ -164,7 +256,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   // Modal control functions
   function closeModal() {
     if (isModal && onclose) {
-      onclose({ hasChanges: itemDetailStore.hasChanges });
+      onclose();
     } else if (!isModal) {
       const collectionId = $currentRoute.params?.collectionId;
       const url = collectionId
@@ -214,17 +306,23 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
   useEventListener(() => document, 'keydown', handleItemDetailShortcuts);
 
-  // Reload child items when a new child is created against the item currently open.
-  useEventListener(() => window, 'refresh-work-items', (/** @type {CustomEvent<{parentId?: number}>} */ event) => {
-    const parentId = event?.detail?.parentId;
-    if (parentId == null) return;
-    const currentId = itemDetailStore.item?.id;
-    if (currentId == null) return;
-    if (Number(parentId) !== Number(currentId)) return;
-    itemDetailStore.loadChildItems().catch((err) => {
-      console.error('Failed to reload child items after child creation:', err);
-    });
-  });
+  // Reload child items when a new child is created against the item currently
+  // open. The coordinator batches a burst; check every parent it named.
+  $effect(() =>
+    onWorkItemRefresh((detail) => {
+      const currentId = itemDetailStore.item?.id;
+      if (currentId == null) return;
+      const parents = detail?.parentIds?.length
+        ? detail.parentIds
+        : detail?.parentId != null
+          ? [detail.parentId]
+          : [];
+      if (!parents.some((parentId) => Number(parentId) === Number(currentId))) return;
+      itemDetailStore.loadChildItems().catch((err) => {
+        surfaceError(err, { context: 'reloadChildItemsAfterCreate' });
+      });
+    })
+  );
 
   function handleFocusStatus() {
     // Focus the status field by starting edit mode
@@ -325,8 +423,24 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
   
   async function handleSaveField(detail) {
-    const { field, value, assigneeName, iterationName } = detail;
-    await saveField(field, value, assigneeName, iterationName);
+    const { field, value, assigneeName, iterationName, teamName, screen, statusName } = detail;
+    // A move whose transition carries a screen opens the modal first; the
+    // modal's confirm submits the collected fields with the transition.
+    if (field === 'status_id' && screen) {
+      transitionScreen = { statusId: value, screen, statusName };
+      showTransitionScreen = true;
+      return;
+    }
+    await saveField(field, value, assigneeName, iterationName, teamName);
+  }
+
+  async function handleTransitionConfirm(fields) {
+    if (!transitionScreen) return;
+    const { statusId } = transitionScreen;
+    // Errors propagate back to the modal so it can render screen_required
+    // missing fields inline instead of a toast.
+    await itemDetailStore.saveField('status_id', statusId, null, null, null, fields);
+    transitionScreen = null;
   }
 
   function handleCancelEdit(detail) {
@@ -334,12 +448,16 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     cancelEdit(field);
   }
 
-  async function saveField(field, directValue = null, assigneeName = null, iterationName = null) {
+  async function saveField(field, directValue = null, assigneeName = null, iterationName = null, teamName = null) {
     try {
-      await itemDetailStore.saveField(field, directValue, assigneeName, iterationName);
+      await itemDetailStore.saveField(field, directValue, assigneeName, iterationName, teamName);
     } catch (err) {
       console.error('Failed to update item:', err);
       showError('Failed to update item', err.message || String(err));
+      // Inline editors keep their draft open by rejecting their commit. The
+      // toast above is the user-facing message, so fire-and-forget callers
+      // attach their own catch instead of relying on this one.
+      throw err;
     }
   }
 
@@ -366,9 +484,13 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     tab = detail.tab;
     if (tab === 'time') {
       itemDetailStore.loadWorklogs().catch((error) => {
-        console.error('Failed to load time entries:', error);
+        surfaceError(error, { context: 'loadTimeEntries' });
       });
     }
+    // The modal is mounted on top of a board/list route; navigating to the item
+    // route here would replace it with the full-page view. Only the full-page
+    // detail needs to mirror the active tab into the URL.
+    if (isModal) return;
     const url = `/workspaces/${workspaceId}/items/${itemId}${tab !== 'comments' ? `?tab=${tab}` : ''}`;
     navigate(url);
   }
@@ -396,14 +518,20 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   function handleViewTestCase(detail) {
-    const { testCaseId } = detail || {};
+    const { testCaseId, workspaceId: testCaseWorkspaceId } = detail || {};
     if (!testCaseId) return;
     const normalizedId = Number(testCaseId);
     if (!Number.isFinite(normalizedId)) {
       console.warn('Received invalid test case ID from link:', testCaseId);
       return;
     }
-    itemDetailStore.openTestCaseModal(normalizedId);
+    const normalizedWorkspaceId = Number(testCaseWorkspaceId);
+    itemDetailStore.openTestCaseModal(
+      normalizedId,
+      Number.isFinite(normalizedWorkspaceId) && normalizedWorkspaceId > 0
+        ? normalizedWorkspaceId
+        : null
+    );
   }
 
   function handleCloseTestCaseModal() {
@@ -416,7 +544,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     try {
       await itemDetailStore.removeLink(linkId);
     } catch (error) {
-      console.error('Error removing link:', error);
+      surfaceError(error, { context: 'removeLink' });
     }
   }
 
@@ -442,22 +570,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     // Cancel all custom field editing when starting to edit priority
     itemDetailStore.editing.customFields.active = {};
     itemDetailStore.startEditing('priority');
-  }
-
-  function handleStartEditingDueDate() {
-    // Cancel all custom field editing when starting to edit due date
-    itemDetailStore.editing.customFields.active = {};
-    itemDetailStore.startEditing('dueDate');
-  }
-
-  function handleStartEditingStartDate() {
-    itemDetailStore.editing.customFields.active = {};
-    itemDetailStore.startEditing('startDate');
-  }
-
-  function handleStartEditingEndDate() {
-    itemDetailStore.editing.customFields.active = {};
-    itemDetailStore.startEditing('endDate');
   }
 
   function handleStartEditingStatus() {
@@ -535,47 +647,32 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   async function handleLogTime() {
-    await itemDetailStore.loadTimeModalData();
-    itemDetailStore.openTimeLogModal();
+    await timeLogStore.open({
+      itemId: parseInt(itemId),
+      defaultProjectId: getDefaultProjectForTimeLogging(),
+      showWorkItemField: false,
+    });
   }
 
   async function handleEditWorklog(detail) {
-    await itemDetailStore.loadTimeModalData();
-    itemDetailStore.openTimeLogModal(detail);
+    await timeLogStore.open({
+      itemId: parseInt(itemId),
+      defaultProjectId: getDefaultProjectForTimeLogging(),
+      showWorkItemField: false,
+      editingWorklog: detail,
+    });
   }
 
   async function handleDeleteWorklog(detail) {
     const worklog = detail;
     try {
-      await api.time.worklogs.delete(worklog.id);
+      await time.worklogs.delete(worklog.id);
       // Reload worklogs
       await itemDetailStore.reloadWorklogs();
     } catch (error) {
       console.error('Failed to delete worklog:', error);
       showError(t('items.failedToDeleteTimeEntry'), error.message || t('errors.UNKNOWN'));
     }
-  }
-
-  async function handleModalSave(event) {
-    try {
-      const data = event.detail;
-      if (itemDetailStore.editingWorklog) {
-        await api.time.worklogs.update(itemDetailStore.editingWorklog.id, data);
-      } else {
-        await api.time.worklogs.create(data);
-      }
-
-      // Reload worklogs
-      await itemDetailStore.reloadWorklogs();
-      itemDetailStore.closeTimeLogModal();
-    } catch (error) {
-      console.error('Failed to save worklog:', error);
-      showError(t('items.failedToSaveTimeEntry'), error.message || t('errors.UNKNOWN'));
-    }
-  }
-
-  function handleModalCancel() {
-    itemDetailStore.closeTimeLogModal();
   }
 
   // Get default project for time logging
@@ -587,7 +684,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   async function loadRecurrence() {
     if (!itemId) return;
     try {
-      recurrenceRule = await api.recurrence.get(itemId);
+      recurrenceRule = await recurrence.get(itemId);
     } catch {
       recurrenceRule = null;
     }
@@ -618,7 +715,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
   async function handleRecurrenceDelete() {
     try {
-      await api.recurrence.delete(itemId);
+      await recurrence.delete(itemId);
       recurrenceRule = null;
       showRecurrenceModal = false;
       populateDropdownItems();
@@ -659,7 +756,17 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     try {
       await itemDetailStore.loadChildItems();
     } catch (error) {
-      console.error('Failed to reload child items after reorder:', error);
+      surfaceError(error, { context: 'reloadChildItemsAfterReorder' });
+    }
+  }
+
+  // A linked or child item's status changed from the detail view; refresh
+  // only the list that row came from.
+  async function handleRelatedStatusChanged({ kind }) {
+    if (kind === 'child-item') {
+      await itemDetailStore.loadChildItems();
+    } else {
+      await itemDetailStore.loadLinks();
     }
   }
 
@@ -668,7 +775,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     try {
       await loadData();
     } catch (error) {
-      console.error('Failed to reload data after parent change:', error);
+      surfaceError(error, { context: 'reloadAfterParentChange' });
     }
   }
 
@@ -679,7 +786,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
     try {
       changingItemType = true;
-      const analysis = await api.items.analyzeTypeChange(item.id, targetType.id);
+      const analysis = await itemsApi.analyzeTypeChange(item.id, targetType.id);
       if (analysis?.requires_migration) {
         typeChangeAnalysis = analysis;
         selectedTypeChangeStatusId = analysis.suggested_status_id || null;
@@ -703,18 +810,17 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     try {
       changingItemType = true;
       typeChangeError = null;
-      const updated = await api.items.changeType(item.id, {
+      const updated = await itemsApi.changeType(item.id, {
         target_item_type_id: itemTypeId,
         ...(targetStatusId ? { target_status_id: targetStatusId } : {})
       });
       itemDetailStore.item = { ...itemDetailStore.item, ...updated };
-      itemDetailStore.hasChanges = true;
       showTypeChangeModal = false;
       typeChangeAnalysis = null;
       typeChangeTarget = null;
       selectedTypeChangeStatusId = null;
       await itemDetailStore.loadItem(workspaceId, item.id);
-      successToast('Item type changed');
+      successToast(t('items.itemTypeChanged'));
     } catch (error) {
       console.error('Failed to change item type:', error);
       typeChangeError = error.message || String(error);
@@ -752,7 +858,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     const deletedId = String(itemId);
     if (deletionFeedbackItemId === deletedId) return;
     deletionFeedbackItemId = deletedId;
-    infoToast('This item was deleted.');
+    infoToast(t('items.deleted'));
   }
 
   function handleDeleteComplete(result) {
@@ -761,6 +867,12 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     itemDetailStore.reset();
     // Reparent navigation can reuse this component; allow its next item load.
     itemDetailStore.loading = false;
+    // In a modal, close in place instead of navigating away; the host view
+    // reconciles the deletion through its own event stream.
+    if (isModal && onclose) {
+      onclose();
+      return;
+    }
     const collectionId = $currentRoute.params?.collectionId;
     // Navigate based on deletion result
     if (result?.mode === 'reparent' && result?.newParentId) {
@@ -814,7 +926,10 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       }
     ];
 
-    if (!recurrenceRule) {
+    // Use untrack to prevent creating reactive dependency that could cause infinite loops
+    const canEdit = untrack(() => workspacePermissions.canEdit(workspaceId));
+
+    if (!recurrenceRule && canEdit) {
       items.push({
         id: 'add-recurrence',
         type: 'regular',
@@ -825,7 +940,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       });
     }
 
-    const canEdit = untrack(() => workspacePermissions.canEdit(workspaceId));
     if (canEdit) {
       items.push({
         id: 'move-workspace',
@@ -835,6 +949,24 @@ import NativeSelect from '../../components/NativeSelect.svelte';
         title: t('items.moveWorkspaceMenu'),
         onClick: () => { showWorkspaceMoveDialog = true; }
       });
+      items.push(
+        {
+          id: 'merge-duplicate',
+          type: 'regular',
+          icon: GitMerge,
+          testid: 'item-merge-open',
+          title: t('items.mergeMenu'),
+          onClick: () => openMergeDialog()
+        },
+        {
+          id: 'split-subticket',
+          type: 'regular',
+          icon: GitBranch,
+          testid: 'item-split-open',
+          title: t('items.splitMenu'),
+          onClick: () => { showSplitDialog = true; }
+        }
+      );
     }
 
     // Only show delete option if user has permission
@@ -866,13 +998,21 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   // Stale-while-revalidate: keep the previous item rendered while the new one
   // loads so the swap is atomic instead of skeleton-flashing.
   $effect(() => {
-    if (itemId !== previousItemId && !itemDetailStore.loading) {
+    const lookupKey = lookupIdentity(workspaceKey, itemNumber);
+    const lookupChanged = lookupKey != null && lookupKey !== previousLookupKey;
+    if (
+      (String(itemId) !== String(previousItemId) || lookupChanged) &&
+      !itemDetailStore.loading
+    ) {
       previousItemId = itemId;
+      previousLookupKey = lookupKey;
       itemDetailStore.transitioning = true;
 
       loadData()
-        .then(() => populateDropdownItems())
-        .catch((error) => console.error('Failed to load item data after navigation:', error))
+        .then((loaded) => {
+          if (loaded) populateDropdownItems();
+        })
+        .catch((error) => surfaceError(error, { context: 'loadItemAfterNavigation' }))
         .finally(() => { itemDetailStore.transitioning = false; });
     }
   });
@@ -889,8 +1029,10 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     if (currentId == null || String(id) !== String(currentId)) return;
     itemDetailStore.transitioning = true;
     loadData()
-      .then(() => populateDropdownItems())
-      .catch((error) => console.error('Failed to reload open item detail:', error))
+      .then((loaded) => {
+        if (loaded) populateDropdownItems();
+      })
+      .catch((error) => surfaceError(error, { context: 'reloadOpenItemDetail' }))
       .finally(() => { itemDetailStore.transitioning = false; });
   });
 
@@ -909,11 +1051,11 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     aiResult = null;
     try {
       if (action === 'catch-me-up') {
-        aiResult = await api.ai.catchMeUp(itemId);
+        aiResult = await ai.catchMeUp(itemId);
       } else if (action === 'find-similar') {
-        aiResult = await api.ai.findSimilar(itemId);
+        aiResult = await ai.findSimilar(itemId);
       } else if (action === 'decompose') {
-        aiResult = await api.ai.decompose(itemId);
+        aiResult = await ai.decompose(itemId);
       }
     } catch (err) {
       aiError = err.message || 'AI analysis failed';
@@ -936,11 +1078,11 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     try {
       const childTypeId = availableSubIssueTypes[0]?.id;
       if (!childTypeId) {
-        errorToast('No child item type available');
+        errorToast(t('items.noChildItemType'));
         return;
       }
       for (const task of selectedTasks) {
-        await api.items.create({
+        await itemsApi.create({
           title: task.title,
           description: task.description || '',
           workspace_id: parseInt(workspaceId),
@@ -948,13 +1090,13 @@ import NativeSelect from '../../components/NativeSelect.svelte';
           item_type_id: childTypeId,
         });
       }
-      successToast(`Created ${selectedTasks.length} sub-task${selectedTasks.length > 1 ? 's' : ''}`);
+      successToast(t('items.subtasksCreated', { count: selectedTasks.length }));
       closeAIModal();
       // Reload child items
       await itemDetailStore.loadChildItems();
     } catch (err) {
       console.error('Failed to create sub-tasks:', err);
-      errorToast(err.message || 'Failed to create sub-tasks');
+      errorToast(err.message || t('items.subtasksCreateFailed'));
     } finally {
       aiCreating = false;
     }
@@ -1029,16 +1171,12 @@ import NativeSelect from '../../components/NativeSelect.svelte';
         description: 'Add a time entry for this work item',
         keywords: ['log', 'time', 'hours', 'work', 'track', 'entry'],
         action: () => {
-          // Trigger the time entry form in the tabs component
-          if (tab !== 'time') {
-            tab = 'time';
-          }
-          // Use a small delay to ensure tab is switched
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('item-detail-show-time-entry', {
-              detail: { itemId: item.id }
-            }));
-          }, 100);
+          // Open the shared time-log surface prefilled with this item.
+          void timeLogStore.open({
+            itemId: item.id,
+            defaultProjectId: getDefaultProjectForTimeLogging(),
+            showWorkItemField: false,
+          });
         },
         priority: COMMAND_PRIORITIES.HIGH,
         category: 'time'
@@ -1110,6 +1248,18 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     itemDetailStore.item && populateDropdownItems();
   });
 
+  // Reload worklogs after the shared time-log host saves or books an entry.
+  let lastTimeLogRevision = 0;
+  $effect(() => {
+    const revision = timeLogStore.revision;
+    if (revision !== lastTimeLogRevision) {
+      lastTimeLogRevision = revision;
+      itemDetailStore.reloadWorklogs().catch((err) => {
+        surfaceError(err, { context: 'reloadWorklogsAfterTimeLog' });
+      });
+    }
+  });
+
   // Reload worklogs when timer stops (activeTimer becomes null from non-null)
   let previousActiveTimer; // Plain variable, not reactive - prevents self-invalidation
   $effect(() => {
@@ -1119,7 +1269,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     if (previousActiveTimer && !currentTimer && previousActiveTimer.item_id === parseInt(itemId)) {
       // Timer was stopped, reload worklogs for this item
       itemDetailStore.reloadWorklogs().catch(err => {
-        console.error('Failed to reload worklogs after timer stop:', err);
+        surfaceError(err, { context: 'reloadWorklogsAfterTimerStop' });
       });
     }
 
@@ -1128,19 +1278,29 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   });
 
   onDestroy(() => {
+    destroyed = true;
+    loadGeneration += 1;
     // Unregister context commands when component is destroyed
     unregisterContextCommands('item-detail');
   });
 
   // Load data using the store
   async function loadData() {
+    const generation = ++loadGeneration;
     const lookupWorkspaceKey = workspaceKey || (workspaceId && !/^\d+$/.test(String(workspaceId)) ? workspaceId : null);
     const lookupItemNumber = itemNumber || (lookupWorkspaceKey ? itemId : null);
 
-    await itemDetailStore.loadItem(workspaceId, itemId, {
+    const result = await itemDetailStore.loadItem(workspaceId, itemId, {
       workspaceKey: lookupWorkspaceKey,
       itemNumber: lookupItemNumber,
     });
+
+    // A newer navigation or unmount owns the view now. Drop this continuation
+    // before it can rewrite route identity or canonicalize the URL.
+    if (destroyed || generation !== loadGeneration) return false;
+    if (result?.status !== 'success') return false;
+
+    const resolvedItem = result.item;
 
     // Diagrams are non-blocking detail data, but they should appear without a
     // separate "Show Diagram" control.
@@ -1148,13 +1308,14 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
     if (tab === 'time') {
       await itemDetailStore.loadWorklogs();
+      if (destroyed || generation !== loadGeneration) return false;
     }
 
     // Backfill route props from the resolved item when the URL used a stable
     // key form (/workspace/WI/item/123 or /workspaces/WI/items/123).
-    if (itemDetailStore.item?.id) {
-      workspaceId = itemDetailStore.workspaceId;
-      itemId = itemDetailStore.item.id;
+    if (resolvedItem?.id) {
+      workspaceId = resolvedItem.workspace_id ?? itemDetailStore.workspaceId;
+      itemId = resolvedItem.id;
       previousItemId = itemId;
 
       // Clear notifications pointing at this item: viewing an item should
@@ -1165,19 +1326,22 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       workspaceId = itemDetailStore.workspaceId;
     }
 
-    if (canonicalizeKeyRoute && !isModal && itemDetailStore.item?.id && itemDetailStore.workspaceId) {
+    if (canonicalizeKeyRoute && !isModal && resolvedItem?.id && resolvedItem.workspace_id) {
       const suffix = tab !== 'comments' ? `?tab=${tab}` : '';
-      navigate(`/workspaces/${itemDetailStore.workspaceId}/items/${itemDetailStore.item.id}${suffix}`, { replace: true });
+      navigate(`/workspaces/${resolvedItem.workspace_id}/items/${resolvedItem.id}${suffix}`, { replace: true });
     }
 
     // Load attachment settings and attachments (still using composable)
     await attachmentManager.loadSettings();
+    if (destroyed || generation !== loadGeneration) return false;
     if (attachmentManager.isEnabled()) {
       await attachmentManager.load();
+      if (destroyed || generation !== loadGeneration) return false;
     }
 
     // Load recurrence rule
     loadRecurrence();
+    return true;
   }
 
   function startCreateSubIssue() {
@@ -1201,6 +1365,29 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 </script>
 
 {#snippet contentSnippet()}
+  {#if mergedInto != null && mergedInto !== item?.id}
+    <div
+      class="flex items-center gap-2 px-4 py-2.5 rounded-lg border mx-4 mt-4 text-sm"
+      style="border-color: var(--ds-border); background: var(--ds-surface-warning, rgba(234, 88, 12, 0.08));"
+      data-testid="item-merged-banner"
+    >
+      <GitMerge class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-warning, var(--ds-text));" />
+      <span style="color: var(--ds-text);">
+        {t('items.mergedBanner')}
+      </span>
+      {#if workspaceId}
+        <button
+          type="button"
+          class="font-medium underline"
+          style="color: var(--ds-interactive);"
+          onclick={() => navigate(`/workspaces/${workspaceId}/items/${mergedInto}`)}
+          data-testid="item-merged-banner-link"
+        >
+          {t('items.mergedBannerOpen')}
+        </button>
+      {/if}
+    </div>
+  {/if}
   <ItemDetailContent
     loading={itemDetailStore.loading}
     error={itemDetailStore.error}
@@ -1211,8 +1398,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     currentItemType={itemDetailStore.currentItemType}
     currentHierarchyLevel={itemDetailStore.currentHierarchyLevel}
     {workspaceId}
-    editingTitle={itemDetailStore.editing.title.active}
-    editTitle={itemDetailStore.editing.title.value}
     saving={itemDetailStore.saving}
     dropdownItems={itemDetailStore.dropdownItems}
     statusOptions={itemDetailStore.statusOptions}
@@ -1235,9 +1420,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     activeTimer={timerStore.activeTimer}
     editingStatus={itemDetailStore.editing.status.active}
     editingPriority={itemDetailStore.editing.priority.active}
-    editingDueDate={itemDetailStore.editing.dueDate.active}
-    editingStartDate={itemDetailStore.editing.startDate.active}
-    editingEndDate={itemDetailStore.editing.endDate.active}
     editingProject={itemDetailStore.editing.project.active}
     editingAssignee={itemDetailStore.editing.assignee.active}
     editingMilestone={itemDetailStore.editing.milestone.active}
@@ -1258,6 +1440,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     diagrams={itemDetailStore.diagrams}
     manualActions={itemDetailStore.manualActions}
     canCreate={untrack(() => workspacePermissions.canCreate(workspaceId))}
+    canEdit={untrack(() => workspacePermissions.canEdit(workspaceId))}
     onaiAction={handleAIAction}
     onnavigate={handleNavigate}
     ongoBack={handleGoBack}
@@ -1273,9 +1456,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     onstartEditingMilestone={handleStartEditingMilestone}
     onstartEditingIteration={handleStartEditingIteration}
     onstartEditingPriority={handleStartEditingPriority}
-    onstartEditingDueDate={handleStartEditingDueDate}
-    onstartEditingStartDate={handleStartEditingStartDate}
-    onstartEditingEndDate={handleStartEditingEndDate}
     onstartEditingStatus={handleStartEditingStatus}
     onstartEditingProject={handleStartEditingProject}
     onstartEditingDescription={handleStartEditingDescription}
@@ -1286,14 +1466,17 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     ondeleteWorklog={handleDeleteWorklog}
     onparentChanged={handleParentChanged}
     onitemtypechange={handleItemTypeChange}
+    onrequestmerge={openMergeDialog}
     onattachmentUpload={attachmentManager.handleUpload}
     onattachmentUploadFiles={attachmentManager.uploadFiles}
     onattachmentDelete={attachmentManager.handleDelete}
+    onattachmentToggleVisibility={attachmentManager.handleToggleVisibility}
     onattachmentPageChange={attachmentManager.handlePageChange}
     onattachmentPageSizeChange={attachmentManager.handlePageSizeChange}
     ondiagramSaved={handleDiagramSaved}
     onexecuteAction={handleExecuteAction}
     onreorderChildren={handleReorderChildren}
+    onrelatedStatusChanged={handleRelatedStatusChanged}
     onclose={closeModal}
     {recurrenceRule}
     onsetupRecurrence={handleSetupRecurrence}
@@ -1306,6 +1489,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     isOpen={true}
     maxWidth={'max-w-6xl'}
     autoFocus={false}
+    dataTestid="item-detail-modal"
     onclose={closeModal}
     onKeydown={handleItemDetailShortcuts}
   >
@@ -1320,6 +1504,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
           embedded={true}
           isOpen={itemDetailStore.showTestCaseModal}
           testCaseId={itemDetailStore.selectedTestCaseId}
+          workspaceId={itemDetailStore.selectedTestCaseWorkspaceId ?? itemDetailStore.workspaceId}
           onclose={handleCloseTestCaseModal}
         />
       {:else}
@@ -1398,32 +1583,32 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   <TestCaseViewModal
     isOpen={itemDetailStore.showTestCaseModal}
     testCaseId={itemDetailStore.selectedTestCaseId}
+    workspaceId={itemDetailStore.selectedTestCaseWorkspaceId ?? itemDetailStore.workspaceId}
     onclose={handleCloseTestCaseModal}
   />
 {/if}
+{/if}
 
-<!-- Time Log Modal -->
-{#if itemDetailStore.showTimeLogModal}
-  <TimeLogModal
-    defaultProjectId={getDefaultProjectForTimeLogging()}
-    defaultItemId={parseInt(itemId)}
-    projects={itemDetailStore.timeProjects}
-    customers={itemDetailStore.customers}
-    workItems={itemDetailStore.workItems}
-    workspaces={itemDetailStore.workspaces}
-    editingWorklog={itemDetailStore.editingWorklog}
-    showProjectField={true}
-    showWorkItemField={false}
-    onsave={handleModalSave}
-    oncancel={handleModalCancel}
-  />
-{/if}
-{/if}
+<!-- Time Log Modal is mounted by the shared TimeLogHost in the shell. -->
 
 <ItemMoveWorkspaceDialog
   bind:isOpen={showWorkspaceMoveDialog}
   item={itemDetailStore.item}
   onMoved={handleWorkspaceMoved}
+/>
+
+<ItemMergeDialog
+  bind:isOpen={showMergeDialog}
+  item={itemDetailStore.item}
+  preselected={mergePreselected}
+  onMerged={handleMerged}
+/>
+
+<ItemSplitDialog
+  bind:isOpen={showSplitDialog}
+  item={itemDetailStore.item}
+  itemTypes={itemDetailStore.availableSubIssueTypes}
+  onSplit={handleSplit}
 />
 
 {#if showTypeChangeModal && typeChangeAnalysis}
@@ -1557,6 +1742,21 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       onsave={handleRecurrenceSave}
     />
   </FormModal>
+{/if}
+
+{#if showTransitionScreen && transitionScreen}
+  <TransitionScreenModal
+    bind:show={showTransitionScreen}
+    screen={transitionScreen.screen}
+    targetStatusName={transitionScreen.statusName}
+    workspaceId={itemDetailStore.item?.workspace_id}
+    milestones={itemDetailStore.milestones}
+    iterations={itemDetailStore.iterations}
+    itemLabels={itemDetailStore.item?.labels || []}
+    item={itemDetailStore.item}
+    onconfirm={handleTransitionConfirm}
+    oncancel={() => (transitionScreen = null)}
+  />
 {/if}
 
 <style>

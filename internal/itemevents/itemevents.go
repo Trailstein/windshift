@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"windshift/internal/database"
@@ -19,13 +20,20 @@ import (
 )
 
 const (
-	Created        = "item.created"
-	Updated        = "item.updated"
-	StatusChanged  = "item.status_changed"
+	Created       = "item.created"
+	Updated       = "item.updated"
+	StatusChanged = "item.status_changed"
+	// StatusLooped is a same-status transition the workflow declares as a
+	// self-transition. It is a distinct fact so notifications and SLA facts,
+	// which subscribe to StatusChanged, do not react to a loop; only the action
+	// consumer maps it to the status_loop trigger.
+	StatusLooped   = "item.status_looped"
 	Deleted        = "item.deleted"
 	CommentCreated = "item.comment_created"
 	Linked         = "item.linked"
 	Unlinked       = "item.unlinked"
+	Merged         = "item.merged"
+	Split          = "item.split"
 
 	PayloadVersion = 1
 )
@@ -40,6 +48,19 @@ type Metadata struct {
 	CorrelationID     string
 	CausationEventKey string
 	Automation        *AutomationContext
+	// SuppressSideEffects marks a fact that must not drive live side effects
+	// (notifications, automation, webhooks) even though it is not a historical
+	// import. External reconciliation uses it so machine-driven writes stay
+	// silent while still appearing in the event log.
+	SuppressSideEffects bool
+	// AgentRunID is the agent_runs row that produced this write, when an agent
+	// made it. It is the only precise link from an agent's effect back to the
+	// turn that caused it — a history row stamped with just "an agent did this"
+	// cannot say which turn, and therefore cannot report that turn's model or
+	// cost without guessing from timestamps. Adapters set it; the item-history
+	// feed persists it. newEvent surfaces it as SourceRef so the durable event
+	// store carries the same link.
+	AgentRunID int
 }
 
 // AutomationContext preserves action cascade information across restarts.
@@ -73,6 +94,32 @@ func Agent(ref, sourceKind string) Metadata {
 // Import records an import job as the actor.
 func Import(ref string) Metadata {
 	return Metadata{ActorKind: "import", ActorRef: ref, SourceKind: "import"}
+}
+
+// IsImportOrigin reports whether an event was written by a historical import.
+// Imported facts are historical: consumers must not turn them into live
+// outbound side effects such as customer email, notifications, or automation.
+func IsImportOrigin(actorKind, sourceKind string) bool {
+	return actorKind == "import" || sourceKind == "import"
+}
+
+// SuppressesSideEffects reports whether a fact was written with live side
+// effects disabled. It probes the shared payload field so durable consumers
+// honor the flag without decoding the full payload. Facts written before the
+// field existed decode as false and keep their prior behavior.
+func SuppressesSideEffects(eventType string, payload json.RawMessage) bool {
+	switch eventType {
+	case Created, Updated, StatusChanged, StatusLooped, Deleted, CommentCreated, Linked, Unlinked:
+	default:
+		return false
+	}
+	var probe struct {
+		SuppressSideEffects bool `json:"suppress_side_effects"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return false
+	}
+	return probe.SuppressSideEffects
 }
 
 // System records a system-owned mutation.
@@ -149,9 +196,10 @@ func Snapshot(item *models.Item) ItemSnapshot {
 }
 
 type CreatedV1 struct {
-	Item         ItemSnapshot       `json:"item"`
-	MilestoneIDs []int              `json:"milestone_ids,omitempty"`
-	Automation   *AutomationContext `json:"automation,omitempty"`
+	Item                ItemSnapshot       `json:"item"`
+	MilestoneIDs        []int              `json:"milestone_ids,omitempty"`
+	Automation          *AutomationContext `json:"automation,omitempty"`
+	SuppressSideEffects bool               `json:"suppress_side_effects,omitempty"`
 }
 
 type FieldChange struct {
@@ -236,23 +284,26 @@ func addMapChanges(changes *[]FieldChange, prefix string, before, after map[stri
 }
 
 type UpdatedV1 struct {
-	Item       ItemSnapshot       `json:"item"`
-	Changes    []FieldChange      `json:"changes"`
-	Automation *AutomationContext `json:"automation,omitempty"`
+	Item                ItemSnapshot       `json:"item"`
+	Changes             []FieldChange      `json:"changes"`
+	Automation          *AutomationContext `json:"automation,omitempty"`
+	SuppressSideEffects bool               `json:"suppress_side_effects,omitempty"`
 }
 
 type StatusChangedV1 struct {
-	Item        ItemSnapshot       `json:"item"`
-	OldStatusID *int               `json:"old_status_id,omitempty"`
-	NewStatusID *int               `json:"new_status_id,omitempty"`
-	Changes     []FieldChange      `json:"changes"`
-	Automation  *AutomationContext `json:"automation,omitempty"`
+	Item                ItemSnapshot       `json:"item"`
+	OldStatusID         *int               `json:"old_status_id,omitempty"`
+	NewStatusID         *int               `json:"new_status_id,omitempty"`
+	Changes             []FieldChange      `json:"changes"`
+	Automation          *AutomationContext `json:"automation,omitempty"`
+	SuppressSideEffects bool               `json:"suppress_side_effects,omitempty"`
 }
 
 type DeletedV1 struct {
-	Item            ItemSnapshot       `json:"item"`
-	DescendantCount int                `json:"descendant_count"`
-	Automation      *AutomationContext `json:"automation,omitempty"`
+	Item                ItemSnapshot       `json:"item"`
+	DescendantCount     int                `json:"descendant_count"`
+	Automation          *AutomationContext `json:"automation,omitempty"`
+	SuppressSideEffects bool               `json:"suppress_side_effects,omitempty"`
 }
 
 type CommentCreatedV1 struct {
@@ -266,17 +317,41 @@ type CommentCreatedV1 struct {
 }
 
 type LinkChangedV1 struct {
-	ItemID     int                `json:"item_id"`
-	LinkID     int                `json:"link_id"`
-	LinkTypeID int                `json:"link_type_id"`
-	Direction  string             `json:"direction"`
-	OtherType  string             `json:"other_type"`
-	OtherID    int                `json:"other_id"`
-	SourceType string             `json:"source_type"`
-	SourceID   int                `json:"source_id"`
-	TargetType string             `json:"target_type"`
-	TargetID   int                `json:"target_id"`
-	Automation *AutomationContext `json:"automation,omitempty"`
+	ItemID              int                `json:"item_id"`
+	LinkID              int                `json:"link_id"`
+	LinkTypeID          int                `json:"link_type_id"`
+	Direction           string             `json:"direction"`
+	OtherType           string             `json:"other_type"`
+	OtherID             int                `json:"other_id"`
+	SourceType          string             `json:"source_type"`
+	SourceID            int                `json:"source_id"`
+	TargetType          string             `json:"target_type"`
+	TargetID            int                `json:"target_id"`
+	Automation          *AutomationContext `json:"automation,omitempty"`
+	SuppressSideEffects bool               `json:"suppress_side_effects,omitempty"`
+}
+
+// MergedV1 records one duplicate folded into a canonical ticket. Counts are
+// informational; the durable redirect is items.merged_into_item_id.
+type MergedV1 struct {
+	SourceItemID     int                `json:"source_item_id"`
+	TargetItemID     int                `json:"target_item_id"`
+	MovedComments    int                `json:"moved_comments"`
+	MovedAttachments int                `json:"moved_attachments"`
+	MovedLinks       int                `json:"moved_links"`
+	CommentsPrivate  bool               `json:"comments_private"`
+	Automation       *AutomationContext `json:"automation,omitempty"`
+}
+
+// SplitV1 records a subticket carved out of a source ticket.
+type SplitV1 struct {
+	SourceItemID     int                `json:"source_item_id"`
+	SplitItemID      int                `json:"split_item_id"`
+	MovedComments    int                `json:"moved_comments"`
+	MovedAttachments int                `json:"moved_attachments"`
+	AssigneeID       *int               `json:"assignee_id,omitempty"`
+	PortalCustomerID *int               `json:"portal_customer_id,omitempty"`
+	Automation       *AutomationContext `json:"automation,omitempty"`
 }
 
 // UpdateRecord describes one item update in a set-based source transaction.
@@ -296,6 +371,48 @@ type CreateRecord struct {
 	Metadata     Metadata
 }
 
+// FactObserver runs inside the source transaction after facts are appended.
+// An implementation must never keep the item write from committing: on error
+// it isolates itself and enqueues its own durable repair work.
+type FactObserver interface {
+	ObserveItemFacts(ctx context.Context, tx database.Tx, facts []RecordedFact) error
+}
+
+// RecordedFact is the canonical description of one appended item fact, shaped
+// for in-transaction observers such as the SLA evaluator.
+type RecordedFact struct {
+	Type              string
+	EventKey          string
+	ItemID            int
+	WorkspaceID       int
+	Changes           []FieldChange
+	OldStatusID       *int
+	NewStatusID       *int
+	CommentAuthorKind string
+	CommentIsPrivate  bool
+	Snapshot          ItemSnapshot
+	Metadata          Metadata
+}
+
+var (
+	factObserverMu sync.RWMutex
+	factObserver   FactObserver
+)
+
+// RegisterFactObserver installs the process-wide in-transaction observer. It
+// is called once at startup; later calls replace the observer.
+func RegisterFactObserver(observer FactObserver) {
+	factObserverMu.Lock()
+	defer factObserverMu.Unlock()
+	factObserver = observer
+}
+
+// ClearFactObserver removes the process-wide observer. Tests use it to restore
+// global state.
+func ClearFactObserver() {
+	RegisterFactObserver(nil)
+}
+
 // Recorder appends item facts through the shared durable event store.
 type Recorder struct {
 	store *events.Store
@@ -305,9 +422,23 @@ func NewRecorder(db database.Database) *Recorder {
 	return &Recorder{store: events.NewStore(db)}
 }
 
+func (r *Recorder) observe(ctx context.Context, tx database.Tx, facts []RecordedFact) error {
+	if len(facts) == 0 {
+		return nil
+	}
+	factObserverMu.RLock()
+	observer := factObserver
+	factObserverMu.RUnlock()
+	if observer == nil {
+		return nil
+	}
+	return observer.ObserveItemFacts(ctx, tx, facts)
+}
+
 func (r *Recorder) Created(ctx context.Context, tx database.Tx, item *models.Item, milestoneIDs []int, metadata Metadata) (*events.Event, error) {
 	return r.append(ctx, tx, Created, item.WorkspaceID, item.ID, metadata, CreatedV1{
 		Item: Snapshot(item), MilestoneIDs: milestoneIDs, Automation: metadata.Automation,
+		SuppressSideEffects: metadata.SuppressSideEffects,
 	})
 }
 
@@ -320,18 +451,37 @@ func (r *Recorder) CreatedBatch(ctx context.Context, tx database.Tx, records []C
 		}
 		input, err := newEvent(Created, record.Item.WorkspaceID, record.Item.ID, record.Metadata, CreatedV1{
 			Item: Snapshot(record.Item), MilestoneIDs: record.MilestoneIDs, Automation: record.Metadata.Automation,
+			SuppressSideEffects: record.Metadata.SuppressSideEffects,
 		})
 		if err != nil {
 			return nil, err
 		}
 		inputs[i] = input
 	}
-	return r.store.AppendBatch(ctx, tx, inputs)
+	appended, err := r.store.AppendBatch(ctx, tx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	facts := make([]RecordedFact, len(records))
+	for i, record := range records {
+		facts[i] = RecordedFact{
+			Type: Created, ItemID: record.Item.ID, WorkspaceID: record.Item.WorkspaceID,
+			Snapshot: Snapshot(record.Item), Metadata: record.Metadata,
+		}
+		if i < len(appended) {
+			facts[i].EventKey = appended[i].Key
+		}
+	}
+	if err := r.observe(ctx, tx, facts); err != nil {
+		return nil, err
+	}
+	return appended, nil
 }
 
 func (r *Recorder) Updated(ctx context.Context, tx database.Tx, item *models.Item, changes []FieldChange, metadata Metadata) (*events.Event, error) {
 	return r.append(ctx, tx, Updated, item.WorkspaceID, item.ID, metadata, UpdatedV1{
 		Item: Snapshot(item), Changes: changes, Automation: metadata.Automation,
+		SuppressSideEffects: metadata.SuppressSideEffects,
 	})
 }
 
@@ -346,13 +496,15 @@ func (r *Recorder) UpdatedBatch(ctx context.Context, tx database.Tx, records []U
 		eventType := Updated
 		payload := any(UpdatedV1{
 			Item: Snapshot(record.Item), Changes: record.Changes, Automation: record.Metadata.Automation,
+			SuppressSideEffects: record.Metadata.SuppressSideEffects,
 		})
 		if record.StatusChanged {
 			eventType = StatusChanged
 			payload = StatusChangedV1{
 				Item: Snapshot(record.Item), OldStatusID: record.OldStatusID,
 				NewStatusID: record.NewStatusID, Changes: record.Changes,
-				Automation: record.Metadata.Automation,
+				Automation:          record.Metadata.Automation,
+				SuppressSideEffects: record.Metadata.SuppressSideEffects,
 			}
 		}
 		input, err := newEvent(eventType, record.Item.WorkspaceID, record.Item.ID, record.Metadata, payload)
@@ -361,19 +513,97 @@ func (r *Recorder) UpdatedBatch(ctx context.Context, tx database.Tx, records []U
 		}
 		inputs[i] = input
 	}
-	return r.store.AppendBatch(ctx, tx, inputs)
+	appended, err := r.store.AppendBatch(ctx, tx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	facts := make([]RecordedFact, len(records))
+	for i, record := range records {
+		fact := RecordedFact{
+			Type: Updated, ItemID: record.Item.ID, WorkspaceID: record.Item.WorkspaceID,
+			Snapshot: Snapshot(record.Item), Changes: record.Changes, Metadata: record.Metadata,
+		}
+		if record.StatusChanged {
+			fact.Type = StatusChanged
+			fact.OldStatusID = record.OldStatusID
+			fact.NewStatusID = record.NewStatusID
+		}
+		if i < len(appended) {
+			fact.EventKey = appended[i].Key
+		}
+		facts[i] = fact
+	}
+	if err := r.observe(ctx, tx, facts); err != nil {
+		return nil, err
+	}
+	return appended, nil
 }
 
 func (r *Recorder) StatusChanged(ctx context.Context, tx database.Tx, item *models.Item, oldStatusID, newStatusID *int, changes []FieldChange, metadata Metadata) (*events.Event, error) {
 	return r.append(ctx, tx, StatusChanged, item.WorkspaceID, item.ID, metadata, StatusChangedV1{
 		Item: Snapshot(item), OldStatusID: oldStatusID, NewStatusID: newStatusID, Changes: changes, Automation: metadata.Automation,
+		SuppressSideEffects: metadata.SuppressSideEffects,
+	})
+}
+
+// StatusLooped appends the same-status transition fact. The status does not
+// change, so both status ids are the looped status.
+func (r *Recorder) StatusLooped(ctx context.Context, tx database.Tx, item *models.Item, statusID int, changes []FieldChange, metadata Metadata) (*events.Event, error) {
+	return r.append(ctx, tx, StatusLooped, item.WorkspaceID, item.ID, metadata, StatusChangedV1{
+		Item: Snapshot(item), OldStatusID: &statusID, NewStatusID: &statusID, Changes: changes, Automation: metadata.Automation,
+		SuppressSideEffects: metadata.SuppressSideEffects,
 	})
 }
 
 func (r *Recorder) Deleted(ctx context.Context, tx database.Tx, item *models.Item, descendantCount int, metadata Metadata) (*events.Event, error) {
 	return r.append(ctx, tx, Deleted, item.WorkspaceID, item.ID, metadata, DeletedV1{
 		Item: Snapshot(item), DescendantCount: descendantCount, Automation: metadata.Automation,
+		SuppressSideEffects: metadata.SuppressSideEffects,
 	})
+}
+
+// Merged appends the merge fact to both aggregates so each item's stream
+// records its side of the fold.
+func (r *Recorder) Merged(ctx context.Context, tx database.Tx, workspaceID int, payload MergedV1, metadata Metadata) ([]*events.Event, error) {
+	payload.Automation = metadata.Automation
+	source, err := r.appendNoObserve(ctx, tx, Merged, workspaceID, payload.SourceItemID, metadata, payload)
+	if err != nil {
+		return nil, err
+	}
+	target, err := r.appendNoObserve(ctx, tx, Merged, workspaceID, payload.TargetItemID, metadata, payload)
+	if err != nil {
+		return nil, err
+	}
+	facts := []RecordedFact{
+		{Type: Merged, EventKey: source.Key, ItemID: payload.SourceItemID, WorkspaceID: workspaceID, Metadata: metadata},
+		{Type: Merged, EventKey: target.Key, ItemID: payload.TargetItemID, WorkspaceID: workspaceID, Metadata: metadata},
+	}
+	if err := r.observe(ctx, tx, facts); err != nil {
+		return nil, err
+	}
+	return []*events.Event{source, target}, nil
+}
+
+// Split appends the split fact to both aggregates: the source records what
+// was carved out, the new subticket records where it came from.
+func (r *Recorder) Split(ctx context.Context, tx database.Tx, workspaceID int, payload SplitV1, metadata Metadata) ([]*events.Event, error) {
+	payload.Automation = metadata.Automation
+	source, err := r.appendNoObserve(ctx, tx, Split, workspaceID, payload.SourceItemID, metadata, payload)
+	if err != nil {
+		return nil, err
+	}
+	split, err := r.appendNoObserve(ctx, tx, Split, workspaceID, payload.SplitItemID, metadata, payload)
+	if err != nil {
+		return nil, err
+	}
+	facts := []RecordedFact{
+		{Type: Split, EventKey: source.Key, ItemID: payload.SourceItemID, WorkspaceID: workspaceID, Metadata: metadata},
+		{Type: Split, EventKey: split.Key, ItemID: payload.SplitItemID, WorkspaceID: workspaceID, Metadata: metadata},
+	}
+	if err := r.observe(ctx, tx, facts); err != nil {
+		return nil, err
+	}
+	return []*events.Event{source, split}, nil
 }
 
 func (r *Recorder) CommentCreated(ctx context.Context, tx database.Tx, workspaceID int, payload CommentCreatedV1, metadata Metadata) (*events.Event, error) {
@@ -402,6 +632,7 @@ func (r *Recorder) linkChanged(ctx context.Context, tx database.Tx, eventType st
 		endpoints = append(endpoints, endpoint{link.TargetID, link.SourceID, "incoming", link.SourceType})
 	}
 	eventsOut := make([]*events.Event, 0, len(endpoints))
+	linkFacts := make([]RecordedFact, 0, len(endpoints))
 	for _, endpoint := range endpoints {
 		var workspaceID int
 		if err := tx.QueryRowContext(ctx, "SELECT workspace_id FROM items WHERE id = ?", endpoint.itemID).Scan(&workspaceID); err != nil {
@@ -410,17 +641,25 @@ func (r *Recorder) linkChanged(ctx context.Context, tx database.Tx, eventType st
 			}
 			return nil, fmt.Errorf("load linked item %d workspace: %w", endpoint.itemID, err)
 		}
-		event, err := r.append(ctx, tx, eventType, workspaceID, endpoint.itemID, metadata, LinkChangedV1{
+		event, err := r.appendNoObserve(ctx, tx, eventType, workspaceID, endpoint.itemID, metadata, LinkChangedV1{
 			ItemID: endpoint.itemID, LinkID: link.ID, LinkTypeID: link.LinkTypeID,
 			Direction: endpoint.direction, OtherType: endpoint.otherType, OtherID: endpoint.otherID,
 			SourceType: link.SourceType, SourceID: link.SourceID,
 			TargetType: link.TargetType, TargetID: link.TargetID,
-			Automation: metadata.Automation,
+			Automation:          metadata.Automation,
+			SuppressSideEffects: metadata.SuppressSideEffects,
 		})
 		if err != nil {
 			return nil, err
 		}
 		eventsOut = append(eventsOut, event)
+		linkFacts = append(linkFacts, RecordedFact{
+			Type: eventType, EventKey: event.Key, ItemID: endpoint.itemID,
+			WorkspaceID: workspaceID, Metadata: metadata,
+		})
+	}
+	if err := r.observe(ctx, tx, linkFacts); err != nil {
+		return nil, err
 	}
 	return eventsOut, nil
 }
@@ -476,6 +715,19 @@ func (r *Recorder) RemovedLinks(ctx context.Context, tx database.Tx, entityType 
 }
 
 func (r *Recorder) append(ctx context.Context, tx database.Tx, eventType string, workspaceID, itemID int, metadata Metadata, payload any) (*events.Event, error) {
+	event, err := r.appendNoObserve(ctx, tx, eventType, workspaceID, itemID, metadata, payload)
+	if err != nil {
+		return nil, err
+	}
+	fact := RecordedFact{Type: eventType, EventKey: event.Key, ItemID: itemID, WorkspaceID: workspaceID, Metadata: metadata}
+	enrichFactFromPayload(&fact, payload)
+	if err := r.observe(ctx, tx, []RecordedFact{fact}); err != nil {
+		return nil, err
+	}
+	return event, nil
+}
+
+func (r *Recorder) appendNoObserve(ctx context.Context, tx database.Tx, eventType string, workspaceID, itemID int, metadata Metadata, payload any) (*events.Event, error) {
 	input, err := newEvent(eventType, workspaceID, itemID, metadata, payload)
 	if err != nil {
 		return nil, err
@@ -485,6 +737,30 @@ func (r *Recorder) append(ctx context.Context, tx database.Tx, eventType string,
 		return nil, fmt.Errorf("append %s for item %d: %w", eventType, itemID, err)
 	}
 	return event, nil
+}
+
+// enrichFactFromPayload copies the payload fields an in-transaction observer
+// needs without forcing every call site to construct a RecordedFact by hand.
+func enrichFactFromPayload(fact *RecordedFact, payload any) {
+	switch typed := payload.(type) {
+	case CreatedV1:
+		fact.Snapshot = typed.Item
+	case UpdatedV1:
+		fact.Snapshot = typed.Item
+		fact.Changes = typed.Changes
+	case StatusChangedV1:
+		fact.Snapshot = typed.Item
+		fact.Changes = typed.Changes
+		fact.OldStatusID = typed.OldStatusID
+		fact.NewStatusID = typed.NewStatusID
+	case DeletedV1:
+		fact.Snapshot = typed.Item
+	case CommentCreatedV1:
+		fact.CommentAuthorKind = fact.Metadata.ActorKind
+		fact.CommentIsPrivate = typed.IsPrivate
+	case LinkChangedV1:
+		fact.ItemID = typed.ItemID
+	}
 }
 
 func newEvent(eventType string, workspaceID, itemID int, metadata Metadata, payload any) (events.NewEvent, error) {
@@ -498,6 +774,14 @@ func newEvent(eventType string, workspaceID, itemID int, metadata Metadata, payl
 	if metadata.SourceKind == "" {
 		metadata.SourceKind = "application"
 	}
+	// Surface the agent run as the event's source reference so the durable
+	// stream carries the same turn-level link the history feed persists. An
+	// automation's own SourceRef (the triggering application) wins: it
+	// describes *why* the write happened, which is the more specific fact.
+	sourceRef := metadata.SourceRef
+	if sourceRef == "" && metadata.AgentRunID > 0 {
+		sourceRef = "agent_run:" + strconv.Itoa(metadata.AgentRunID)
+	}
 	workspace := workspaceID
 	return events.NewEvent{
 		WorkspaceID:       &workspace,
@@ -509,7 +793,7 @@ func newEvent(eventType string, workspaceID, itemID int, metadata Metadata, payl
 		ActorKind:         metadata.ActorKind,
 		ActorRef:          metadata.ActorRef,
 		SourceKind:        metadata.SourceKind,
-		SourceRef:         metadata.SourceRef,
+		SourceRef:         sourceRef,
 		CorrelationID:     metadata.CorrelationID,
 		CausationEventKey: metadata.CausationEventKey,
 		Payload:           encoded,

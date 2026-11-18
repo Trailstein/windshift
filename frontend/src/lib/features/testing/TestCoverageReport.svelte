@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { api } from '../../api.js';
+  import { collections as collectionsApi } from '../../api/collections.js';
+  import { tests } from '../../api/tests/index.js';
   import Button from '../../components/Button.svelte';
   import Select from '../../components/Select.svelte';
   import DataTable from '../../components/DataTable.svelte';
@@ -16,13 +17,11 @@
   import SectionHeader from '../../layout/SectionHeader.svelte';
   import { escapeHtml } from '../../utils/sanitize.ts';
   import { buildCoveragePieSegments } from '../../utils/pieChart.js';
-  import {
-    IconShieldX,
-    IconSettings,
-    IconCircleCheck,
-    IconCircleX,
-    IconLink
-  } from '@tabler/icons-svelte-runes';
+  import IconShieldX from '@tabler/icons-svelte-runes/icons/shield-x';
+  import IconSettings from '@tabler/icons-svelte-runes/icons/settings';
+  import IconCircleCheck from '@tabler/icons-svelte-runes/icons/circle-check';
+  import IconCircleX from '@tabler/icons-svelte-runes/icons/circle-x';
+  import IconLink from '@tabler/icons-svelte-runes/icons/link';
   import Lozenge from '../../components/Lozenge.svelte';
   import { REQUIREMENT_TYPES } from '../requirements/requirementTypes.js';
   import { requirementStatusLozenge } from '../requirements/requirementStatuses.js';
@@ -202,7 +201,7 @@
   async function loadInitialData() {
     try {
       loading = true;
-      const collectionsRes = await api.collections.getAll();
+      const collectionsRes = await collectionsApi.getAll();
       collections = collectionsRes || [];
 
       // Load coverage data
@@ -220,7 +219,7 @@
 
       // Load config first
       try {
-        config = await api.tests.coverage.getConfig(id, workspaceId);
+        config = await tests.coverage.getConfig(id, workspaceId);
         selectedRequirementTypes = config?.requirement_types || [];
       } catch (e) {
         // No config exists yet
@@ -230,8 +229,8 @@
 
       // Load summary and requirements
       const [summary, requirements] = await Promise.all([
-        api.tests.coverage.getSummary(id, workspaceId),
-        api.tests.coverage.getRequirements(id, workspaceId, {
+        tests.coverage.getSummary(id, workspaceId),
+        tests.coverage.getRequirements(id, workspaceId, {
           page: currentPage,
           limit: pageSize,
           covered: filterCovered === 'all' ? undefined : filterCovered
@@ -315,7 +314,7 @@
 
       if (config?.id) {
         // Update existing config
-        await api.tests.coverage.updateConfig(
+        await tests.coverage.updateConfig(
           selectedCollectionId || 'default',
           config.id,
           configData,
@@ -323,7 +322,7 @@
         );
       } else {
         // Create new config
-        await api.tests.coverage.createConfig(id, configData, workspaceId);
+        await tests.coverage.createConfig(id, configData, workspaceId);
       }
 
       showConfigModal = false;

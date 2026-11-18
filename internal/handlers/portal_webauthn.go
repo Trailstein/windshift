@@ -145,7 +145,8 @@ func (h *PortalWebAuthnHandler) StartPortalRegistration(w http.ResponseWriter, r
 	}
 	subject.SetCredentials(existing)
 
-	options, sessionData, err := h.config.WebAuthn().BeginRegistration(subject)
+	options, sessionData, err := h.config.WebAuthn().BeginRegistration(subject,
+		webauthn.WithExclusions(webauthn.Credentials(existing).CredentialDescriptors()))
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
@@ -318,6 +319,11 @@ func (h *PortalWebAuthnHandler) CompletePortalLogin(w http.ResponseWriter, r *ht
 		customer, err := h.lookupStore.GetCustomer(customerID)
 		if err != nil {
 			return nil, fmt.Errorf("customer not found: %w", err)
+		}
+		// Deactivated customers cannot authenticate (WI-1554): failing the
+		// resolution produces the same generic 401 as any other failed login.
+		if customer.DeactivatedAt != nil {
+			return nil, fmt.Errorf("customer is deactivated")
 		}
 		hasAccess, err := h.lookupStore.CustomerHasChannelAccess(customerID, channel.ID)
 		if err != nil {

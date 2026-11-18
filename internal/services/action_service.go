@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,13 +18,15 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"windshift/internal/database"
 	"windshift/internal/llm"
+	"windshift/internal/logger"
 	"windshift/internal/models"
+	"windshift/internal/operatorcontrols"
 	"windshift/internal/repository"
+	"windshift/internal/repository/actionutil"
 	"windshift/internal/utils"
 	"windshift/internal/validation"
 
@@ -46,6 +47,11 @@ type AssetSetPermissionChecker interface {
 // ErrActionCompletedWithFailedSteps means execution finished and its log
 // contains the actionable failure details.
 var ErrActionCompletedWithFailedSteps = errors.New("action completed with failed steps")
+
+// ErrActionReconciliationRequired means execution committed a partial side
+// effect (an execute_script write) and then failed. Durable replay must not
+// rerun the flow; an operator reconciles the committed write.
+var ErrActionReconciliationRequired = errors.New("action execution requires reconciliation")
 
 // ActionServiceConfig represents configuration for the action service
 type ActionServiceConfig struct {
@@ -107,6 +113,11 @@ type ActionService struct {
 	// Shared execution chain store for cross-application cascade loop prevention
 	chainStore *ExecutionChainStore
 
+	// revisions resolves the immutable definition snapshot an execution runs,
+	// so a concurrent edit cannot make the recorded revision disagree with the
+	// executed definition.
+	revisions *repository.ActionRevisionRepository
+
 	// Pluggable node-executor registry. New ActionNodeTypes register their
 	// implementations here at startup; executeNode consults the registry
 	// before falling through to the legacy switch. See action_node_executor.go.
@@ -127,6 +138,7 @@ func NewActionService(db database.Database, config ActionServiceConfig, chainSto
 	service := &ActionService{
 		db:             db,
 		repo:           repository.NewActionRepository(db),
+		revisions:      repository.NewActionRevisionRepository(db),
 		itemRepo:       repository.NewItemRepository(db),
 		config:         config,
 		actionCache:    make(map[int][]*models.Action),
@@ -244,6 +256,16 @@ func (as *ActionService) EmitActionEvent(event *models.ActionEvent) {
 // EmitActionEventInTx admits an SCM observation with its source ledger row.
 func (as *ActionService) EmitActionEventInTx(ctx context.Context, tx database.Tx, event *models.ActionEvent) error {
 	return as.durableIngress.EmitInTx(ctx, tx, event)
+}
+
+// MarkScriptWritePending implements ActionScriptWriteMarker. It persists the
+// write-ahead reconciliation marker on the execution log before a mutating
+// script call is dispatched, so a crash after the commit is not replayed.
+func (as *ActionService) MarkScriptWritePending(executionLogID int) error {
+	if executionLogID <= 0 {
+		return nil
+	}
+	return as.repo.MarkExecutionReconciliationRequired(executionLogID)
 }
 
 // Stop gracefully shuts down the action service
@@ -392,9 +414,56 @@ func matchesStatusTransition(fromStatusID, toStatusID *int, oldValues, newValues
 	return true
 }
 
+// matchesStatusLoop narrows a status_loop event to a looped status and item
+// type. The loop status is the trigger's to_status_id (from is implied equal).
+func matchesStatusLoop(config models.ActionTriggerConfig, event *models.ActionEvent) bool {
+	if config.ToStatusID != nil {
+		statusID := utils.InterfaceToIntPtr(event.NewValues["status_id"])
+		if statusID == nil || *statusID != *config.ToStatusID {
+			return false
+		}
+	}
+	if config.ItemTypeID != nil {
+		itemTypeID := utils.InterfaceToIntPtr(event.NewValues["item_type_id"])
+		if itemTypeID == nil || *itemTypeID != *config.ItemTypeID {
+			return false
+		}
+	}
+	return true
+}
+
+// statusCascadeEvent builds the action event an action node emits after a
+// transition. A declared loop (old == new) maps to status_loop; a real change
+// maps to status_transition.
+func statusCascadeEvent(workspaceID, itemID, actorUserID, oldStatusID, newStatusID int, itemTypeID *int, chainID string, cascadeDepth int, commentIsPrivate bool) *models.ActionEvent {
+	eventType := models.ActionTriggerStatusTransition
+	if oldStatusID == newStatusID {
+		eventType = models.ActionTriggerStatusLoop
+	}
+	return &models.ActionEvent{
+		EventType:               eventType,
+		WorkspaceID:             workspaceID,
+		ItemID:                  itemID,
+		ActorUserID:             actorUserID,
+		OldValues:               map[string]any{"status_id": oldStatusID},
+		NewValues:               map[string]any{"status_id": newStatusID, "item_type_id": itemTypeID},
+		TriggeredByAction:       true,
+		ExecutionChainID:        chainID,
+		CascadeDepth:            cascadeDepth,
+		TriggerCommentIsPrivate: commentIsPrivate,
+	}
+}
+
 // matchesTrigger checks if an action's trigger matches the event
 func (as *ActionService) matchesTrigger(action *models.Action, event *models.ActionEvent) bool {
 	if action.TriggerType != event.EventType {
+		return false
+	}
+
+	// Targeted events carry the action they were emitted for (the inactivity
+	// sweeper evaluates each action's threshold separately) and match only
+	// that action.
+	if target := utils.InterfaceToIntPtr(event.NewValues["action_id"]); target != nil && *target != action.ID {
 		return false
 	}
 
@@ -424,9 +493,16 @@ func (as *ActionService) matchesTrigger(action *models.Action, event *models.Act
 	}
 
 	switch event.EventType {
+	case models.ActionTriggerCommentCreated:
+		return matchesCommentCreatedTrigger(config, event)
+	case models.ActionTriggerItemInactive:
+		return matchesItemInactiveTrigger(config, event)
 	case models.ActionTriggerStatusTransition:
 		return matchesStatusTransition(config.FromStatusID, config.ToStatusID, event.OldValues, event.NewValues) &&
 			as.matchesDestinationStatusCategory(config.ToStatusCategoryIsCompleted, event.NewValues)
+
+	case models.ActionTriggerStatusLoop:
+		return matchesStatusLoop(config, event)
 
 	case models.ActionTriggerItemCreated, models.ActionTriggerItemUpdated:
 		return matchesItemActionTrigger(config, event)
@@ -454,15 +530,62 @@ func (as *ActionService) matchesDestinationStatusCategory(isCompleted *bool, new
 	return err == nil && status != nil && status.IsCompleted == *isCompleted
 }
 
+// matchesCommentCreatedTrigger narrows comment_created events by author
+// type. from_customer = true reacts only to customer replies (portal
+// customer or email-intake sender); false only to agent comments; nil to
+// any author.
+func matchesCommentCreatedTrigger(config models.ActionTriggerConfig, event *models.ActionEvent) bool {
+	if config.FromCustomer != nil {
+		fromCustomer, ok := event.NewValues["comment_from_customer"].(bool)
+		if !ok || fromCustomer != *config.FromCustomer {
+			return false
+		}
+	}
+	return true
+}
+
+// matchesItemInactiveTrigger narrows item_inactive events by item type.
+// inactive_hours drives the sweeper's query; the matcher only enforces that
+// a threshold is configured.
+func matchesItemInactiveTrigger(config models.ActionTriggerConfig, event *models.ActionEvent) bool {
+	if config.InactiveHours <= 0 {
+		return false
+	}
+	if config.ItemTypeID != nil {
+		if event.ItemTypeID == nil || *event.ItemTypeID != *config.ItemTypeID {
+			return false
+		}
+	}
+	return true
+}
+
 func matchesItemActionTrigger(config models.ActionTriggerConfig, event *models.ActionEvent) bool {
 	if config.ItemTypeID != nil {
-		itemTypeID := utils.InterfaceToIntPtr(event.NewValues["item_type_id"])
+		// item.updated events carry only changed fields in NewValues, so the
+		// item's type must come from the event itself. Fall back to NewValues
+		// for events persisted before ItemTypeID existed.
+		itemTypeID := event.ItemTypeID
+		if itemTypeID == nil {
+			itemTypeID = utils.InterfaceToIntPtr(event.NewValues["item_type_id"])
+		}
 		if itemTypeID == nil || *itemTypeID != *config.ItemTypeID {
 			return false
 		}
 	}
 	if event.EventType == models.ActionTriggerItemUpdated && config.FieldName != "" {
 		_, changed := event.NewValues[config.FieldName]
+		if !changed {
+			// Editors save filter spellings that differ from the event's change
+			// keys; normalize before giving up. Custom fields are keyed
+			// "cf_<id>" in change events while the editor saves the filter as
+			// "custom_field_<id>" (the spelling the condition and set_field
+			// executors resolve). Milestone changes are keyed "milestones".
+			if customFieldID, ok := strings.CutPrefix(config.FieldName, "custom_field_"); ok {
+				_, changed = event.NewValues["cf_"+customFieldID]
+			} else if config.FieldName == "milestone_id" || config.FieldName == "milestone_ids" {
+				_, changed = event.NewValues["milestones"]
+			}
+		}
 		return changed
 	}
 	return true
@@ -554,13 +677,28 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 	if durableEventKey != "" {
 		existing, loadErr := as.repo.GetExecutionLogByDurableTarget(durableEventKey, action.ID)
 		if loadErr == nil {
-			if existing.Status == models.ActionStatusCompleted {
+			if existing.Status == models.ActionStatusCompleted || existing.Status == models.ActionStatusReconciliationRequired {
 				return nil
 			}
 			log.ID = existing.ID
+			// A retry must run the definition the first attempt was bound to,
+			// not whatever the action points at now.
+			if existing.DefinitionRevisionID != nil {
+				log.DefinitionRevisionID = existing.DefinitionRevisionID
+			}
 		} else if !errors.Is(loadErr, sql.ErrNoRows) {
 			return fmt.Errorf("load durable action execution: %w", loadErr)
 		}
+	}
+	boundAction, err := as.bindExecutionRevision(action, log)
+	if err != nil {
+		return err
+	}
+	action = boundAction
+	// Resolve identity from the frozen definition before persisting attribution.
+	if action.ActorUserID != nil && *action.ActorUserID > 0 {
+		effectiveActorID = *action.ActorUserID
+		log.EffectiveActorUserID = &effectiveActorID
 	}
 	if log.ID == 0 {
 		logID, err := as.repo.CreateExecutionLog(log)
@@ -577,14 +715,6 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 		log.ID = logID
 	}
 
-	// Resolve the effective actor: action.ActorUserID overrides the triggering
-	// user (subject to action.set_actor permission, enforced at CRUD time).
-	// A null override means the action runs under the triggering user's rights.
-	if action.ActorUserID != nil && *action.ActorUserID > 0 {
-		effectiveActorID = *action.ActorUserID
-		log.EffectiveActorUserID = &effectiveActorID
-	}
-
 	if isSCMActionTrigger(action.TriggerType) && effectiveActorID <= 0 {
 		log.Status = models.ActionStatusFailed
 		log.ErrorMessage = "SCM trigger requires an actor_user_id override because the sync loop has no authenticated user"
@@ -595,14 +725,16 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 	}
 
 	ctx := &models.ExecutionContext{
-		Context:          executionCtx,
-		DurableEventKey:  durableEventKey,
-		Action:           action,
-		Event:            event,
-		EffectiveActorID: effectiveActorID,
-		Variables:        make(map[string]any),
-		StepResults:      []models.StepResult{},
-		ChainID:          chainID,
+		Context:              executionCtx,
+		DurableEventKey:      durableEventKey,
+		Action:               action,
+		Event:                event,
+		EffectiveActorID:     effectiveActorID,
+		Variables:            make(map[string]any),
+		StepResults:          []models.StepResult{},
+		ChainID:              chainID,
+		ExecutionLogID:       log.ID,
+		DefinitionRevisionID: log.DefinitionRevisionID,
 	}
 
 	// Expose the effective actor to template expansion.
@@ -616,6 +748,7 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 	for k, v := range event.NewValues {
 		ctx.Variables["new_"+k] = v
 	}
+	ctx.TriggerCommentIsPrivate = event.TriggerCommentIsPrivate || eventValueIsTrue(event.NewValues["comment_is_private"])
 	if err := as.loadExecutionActor(ctx); err != nil {
 		log.Status = models.ActionStatusFailed
 		log.ErrorMessage = err.Error()
@@ -627,108 +760,70 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 		return err
 	}
 
-	sortedNodes, err := as.topologicalSort(action.Nodes, action.Edges)
-	if err != nil {
-		log.Status = models.ActionStatusFailed
-		log.ErrorMessage = fmt.Sprintf("failed to sort nodes: %v", err)
-		completedAt := time.Now()
-		log.CompletedAt = &completedAt
-		if logErr := as.repo.UpdateExecutionLog(log); logErr != nil {
-			slog.Error("failed to update execution log", slog.Any("error", logErr), slog.Int("action_id", action.ID))
-		}
-		return fmt.Errorf("failed to topologically sort nodes: %w", err)
-	}
-
-	executedNodes := make(map[int]bool)
-	for _, node := range sortedNodes {
-		if node.NodeType == models.ActionNodeTrigger {
-			executedNodes[node.ID] = true
-			continue
-		}
-
-		// Iterators consume their downstream body in one swoop: they execute
-		// the body subgraph once per emitted item with ctx.Item swapped, then
-		// mark every body node as executed in the outer map. This loop must
-		// not re-run those body nodes when it later visits them.
-		if executedNodes[node.ID] {
-			continue
-		}
-
-		canExecute := as.canExecuteNode(node.ID, action.Edges, executedNodes, ctx)
-		if !canExecute {
-			continue
-		}
-
-		ctx.TotalSteps++
-		if ctx.TotalSteps > maxStepsPerFlow {
-			budgetStep := models.StepResult{
-				NodeID:       node.ID,
-				NodeType:     node.NodeType,
-				Status:       models.ActionStatusFailed,
-				StartedAt:    time.Now(),
-				ErrorMessage: errStepBudgetExceeded.Error(),
-			}
-			completedAt := time.Now()
-			budgetStep.CompletedAt = &completedAt
-			ctx.StepResults = append(ctx.StepResults, budgetStep)
-			slog.Warn("action step budget exceeded; aborting flow",
-				slog.String("component", "actions"),
-				slog.Int("action_id", action.ID),
-				slog.Int("steps", ctx.TotalSteps),
-			)
-			break
-		}
-
-		stepResult := models.StepResult{
-			NodeID:    node.ID,
-			NodeType:  node.NodeType,
-			Status:    models.ActionStatusRunning,
-			StartedAt: time.Now(),
-		}
-
+	run, err := actionutil.RunFlow(executionCtx, action.Nodes, action.Edges, actionutil.FlowOptions{
+		TriggerNodeType:   string(models.ActionNodeTrigger),
+		MaxSteps:          maxStepsPerFlow,
+		BudgetExceededErr: errStepBudgetExceeded,
+		TotalSteps:        &ctx.TotalSteps,
+		AdmitStep:         automationStepAdmission(as.db),
+		OnStep:            func(step *models.StepResult) { ctx.StepResults = append(ctx.StepResults, *step) },
+	}, func(node *models.ActionNode, step *models.StepResult, markExecuted func(int)) error {
 		var err error
-		nodeCopy := node
 		if node.NodeType.IsIterator() {
-			err = as.runIterator(&nodeCopy, ctx, &stepResult, action.Nodes, action.Edges, executedNodes)
+			err = as.runIterator(node, ctx, step, action.Nodes, action.Edges, markExecuted)
 		} else {
-			err = as.executeNode(&nodeCopy, ctx, &stepResult)
+			err = as.executeNode(node, ctx, step)
 		}
-		completedAt := time.Now()
-		stepResult.CompletedAt = &completedAt
-		if contextErr := executionCtx.Err(); contextErr != nil {
-			stepResult.Status = models.ActionStatusFailed
-			stepResult.ErrorMessage = contextErr.Error()
-			ctx.StepResults = append(ctx.StepResults, stepResult)
-			as.cleanupActionContainers(ctx.StepResults)
-			log.Status = models.ActionStatusFailed
-			log.ErrorMessage = contextErr.Error()
-			log.CompletedAt = &completedAt
-			if trace, marshalErr := json.Marshal(ctx.StepResults); marshalErr == nil {
-				log.ExecutionTrace = string(trace)
-			}
-			if logErr := as.repo.UpdateExecutionLog(log); logErr != nil {
-				slog.Error("failed to cancel action execution log", slog.Any("error", logErr), slog.Int("action_id", action.ID))
-			}
-			return contextErr
-		}
-
 		if err != nil {
-			stepResult.Status = models.ActionStatusFailed
-			stepResult.ErrorMessage = err.Error()
-			ctx.StepResults = append(ctx.StepResults, stepResult)
-
-			// Continue after recording the failed step.
 			slog.Warn("node execution failed",
 				slog.String("component", "actions"),
 				slog.Int("node_id", node.ID),
 				slog.String("node_type", string(node.NodeType)),
 				slog.Any("error", err),
 			)
-		} else {
-			stepResult.Status = models.ActionStatusCompleted
-			ctx.StepResults = append(ctx.StepResults, stepResult)
-			executedNodes[node.ID] = true
 		}
+		return err
+	})
+	if err != nil {
+		completedAt := time.Now()
+		if errors.Is(err, actionutil.ErrCycleDetected) {
+			log.Status = models.ActionStatusFailed
+			log.ErrorMessage = fmt.Sprintf("failed to sort nodes: %v", err)
+			log.CompletedAt = &completedAt
+			if logErr := as.repo.UpdateExecutionLog(log); logErr != nil {
+				slog.Error("failed to update execution log", slog.Any("error", logErr), slog.Int("action_id", action.ID))
+			}
+			return fmt.Errorf("failed to topologically sort nodes: %w", err)
+		}
+		// The execution context was canceled mid-step; the runner already
+		// recorded the in-flight step as failed.
+		as.cleanupActionContainers(ctx.StepResults)
+		log.Status = models.ActionStatusFailed
+		log.ErrorMessage = err.Error()
+		if ctx.ReconciliationRequired {
+			// A script already committed a write; rerunning the flow would
+			// repeat it, so block durable replay and surface reconciliation.
+			log.Status = models.ActionStatusReconciliationRequired
+			log.ErrorMessage = "requires reconciliation: " + err.Error()
+		}
+		log.CompletedAt = &completedAt
+		if trace, marshalErr := json.Marshal(ctx.StepResults); marshalErr == nil {
+			log.ExecutionTrace = string(trace)
+		}
+		if logErr := as.repo.UpdateExecutionLog(log); logErr != nil {
+			slog.Error("failed to cancel action execution log", slog.Any("error", logErr), slog.Int("action_id", action.ID))
+		}
+		if log.Status == models.ActionStatusReconciliationRequired {
+			return fmt.Errorf("%w: %w: action %d", ErrActionCompletedWithFailedSteps, ErrActionReconciliationRequired, action.ID)
+		}
+		return err
+	}
+	if run.BudgetExceeded {
+		slog.Warn("action step budget exceeded; aborting flow",
+			slog.String("component", "actions"),
+			slog.Int("action_id", action.ID),
+			slog.Int("steps", ctx.TotalSteps),
+		)
 	}
 
 	// Clean up containers started by this action.
@@ -742,6 +837,14 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 		if result.Status == models.ActionStatusFailed {
 			log.Status = models.ActionStatusFailed
 			break
+		}
+	}
+	if log.Status == models.ActionStatusFailed && ctx.ReconciliationRequired {
+		// A script committed a write before a later step failed: the trace is
+		// final, but durable replay must not repeat the committed write.
+		log.Status = models.ActionStatusReconciliationRequired
+		if log.ErrorMessage == "" {
+			log.ErrorMessage = "requires reconciliation: a script step committed a write before the action failed"
 		}
 	}
 
@@ -763,8 +866,22 @@ func (as *ActionService) executeActionForEvent(executionCtx context.Context, act
 		slog.Duration("duration", time.Since(startTime)),
 	)
 
+	// Automation runs are audited (WI-1142): routing and assignment decisions
+	// made by rules must be reconstructable from the central audit trail.
+	emitServiceAudit(as.db, AuditActor{UserID: event.ActorUserID},
+		logger.ActionAutomationExecute, logger.ResourceAutomation, &action.ID, action.Name, map[string]any{
+			"item_id":          event.ItemID,
+			"trigger_event":    string(event.EventType),
+			"status":           string(log.Status),
+			"duration_ms":      time.Since(startTime).Milliseconds(),
+			"execution_log_id": log.ID,
+		})
+
 	if log.Status == models.ActionStatusFailed {
 		return fmt.Errorf("%w: action %d", ErrActionCompletedWithFailedSteps, action.ID)
+	}
+	if log.Status == models.ActionStatusReconciliationRequired {
+		return fmt.Errorf("%w: %w: action %d", ErrActionCompletedWithFailedSteps, ErrActionReconciliationRequired, action.ID)
 	}
 	return nil
 }
@@ -776,106 +893,54 @@ func actionRequestContext(ctx *models.ExecutionContext) context.Context {
 	return context.Background()
 }
 
+// bindExecutionRevision returns a copy of the action carrying the immutable
+// definition revision it is currently bound to, and records that revision on
+// the execution log. A durable retry reuses the revision from its first
+// attempt so worker recovery cannot silently run a newer definition. The
+// cached action is never mutated, so concurrent executions stay isolated.
+func (as *ActionService) bindExecutionRevision(action *models.Action, log *models.ActionExecutionLog) (*models.Action, error) {
+	revisionID := log.DefinitionRevisionID
+	if revisionID == nil {
+		revisionID = action.CurrentRevisionID
+	}
+	if revisionID == nil {
+		return action, nil
+	}
+	if as.revisions == nil {
+		as.revisions = repository.NewActionRevisionRepository(as.db)
+	}
+	snapshot, err := as.revisions.LoadDefinitionSnapshot(*revisionID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			// A missing revision (pre-revision action) falls back to the live row.
+			return action, nil
+		}
+		return nil, fmt.Errorf("load action definition revision %d: %w", *revisionID, err)
+	}
+	execution := *action
+	execution.Name = snapshot.Name
+	execution.Description = snapshot.Description
+	execution.IsEnabled = snapshot.IsEnabled
+	execution.TriggerType = snapshot.TriggerType
+	execution.TriggerConfig = snapshot.TriggerConfig
+	execution.ActorUserID = snapshot.ActorUserID
+	execution.AllowedRoleIDs = snapshot.AllowedRoleIDs
+	execution.Nodes = snapshot.Nodes
+	execution.Edges = snapshot.Edges
+	log.DefinitionRevisionID = revisionID
+	return &execution, nil
+}
+
 // topologicalSort sorts nodes in execution order using Kahn's algorithm
-func (as *ActionService) topologicalSort(nodes []models.ActionNode, edges []models.ActionEdge) ([]models.ActionNode, error) {
-	if len(nodes) == 0 {
-		return nil, nil
-	}
-
-	// Build adjacency list and in-degree map
-	nodeMap := make(map[int]*models.ActionNode)
-	inDegree := make(map[int]int)
-	adjacency := make(map[int][]int)
-
-	for i := range nodes {
-		nodeMap[nodes[i].ID] = &nodes[i]
-		inDegree[nodes[i].ID] = 0
-		adjacency[nodes[i].ID] = []int{}
-	}
-
-	for _, edge := range edges {
-		adjacency[edge.SourceNodeID] = append(adjacency[edge.SourceNodeID], edge.TargetNodeID)
-		inDegree[edge.TargetNodeID]++
-	}
-
-	queue := []int{}
-	for nodeID, degree := range inDegree {
-		if degree == 0 {
-			queue = append(queue, nodeID)
-		}
-	}
-
-	sorted := []models.ActionNode{}
-	for len(queue) > 0 {
-		nodeID := queue[0]
-		queue = queue[1:]
-
-		if node, ok := nodeMap[nodeID]; ok {
-			sorted = append(sorted, *node)
-		}
-
-		for _, targetID := range adjacency[nodeID] {
-			inDegree[targetID]--
-			if inDegree[targetID] == 0 {
-				queue = append(queue, targetID)
-			}
-		}
-	}
-
-	if len(sorted) != len(nodes) {
-		return nil, fmt.Errorf("cycle detected in action flow")
-	}
-
-	return sorted, nil
-}
-
-// canExecuteNode checks if a node can be executed based on incoming edges
-func (as *ActionService) canExecuteNode(nodeID int, edges []models.ActionEdge, executedNodes map[int]bool, ctx *models.ExecutionContext) bool {
-	return as.canExecuteNodeWithResults(nodeID, edges, executedNodes, ctx.StepResults, len(edges) == 0)
-}
-
-func (as *ActionService) canExecuteNodeWithResults(nodeID int, edges []models.ActionEdge, executedNodes map[int]bool, stepResults []models.StepResult, allowRoot bool) bool {
-	hasIncomingEdge := false
-	for _, edge := range edges {
-		if edge.TargetNodeID == nodeID {
-			hasIncomingEdge = true
-
-			if !executedNodes[edge.SourceNodeID] {
-				return false
-			}
-
-			if edge.EdgeType == "true" || edge.EdgeType == "false" {
-				foundConditionResult := false
-				for _, result := range stepResults {
-					if result.NodeID != edge.SourceNodeID {
-						continue
-					}
-					foundConditionResult = true
-					condResult, ok := result.Output["condition_result"].(bool)
-					if !ok {
-						return false
-					}
-					if edge.EdgeType == "true" && !condResult {
-						return false
-					}
-					if edge.EdgeType == "false" && condResult {
-						return false
-					}
-				}
-				if !foundConditionResult {
-					return false
-				}
-			}
-		}
-	}
-
-	return hasIncomingEdge || allowRoot
-}
-
 // executeNode executes a single node. Registered NodeExecutors take
 // precedence over the legacy switch so new node types can ship without
 // touching this function.
 func (as *ActionService) executeNode(node *models.ActionNode, ctx *models.ExecutionContext, stepResult *models.StepResult) error {
+	if string(node.NodeType) == "execute_script" {
+		if err := operatorcontrols.From(as.db).Check(operatorcontrols.Scripts); err != nil {
+			return err
+		}
+	}
 	if exec, ok := as.lookupNodeExecutor(node.NodeType); ok {
 		return exec.Execute(node, ctx, stepResult)
 	}
@@ -927,6 +992,29 @@ func currentActionWorkspaceID(ctx *models.ExecutionContext) int {
 	return 0
 }
 
+// triggerCommentIsPrivate reports whether the execution descends from a
+// private/internal comment. Customer-visible nodes must stay internal or
+// skip when it is true.
+func triggerCommentIsPrivate(ctx *models.ExecutionContext) bool {
+	return ctx != nil && ctx.TriggerCommentIsPrivate
+}
+
+// eventValueIsTrue coerces a persisted event value to a bool. Durable events
+// round-trip through JSON, so the flag is normally a bool, but older rows may
+// carry strings.
+func eventValueIsTrue(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		return v == "true" || v == "1"
+	case float64:
+		return v != 0
+	default:
+		return false
+	}
+}
+
 func (as *ActionService) updateItemFromAction(ctx *models.ExecutionContext, updateData map[string]any) (*UpdateItemResult, error) {
 	if as.itemUpdate == nil {
 		return nil, fmt.Errorf("item update application service not configured")
@@ -941,10 +1029,11 @@ func (as *ActionService) updateItemFromAction(ctx *models.ExecutionContext, upda
 		currentActionItemID(ctx),
 		updateData,
 		ActionContext{
-			TriggeredByAction: true,
-			ExecutionChainID:  ctx.ChainID,
-			CascadeDepth:      depth,
-			SourceApplication: "workspace",
+			TriggeredByAction:       true,
+			ExecutionChainID:        ctx.ChainID,
+			CascadeDepth:            depth,
+			SourceApplication:       "workspace",
+			TriggerCommentIsPrivate: ctx.TriggerCommentIsPrivate,
 		},
 	)
 }
@@ -992,11 +1081,53 @@ func currentItemFieldValue(itemRepo *repository.ItemRepository, ctx *models.Exec
 	return value
 }
 
+// currentItemFieldValueResolved resolves a field against the execution item.
+// A "parent." prefix evaluates the field against the item's parent instead —
+// how automations express "transition the parent when all its children are
+// done" (parent.open_child_count eq 0). Only one parent hop is honored.
 func currentItemFieldValueResolved(itemRepo *repository.ItemRepository, ctx *models.ExecutionContext, fieldName string) (any, bool) {
 	if ctx == nil {
 		return nil, false
 	}
+	if rest, ok := strings.CutPrefix(fieldName, "parent."); ok && !strings.HasPrefix(rest, "parent.") {
+		return parentItemFieldValueResolved(itemRepo, ctx, rest)
+	}
+	return itemFieldValueResolved(itemRepo, ctx, currentActionItemID(ctx), ctx.Item, fieldName)
+}
+
+// parentItemFieldValueResolved resolves <field> against the current item's
+// parent. The parent is read with details so names, custom fields, and
+// aggregates resolve against fresh, mutated state.
+func parentItemFieldValueResolved(itemRepo *repository.ItemRepository, ctx *models.ExecutionContext, fieldName string) (any, bool) {
+	if itemRepo == nil {
+		return nil, false
+	}
 	itemID := currentActionItemID(ctx)
+	if itemID <= 0 {
+		return nil, false
+	}
+	lookupContext := ctx.Context
+	if lookupContext == nil {
+		lookupContext = context.Background()
+	}
+	item, err := itemRepo.FindByIDWithDetailsContext(lookupContext, itemID)
+	if err != nil || item == nil || item.ParentID == nil || *item.ParentID <= 0 {
+		return nil, false
+	}
+	parent, err := itemRepo.FindByIDWithDetailsContext(lookupContext, *item.ParentID)
+	if err != nil {
+		slog.Warn("failed to resolve action parent item",
+			slog.String("component", "actions"), slog.Int("item_id", itemID),
+			slog.Int("parent_id", *item.ParentID), slog.Any("error", err))
+		return nil, false
+	}
+	return itemFieldValueResolved(itemRepo, ctx, parent.ID, parent, fieldName)
+}
+
+// itemFieldValueResolved resolves fieldName for a specific item. item may be
+// a hydrated snapshot (iterator item or parent); when names or joined fields
+// are needed it is re-read fresh so later nodes observe mutations.
+func itemFieldValueResolved(itemRepo *repository.ItemRepository, ctx *models.ExecutionContext, itemID int, item *models.Item, fieldName string) (any, bool) {
 	switch fieldName {
 	case "id", "item_id":
 		if itemID > 0 {
@@ -1006,6 +1137,43 @@ func currentItemFieldValueResolved(itemRepo *repository.ItemRepository, ctx *mod
 		if workspaceID := currentActionWorkspaceID(ctx); workspaceID > 0 {
 			return workspaceID, true
 		}
+	case "open_child_count", "open_descendant_count":
+		// Aggregate pseudo-fields for condition nodes: lets an automation
+		// express "all children done" as open_child_count eq 0.
+		if itemRepo == nil || itemID <= 0 {
+			return 0, true
+		}
+		maxDepth := 1
+		if fieldName == "open_descendant_count" {
+			maxDepth = 0
+		}
+		if _, err := itemRepo.FindByID(itemID); err != nil {
+			// Unknown or deleted item: report no aggregate rather than a
+			// fabricated zero count.
+			return nil, false
+		}
+		count, err := itemRepo.CountOpenDescendants(itemID, maxDepth)
+		if err != nil {
+			slog.Warn("failed to count open children for action condition",
+				slog.String("component", "actions"), slog.Int("item_id", itemID),
+				slog.String("field", fieldName), slog.Any("error", err))
+			return nil, false
+		}
+		return count, true
+	case "milestone_ids", "milestone_id":
+		// Milestones live in a join table, so they never appear among the
+		// item columns. Conditions compare the attached IDs as CSV; an empty
+		// attachment renders as "" so is_empty/is_not_empty behave naturally.
+		if itemRepo == nil || itemID <= 0 {
+			return "", true
+		}
+		ids, err := itemRepo.GetMilestoneIDs(itemID)
+		if err != nil {
+			slog.Warn("failed to load milestones for action condition",
+				slog.String("component", "actions"), slog.Int("item_id", itemID), slog.Any("error", err))
+			return nil, false
+		}
+		return joinIntsCSV(ids), true
 	}
 	if strings.HasPrefix(fieldName, "custom_field_") {
 		key := strings.TrimPrefix(fieldName, "custom_field_")
@@ -1015,8 +1183,8 @@ func currentItemFieldValueResolved(itemRepo *repository.ItemRepository, ctx *mod
 				return val, true
 			}
 		}
-		if ctx.Item != nil && ctx.Item.CustomFieldValues != nil {
-			val, ok := ctx.Item.CustomFieldValues[key]
+		if item != nil && item.CustomFieldValues != nil {
+			val, ok := item.CustomFieldValues[key]
 			return val, ok
 		}
 	}
@@ -1025,58 +1193,57 @@ func currentItemFieldValueResolved(itemRepo *repository.ItemRepository, ctx *mod
 			return val, true
 		}
 	}
-	// Only joined names need hydration. Resolve them without pinning ctx.Item:
-	// later nodes must see mutations, including inside iterator snapshots.
+	// Only joined names need hydration. Resolve them without pinning the
+	// passed snapshot: later nodes must see mutations, including inside
+	// iterator snapshots.
 	if (fieldName == "status" || fieldName == "priority") && itemRepo != nil && itemID > 0 {
 		lookupContext := ctx.Context
 		if lookupContext == nil {
 			lookupContext = context.Background()
 		}
-		item, err := itemRepo.FindByIDWithDetailsContext(lookupContext, itemID)
+		hydrated, err := itemRepo.FindByIDWithDetailsContext(lookupContext, itemID)
 		if err != nil {
 			slog.Warn("failed to resolve action item name", slog.String("component", "actions"),
 				slog.Int("item_id", itemID), slog.String("field", fieldName), slog.Any("error", err))
 			// Do not silently substitute a stale iterator name after a failed read.
 			return nil, false
 		}
-		resolved := *ctx
-		resolved.Item = item
-		ctx = &resolved
+		item = hydrated
 	}
-	if ctx.Item != nil {
+	if item != nil {
 		switch fieldName {
 		case "title":
-			return ctx.Item.Title, true
+			return item.Title, true
 		case "description":
-			return ctx.Item.Description, true
+			return item.Description, true
 		case "status":
-			return ctx.Item.StatusName, true
+			return item.StatusName, true
 		case "priority":
-			return ctx.Item.PriorityName, true
+			return item.PriorityName, true
 		case "status_id":
-			return derefIntPtr(ctx.Item.StatusID), true
+			return derefIntPtr(item.StatusID), true
 		case "priority_id":
-			return derefIntPtr(ctx.Item.PriorityID), true
+			return derefIntPtr(item.PriorityID), true
 		case "assignee_id":
-			return derefIntPtr(ctx.Item.AssigneeID), true
+			return derefIntPtr(item.AssigneeID), true
 		case "creator_id":
-			return derefIntPtr(ctx.Item.CreatorID), true
+			return derefIntPtr(item.CreatorID), true
 		case "item_type_id":
-			return derefIntPtr(ctx.Item.ItemTypeID), true
+			return derefIntPtr(item.ItemTypeID), true
 		case "iteration_id":
-			return derefIntPtr(ctx.Item.IterationID), true
+			return derefIntPtr(item.IterationID), true
 		case "project_id":
-			return derefIntPtr(ctx.Item.ProjectID), true
+			return derefIntPtr(item.ProjectID), true
 		case "parent_id":
-			return derefIntPtr(ctx.Item.ParentID), true
+			return derefIntPtr(item.ParentID), true
 		case "story_points":
-			return derefFloatPtr(ctx.Item.StoryPoints), true
+			return derefFloatPtr(item.StoryPoints), true
 		case "due_date":
-			return derefTimePtr(ctx.Item.DueDate), true
+			return derefTimePtr(item.DueDate), true
 		case "start_date":
-			return derefTimePtr(ctx.Item.StartDate), true
+			return derefTimePtr(item.StartDate), true
 		case "end_date":
-			return derefTimePtr(ctx.Item.EndDate), true
+			return derefTimePtr(item.EndDate), true
 		}
 	}
 	if val, ok := ctx.Variables[fieldName]; ok {
@@ -1396,6 +1563,8 @@ func (as *ActionService) normalizeSetFieldCustomValue(customFieldID int, value s
 		}
 	case "multiselect":
 		values[fieldKey] = parseActionMultiselectValue(value)
+	case "multi_milestone":
+		values[fieldKey] = parseActionMultiselectValue(value)
 	case models.CustomFieldTypeBoolean, models.CustomFieldTypeCheckbox:
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "":
@@ -1491,19 +1660,9 @@ func (as *ActionService) executeSetStatusID(statusID int, ctx *models.ExecutionC
 		"new_status_name": as.getStatusName(newStatusID),
 	}
 
-	// Emit cascade event if status actually changed.
-	if !result.NoOp {
-		as.EmitActionEvent(&models.ActionEvent{
-			EventType:         models.ActionTriggerStatusTransition,
-			WorkspaceID:       workspaceID,
-			ItemID:            itemID,
-			ActorUserID:       ctx.EffectiveActorID,
-			OldValues:         map[string]any{"status_id": oldStatusID},
-			NewValues:         map[string]any{"status_id": newStatusID},
-			TriggeredByAction: true,
-			ExecutionChainID:  ctx.ChainID,
-			CascadeDepth:      ctx.Event.CascadeDepth + 1,
-		})
+	// Emit the cascade event for a real change or a declared loop.
+	if !result.NoOp || result.Loop {
+		as.EmitActionEvent(statusCascadeEvent(workspaceID, itemID, ctx.EffectiveActorID, oldStatusID, newStatusID, result.Item.ItemTypeID, ctx.ChainID, ctx.Event.CascadeDepth+1, ctx.TriggerCommentIsPrivate))
 	}
 
 	return nil
@@ -1626,18 +1785,8 @@ func (as *ActionService) executeTransitionItem(node *models.ActionNode, ctx *mod
 
 	// Cascade emission mirrors executeSetStatus so iterator-driven transitions
 	// participate in the same chain-store loop prevention.
-	if !result.NoOp {
-		as.EmitActionEvent(&models.ActionEvent{
-			EventType:         models.ActionTriggerStatusTransition,
-			WorkspaceID:       item.WorkspaceID,
-			ItemID:            item.ID,
-			ActorUserID:       ctx.EffectiveActorID,
-			OldValues:         map[string]any{"status_id": oldStatusID},
-			NewValues:         map[string]any{"status_id": targetStatusID},
-			TriggeredByAction: true,
-			ExecutionChainID:  ctx.ChainID,
-			CascadeDepth:      ctx.Event.CascadeDepth + 1,
-		})
+	if !result.NoOp || result.Loop {
+		as.EmitActionEvent(statusCascadeEvent(item.WorkspaceID, item.ID, ctx.EffectiveActorID, oldStatusID, targetStatusID, item.ItemTypeID, ctx.ChainID, ctx.Event.CascadeDepth+1, ctx.TriggerCommentIsPrivate))
 	}
 
 	return nil
@@ -1761,13 +1910,23 @@ func (as *ActionService) executeAddComment(node *models.ActionNode, ctx *models.
 	// Substitute variables in content
 	content := as.substituteVariables(config.Content, ctx)
 
+	// A private/internal trigger comment must never produce a customer-visible
+	// comment; keep the configured content but post it as an internal note.
+	isPrivate := config.IsPrivate
+	privacyDowngraded := false
+	if triggerCommentIsPrivate(ctx) && !isPrivate {
+		isPrivate = true
+		privacyDowngraded = true
+	}
+
 	result, err := as.commentService.Create(CreateCommentParams{
-		ItemID:        itemID,
-		AuthorID:      ctx.EffectiveActorID,
-		Content:       content,
-		IsPrivate:     config.IsPrivate,
-		ActorUserID:   ctx.EffectiveActorID,
-		EventMetadata: itemEventMetadata(ctx.EffectiveActorID, "automation", actionContextFromExecution(ctx)),
+		ItemID:               itemID,
+		AuthorID:             ctx.EffectiveActorID,
+		Content:              content,
+		IsPrivate:            isPrivate,
+		ActorUserID:          ctx.EffectiveActorID,
+		SuppressActionEvents: true,
+		EventMetadata:        itemEventMetadata(ctx.EffectiveActorID, "automation", actionContextFromExecution(ctx)),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create comment via service: %w", err)
@@ -1777,8 +1936,11 @@ func (as *ActionService) executeAddComment(node *models.ActionNode, ctx *models.
 	// Populate step result output with change details
 	stepResult.Output = map[string]any{
 		"content":    content,
-		"is_private": config.IsPrivate,
+		"is_private": isPrivate,
 		"comment_id": commentID,
+	}
+	if privacyDowngraded {
+		stepResult.Output["privacy_downgraded"] = true
 	}
 
 	return nil
@@ -2047,6 +2209,19 @@ func (as *ActionService) resolveExecutionValue(ctx *models.ExecutionContext, pat
 		if value, ok := ctx.Variables[parts[1]]; ok {
 			return nestedExecutionValue(value, parts[2:])
 		}
+		// {{trigger.<field>}} falls back to the new_<field> value so natural
+		// spellings like trigger.iteration_id resolve to what the trigger
+		// event just set.
+		if value, ok := ctx.Variables["new_"+parts[1]]; ok {
+			return nestedExecutionValue(value, parts[2:])
+		}
+		return nil, false
+	case "parent":
+		// {{parent.<field>}} mirrors the parent.-prefixed condition fields:
+		// e.g. {{parent.open_child_count}} in a comment or set_field value.
+		if len(parts) >= 2 {
+			return parentItemFieldValueResolved(as.itemRepo, ctx, strings.Join(parts[1:], "."))
+		}
 		return nil, false
 	case "old":
 		if value, ok := ctx.Variables["old_"+parts[1]]; ok {
@@ -2099,15 +2274,15 @@ func (as *ActionService) substituteVariables(template string, ctx *models.Execut
 	})
 }
 
-// cleanupActionContainers stops any containers started by container_run
-// nodes during this action's execution. ContainerService keeps an internal
-// registry, so a double-stop (auto-teardown racing with this cleanup) is
-// harmless — StopContainer becomes a no-op for unknown IDs.
+// cleanupActionContainers stops containers from the flow and nested iterations.
 func (as *ActionService) cleanupActionContainers(results []models.StepResult) {
 	if as.containerService == nil {
 		return
 	}
 	for _, r := range results {
+		for _, iteration := range r.Iterations {
+			as.cleanupActionContainers(iteration.Steps)
+		}
 		if r.NodeType != models.ActionNodeContainerRun {
 			continue
 		}
@@ -2125,8 +2300,14 @@ func (as *ActionService) cleanupActionContainers(results []models.StepResult) {
 	}
 }
 
-// authorizeWorkspaceMutation requires effective-actor workspace access and
-// fails closed when authorization is unavailable.
+// AuthorizeWorkspaceMutation verifies the effective actor's workspace access
+// and is the NodeAPI surface for registered executors; it delegates to the
+// shared authorization helper, which fails closed when authorization is
+// unavailable.
+func (as *ActionService) AuthorizeWorkspaceMutation(actorUserID, workspaceID int, permission string) error {
+	return as.authorizeWorkspaceMutation(actorUserID, workspaceID, permission)
+}
+
 func (as *ActionService) authorizeWorkspaceMutation(actorUserID, workspaceID int, permissionKey string) error {
 	if actorUserID <= 0 {
 		return fmt.Errorf("workspace mutation requires an identified actor (workspace %d)", workspaceID)
@@ -2470,15 +2651,27 @@ func (as *ActionService) executeAIAgent(node *models.ActionNode, ctx *models.Exe
 		return fmt.Errorf("ai_agent failed: %w", err)
 	}
 
+	stepResult.Output = map[string]any{
+		// Redacted like the http_request trace preview: the answer can echo
+		// tool-response content, and the execution trace is persisted.
+		"answer":      RedactString(agentResult.Answer),
+		"iterations":  agentResult.Iterations,
+		"tool_calls":  len(agentResult.ToolCalls),
+		"stop_reason": string(agentResult.StopReason),
+	}
+
+	// A budget-exhausted run ends in boilerplate ("I wasn't able to complete
+	// the task...") — other AI surfaces flag it as a warning, and posting it
+	// downstream as a real answer would be wrong. Fail the step so dependent
+	// nodes skip, leaving the partial output on the trace for diagnostics.
+	if agentResult.StopReason != llm.StopReasonDone {
+		return fmt.Errorf("ai_agent stopped early (%s) after %d iterations and %d tool calls",
+			agentResult.StopReason, agentResult.Iterations, len(agentResult.ToolCalls))
+	}
+
 	// Store the result
 	if config.OutputField != "" {
 		ctx.Variables[config.OutputField] = agentResult.Answer
-	}
-
-	stepResult.Output = map[string]any{
-		"answer":     agentResult.Answer,
-		"iterations": agentResult.Iterations,
-		"tool_calls": len(agentResult.ToolCalls),
 	}
 
 	slog.Debug("ai_agent completed",
@@ -3032,6 +3225,8 @@ func matchURLComponent(component, pattern string) bool {
 
 // doHTTPRequest enforces the URL allowlist on every redirect and blocks
 // loopback, private, and link-local destinations to prevent SSRF and rebinding.
+// Destination blocking honors the process-wide ALLOW_LOCAL_CONNECTIONS switch
+// via utils.IsBlockedSSRFAddr, like every other server-side HTTP client.
 func doHTTPRequest(ctx context.Context, method, targetURL, body string, headers, defaultHeaders map[string]string, timeoutSecs int, allowedPatterns []string) (string, error) {
 	if timeoutSecs <= 0 {
 		timeoutSecs = 30
@@ -3083,31 +3278,9 @@ var errDisallowedRedirect = errors.New("redirect URL not in allowlist")
 
 // newSSRFSafeClient enforces redirect allowlists and public-only destinations.
 func newSSRFSafeClient(timeout time.Duration, allowedPatterns []string) *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-		ControlContext: func(_ context.Context, network, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return fmt.Errorf("invalid dial address %q: %w", address, err)
-			}
-			ip := net.ParseIP(host)
-			if ip == nil {
-				return fmt.Errorf("dial host %q did not resolve to an IP", host)
-			}
-			if isBlockedIP(ip) {
-				return fmt.Errorf("dial to %s on %s blocked: non-public address", ip.String(), network)
-			}
-			return nil
-		},
-	}
-	transport := utils.ConfigureHTTPTransport(&http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: timeout,
-		ExpectContinueTimeout: 1 * time.Second,
-		DisableKeepAlives:     true,
-	})
+	transport := utils.NewSSRFSafeTransport(10 * time.Second)
+	transport.ResponseHeaderTimeout = timeout
+	transport.DisableKeepAlives = true
 	return &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
@@ -3180,24 +3353,6 @@ func redactHTTPRequestError(err error) string {
 		return fmt.Sprintf("%s %q: %s", urlErr.Op, redactHTTPURLForDiagnostics(urlErr.URL), RedactString(urlErr.Err.Error()))
 	}
 	return RedactString(err.Error())
-}
-
-// isBlockedIP reports whether an IP is on a network we never want server-side
-// automation to reach: loopback, unspecified, link-local (including cloud
-// metadata services at 169.254.169.254), RFC1918 private ranges, carrier-grade
-// NAT, and IPv6 ULA / link-local.
-func isBlockedIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsPrivate() {
-		return true
-	}
-	// Carrier-grade NAT range 100.64.0.0/10 is not caught by IsPrivate.
-	if v4 := ip.To4(); v4 != nil {
-		_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
-		if cgnat.Contains(v4) {
-			return true
-		}
-	}
-	return false
 }
 
 // truncateString truncates a string to n characters.

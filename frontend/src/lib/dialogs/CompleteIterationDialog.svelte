@@ -1,5 +1,7 @@
 <script>
-  import { CheckCircle, X } from '@lucide/svelte';
+  const dialogId = $props.id();
+  import CheckCircle from '@lucide/svelte/icons/check-circle';
+  import X from '@lucide/svelte/icons/x';
   import Button from '../components/Button.svelte';
   import Radio from '../components/Radio.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
@@ -44,7 +46,7 @@
   });
 
   function handleKeydown(event) {
-    if (!show) return;
+    if (!show || event.isComposing) return;
 
     if (matchesShortcut(event, submitShortcut)) {
       event.preventDefault();
@@ -52,13 +54,9 @@
       return;
     }
 
-    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
-      const activeElement = document.activeElement;
-      const isOnCancelButton = activeElement?.textContent?.trim() === t('common.cancel');
-      if (!isOnCancelButton) {
+    if (!event.defaultPrevented && event.key === 'Enter' && !event.ctrlKey && !event.metaKey && event.target instanceof HTMLInputElement) {
         event.preventDefault();
         doConfirm();
-      }
     }
   }
 
@@ -83,15 +81,12 @@
   );
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-
-<ModalBackdrop bind:show onclose={cancel} ariaLabelledBy="complete-iteration-title" zIndex={70}>
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+<!-- shortcut-guard-exempt: Cmd+Enter is dispatched by the active overlay through onKeydown. -->
+<ModalBackdrop bind:show onclose={cancel} onKeydown={handleKeydown} ariaLabelledBy="{dialogId}-title" zIndex={70} portal={true}>
     <div
       role="presentation"
       class="bg-white rounded shadow-xl max-w-md w-full transform transition-all"
       style="background-color: var(--ds-surface-raised);"
-      onclick={(e) => e.stopPropagation()}
     >
       <!-- Header -->
       <div class="px-6 py-4 border-b" style="border-color: var(--ds-border);">
@@ -103,7 +98,7 @@
             />
           </div>
           <h3
-            id="complete-iteration-title"
+            id="{dialogId}-title"
             class="text-lg font-medium flex-1"
             style="color: var(--ds-text);"
           >

@@ -1,8 +1,9 @@
 <script>
-  import { Loader2 } from '@lucide/svelte';
-  import { api } from '../../api.js';
+  import Loader2 from '@lucide/svelte/icons/loader-2';
+  import { tests } from '../../api/tests/index.js';
   import { t } from '../../stores/i18n.svelte.js';
   import Badge from '../../components/Badge.svelte';
+  import StatusButton from '../../components/StatusButton.svelte';
   import { parseScenarioSpec, flattenExamples, applyExampleRow } from './bddSpec.js';
   import BDDScenarioView from './BDDScenarioView.svelte';
 
@@ -18,6 +19,7 @@
    *   testCase: object,
    *   snapshot?: object | null,
    *   initialResults?: Array<object>,
+   *   canExecute?: boolean,
    *   onResultsChange?: ((results: Array<object>) => void) | null,
    *   dataTestid?: string,
    * }}
@@ -28,6 +30,9 @@
     testCase,
     snapshot = null,
     initialResults = [],
+    // Recording example results requires test.execute; read-only users just
+    // follow along.
+    canExecute = true,
     onResultsChange = null,
     dataTestid = 'bdd-example-execution',
   } = $props();
@@ -47,9 +52,16 @@
   let expanded = $state({});
   let saving = $state({});
   let loadError = $state(null);
+  // The results/expanded state belongs to one case's execution. Rehydrating
+  // on every incoming results array would clobber local state with the
+  // parent's copy of our own saves (and collapse the expanders), so the
+  // snapshot below is only taken when a different case's data arrives.
+  let hydratedCaseId = $state(null);
 
   $effect(() => {
-    // Re-hydrate whenever the parent hands us a different case's results.
+    const caseId = testCase?.id ?? null;
+    if (caseId === hydratedCaseId) return;
+    hydratedCaseId = caseId;
     const next = {};
     for (const result of initialResults) {
       next[result.example_index] = {
@@ -81,7 +93,7 @@
   async function saveExample(exampleIndex, fields) {
     saving = { ...saving, [exampleIndex]: true };
     try {
-      await api.tests.testRuns.updateExampleResult(workspaceId, runId, testCase.id, exampleIndex, fields);
+      await tests.testRuns.updateExampleResult(workspaceId, runId, testCase.id, exampleIndex, fields);
       notifyChange();
     } catch (err) {
       console.error('Failed to save example result:', err);
@@ -96,6 +108,8 @@
       ...results,
       [exampleIndex]: { ...(results[exampleIndex] || { row_values: {} }), status },
     };
+    // Merge-patch: only the status changes; notes and actual result are kept
+    // server-side, and an in-flight notes write cannot revert the status.
     saveExample(exampleIndex, { status });
   }
 
@@ -108,11 +122,9 @@
 
   function commitExampleNotes(exampleIndex, value) {
     setExampleField(exampleIndex, 'notes', value);
-    saveExample(exampleIndex, {
-      notes: value,
-      status: results[exampleIndex]?.status || 'not_run',
-      actual_result: results[exampleIndex]?.actual_result || '',
-    });
+    // Merge-patch: only the notes change, so this cannot race a status
+    // click into reverting it.
+    saveExample(exampleIndex, { notes: value });
   }
 
   function toggleSteps(exampleIndex) {
@@ -122,7 +134,7 @@
   async function saveExampleStep(exampleIndex, stepNumber, fields) {
     saving = { ...saving, [`${exampleIndex}_${stepNumber}`]: true };
     try {
-      await api.tests.testRuns.updateExampleStepResult(
+      await tests.testRuns.updateExampleStepResult(
         workspaceId,
         runId,
         testCase.id,
@@ -151,12 +163,12 @@
   }
 
   function setExampleStepStatus(exampleIndex, stepNumber, status) {
-    saveExampleStep(exampleIndex, stepNumber, {
-      status,
-      item_id: results[exampleIndex]?.step_results?.[stepNumber]?.item_id ?? null,
-    });
+    // Merge-patch: only the status changes; a previously linked item and any
+    // notes are preserved server-side.
+    saveExampleStep(exampleIndex, stepNumber, { status });
   }
 
+  /** @type {Array<{ status: 'passed' | 'failed' | 'blocked' | 'skipped', label: string }>} */
   const statusButtons = [
     { status: 'passed', label: t('testing.pass') },
     { status: 'failed', label: t('testing.fail') },
@@ -187,42 +199,51 @@
         <div class="flex items-center justify-between gap-3 flex-wrap">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="text-sm font-semibold" style="color: var(--ds-text);">
-              {t('testing.exampleN', { n: row.exampleIndex + 1 })}
+              {#if row.blockIndex === -1}
+                <!-- Plain scenario: the implicit execution row is the whole scenario. -->
+                {spec.scenario_keyword}: {spec.scenario_name}
+              {:else}
+                {t('testing.exampleN', { n: row.exampleIndex + 1 })}
+              {/if}
             </span>
             {#each row.header as column, i (column)}
               <Badge size="xs">{column}: {row.row[i] ?? ''}</Badge>
             {/each}
           </div>
-          <div class="flex items-center gap-2">
+          <div role="group" aria-label={t('testing.recordResult')} class="flex flex-wrap items-center gap-2">
             {#if saving[row.exampleIndex]}
               <Loader2 class="w-4 h-4 animate-spin" style="color: var(--ds-text-subtle);" />
             {/if}
+            {#if canExecute}
             {#each statusButtons as button (button.status)}
-              <button
-                type="button"
-                class="status-btn flex items-center gap-1 px-3 py-1.5 rounded transition cursor-pointer text-sm"
-                data-status={button.status}
-                class:selected={result.status === button.status}
-                data-testid="bdd-example-status-{button.status}"
+              <StatusButton
+                status={button.status}
+                selected={result.status === button.status}
+                dataTestid="bdd-example-status-{button.status}"
                 onclick={() => setExampleStatus(row.exampleIndex, button.status)}
+                class="flex items-center gap-1 px-3 py-1.5 rounded transition cursor-pointer text-sm"
               >
                 {button.label}
-              </button>
+              </StatusButton>
             {/each}
+            {/if}
           </div>
         </div>
 
         <div>
           <label
+            for={`bdd-example-notes-${row.exampleIndex}`}
             class="text-xs font-semibold uppercase tracking-wider"
             style="color: var(--ds-text-subtle);">{t('common.notes')}</label
           >
           <textarea
+            id={`bdd-example-notes-${row.exampleIndex}`}
             rows={2}
             class="w-full text-sm p-2 rounded border resize-y"
             style="background-color: var(--ds-surface-raised); color: var(--ds-text); border-color: var(--ds-border);"
             value={result.notes || ''}
             data-testid="bdd-example-notes"
+            disabled={!canExecute}
             onblur={(e) => commitExampleNotes(row.exampleIndex, e.currentTarget.value)}
             oninput={(e) => setExampleField(row.exampleIndex, 'notes', e.currentTarget.value)}
           ></textarea>
@@ -257,19 +278,21 @@
                     </span>
                   </p>
                   <div class="flex items-center gap-2 flex-wrap">
-                    {#each statusButtons as button (button.status)}
-                      <button
-                        type="button"
-                        class="text-xs px-2 py-0.5 rounded border transition cursor-pointer"
-                        style="border-color: var(--ds-border); color: var(--ds-text-subtle);"
-                        class:selected={stepResult.status === button.status}
-                        data-status={button.status}
-                        data-testid="bdd-step-status-{button.status}"
-                        onclick={() => setExampleStepStatus(row.exampleIndex, stepNumber, button.status)}
-                      >
-                        {button.label}
-                      </button>
-                    {/each}
+                    {#if canExecute}
+                      {#each statusButtons as button (button.status)}
+                        <button
+                          type="button"
+                          class="text-xs px-2 py-0.5 rounded border transition cursor-pointer"
+                          style="border-color: var(--ds-border); color: var(--ds-text-subtle);"
+                          class:selected={stepResult.status === button.status}
+                          data-status={button.status}
+                          data-testid="bdd-step-status-{button.status}"
+                          onclick={() => setExampleStepStatus(row.exampleIndex, stepNumber, button.status)}
+                        >
+                          {button.label}
+                        </button>
+                      {/each}
+                    {/if}
                     {#if saving[`${row.exampleIndex}_${stepNumber}`]}
                       <Loader2 class="w-3 h-3 animate-spin" style="color: var(--ds-text-subtle);" />
                     {/if}
@@ -292,70 +315,3 @@
     {/if}
   {/if}
 </div>
-
-<style>
-  .status-btn {
-    background-color: transparent;
-    border: 1px solid;
-  }
-
-  .status-btn[data-status='passed'] {
-    color: var(--ds-status-success-text);
-    border-color: var(--ds-status-success-border);
-  }
-
-  .status-btn[data-status='failed'] {
-    color: var(--ds-status-danger-text);
-    border-color: var(--ds-status-danger-border);
-  }
-
-  .status-btn[data-status='blocked'] {
-    color: var(--ds-status-warning-text);
-    border-color: var(--ds-status-warning-border);
-  }
-
-  .status-btn[data-status='skipped'] {
-    color: var(--ds-status-neutral-text);
-    border-color: var(--ds-status-neutral-border);
-  }
-
-  .status-btn.selected {
-    color: white;
-  }
-
-  .status-btn[data-status='passed'].selected {
-    background-color: var(--ds-status-success-solid);
-    border-color: var(--ds-status-success-solid);
-  }
-
-  .status-btn[data-status='failed'].selected {
-    background-color: var(--ds-status-danger-solid);
-    border-color: var(--ds-status-danger-solid);
-  }
-
-  .status-btn[data-status='blocked'].selected {
-    background-color: var(--ds-status-warning-solid);
-    border-color: var(--ds-status-warning-solid);
-  }
-
-  .status-btn[data-status='skipped'].selected {
-    background-color: var(--ds-status-neutral-solid);
-    border-color: var(--ds-status-neutral-solid);
-  }
-
-  .status-btn[data-status='passed']:hover:not(.selected) {
-    background-color: var(--ds-status-success-bg);
-  }
-
-  .status-btn[data-status='failed']:hover:not(.selected) {
-    background-color: var(--ds-status-danger-bg);
-  }
-
-  .status-btn[data-status='blocked']:hover:not(.selected) {
-    background-color: var(--ds-status-warning-bg);
-  }
-
-  .status-btn[data-status='skipped']:hover:not(.selected) {
-    background-color: var(--ds-status-neutral-bg);
-  }
-</style>

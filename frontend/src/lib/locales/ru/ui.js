@@ -5,6 +5,7 @@
 export default {
   pickers: {
     selectStatus: 'Выберите статус',
+    selectTeam: 'Выберите команду',
     select: 'Выбрать',
     search: 'Поиск',
     options: 'Варианты',
@@ -91,6 +92,7 @@ export default {
       dates: 'Поля дат',
       people: 'Пользователи',
       workflow: 'Рабочий процесс',
+      automation: 'Автоматизация',
       custom: 'Настраиваемые поля',
     },
     fields: {
@@ -106,6 +108,8 @@ export default {
       dueDate: { name: 'Срок', description: 'Когда элемент должен быть завершён' },
       startDate: { name: 'Дата начала', description: 'Когда начинается работа' },
       estimate: { name: 'Оценка', description: 'Оценка трудозатрат' },
+      openChildCount: { name: 'Открытых дочерних', description: 'Прямые дочерние элементы вне завершённых статусов' },
+      openDescendantCount: { name: 'Открытых потомков', description: 'Потомки на любой глубине вне завершённых статусов' },
       labels: { name: 'Метки', description: 'Метки элемента' },
       sprint: { name: 'Спринт', description: 'Связанный спринт' },
       iteration: { name: 'Итерация', description: 'Связанная итерация: спринт, выпуск и т. п.' },
@@ -164,10 +168,26 @@ export default {
     selectWorkflow: 'Выберите рабочий процесс',
     selectConditionSet: 'Выберите набор условий',
     selectApprovalSet: 'Выберите набор согласований',
+
+    // Выбор даты
+    datePicker: {
+      previousMonth: 'Предыдущий месяц',
+      nextMonth: 'Следующий месяц',
+      openCalendar: 'Открыть календарь',
+      selectDate: 'Выберите дату…',
+    },
   },
 
   editors: {
     enterText: 'Введите текст…',
+    useProvider: 'Редактировать с помощью {label}',
+    useRichText: 'Использовать визуальный редактор',
+    providerActive: '{label} активен',
+    discardProviderChanges: 'Отменить несохранённые изменения?',
+    discardProviderChangesMessage:
+      'Ваши изменения в {label} не сохранены. При смене редактора они будут потеряны.',
+    discardChanges: 'Отменить',
+    providerError: 'Плагин редактора сообщил об ошибке: {message}',
     selectDate: 'Выберите дату…',
     clickToChangeColor: 'Нажмите, чтобы изменить цвет',
     saveEnter: 'Сохранить (Enter)',
@@ -188,7 +208,10 @@ export default {
     numberedList: 'Нумерованный список',
     insertImage: 'Вставить изображение',
     userNotFound: 'Пользователь не найден',
+    multipleUsersMatch: 'Совпадает несколько пользователей',
     insertDiagram: 'Вставить диаграмму',
+    insertPageLink: 'Вставить ссылку на страницу знаний',
+    searchPagesToLink: 'Поиск страниц…',
     diagramEdit: 'Изменить диаграмму',
     diagramOpen: 'Открыть диаграмму',
     diagramUntitled: 'Диаграмма без названия',
@@ -354,7 +377,7 @@ export default {
     widthTwoThirds: 'Две трети',
     widthFull: 'Полная',
     resizeAriaLabel: 'Изменить размер виджета',
-    resizeColumnsValue: '{count} из 12 столбцов',
+    resizeColumnsValue: '{count} из {total} столбцов',
     rowCount: 'Количество строк',
     density: 'Плотность',
     densityComfortable: 'Обычная',
@@ -366,9 +389,13 @@ export default {
     narrowWidth: 'Узкий (1/3 ширины)',
     mediumWidth: 'Средний (2/3 ширины)',
     fullWidth: 'Полная ширина',
-    chart: { items: 'элементы', noDataAvailable: 'Нет данных' },
-    completionChart: { title: 'График завершения', emptyMessage: 'Нет данных о завершении' },
-    createdChart: { title: 'График создания', emptyMessage: 'Нет данных о создании' },
+    chart: {
+      items: 'элементы',
+      noDataAvailable: 'Нет данных',
+      otherSlices: 'Прочие ({count} ещё)',
+    },
+    completionChart: { title: 'График завершения', emptyMessage: 'Нет данных о завершении', definition: 'Первые зарегистрированные завершения по неделям (UTC). Повторное открытие не учитывается дважды.' },
+    createdChart: { title: 'График создания', emptyMessage: 'Нет данных о создании', definition: 'Созданные за последние семь дней UTC, включая сегодня.' },
     recentItems: {
       loadingText: 'Загрузка недавних элементов…',
       emptyTitle: 'Недавних элементов нет',
@@ -456,6 +483,7 @@ export default {
   },
 
   recurrence: {
+    gregorianRuleHint: 'Ежемесячные и ежегодные повторения используют григорианский календарь.',
     title: 'Повторение',
     description: 'Управление правилами повторяющихся задач',
     frequency: 'Периодичность',

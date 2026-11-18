@@ -1,9 +1,11 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { IconArrowLeft as ArrowLeft, IconFileStack as FileStack } from '@tabler/icons-svelte-runes';
-  import { api } from '../../api.js';
+  import ArrowLeft from '@tabler/icons-svelte-runes/icons/arrow-left';
+import FileStack from '@tabler/icons-svelte-runes/icons/file-stack';
+import { requirements } from '../../api/requirements.js';
+import { getAssignableUsers } from '../../api/users.js';
   import { navigate } from '../../router.js';
-  import { authStore } from '../../stores';
+  import { authStore } from '../../stores/auth.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { confirm } from '../../composables/useConfirm.js';
@@ -40,9 +42,10 @@
     }
     await tick();
     const currentUserId = authStore.currentUser?.id ?? null;
+    /** @type {string | number | null} */
     let defaultOwnerId = currentUserId;
     try {
-      const assignableUsers = await api.getAssignableUsers(workspaceId);
+      const assignableUsers = await getAssignableUsers(workspaceId);
       defaultOwnerId = defaultRequirementOwnerId(currentUserId, assignableUsers ?? []);
     } catch {
       defaultOwnerId = currentUserId;
@@ -88,7 +91,7 @@
     saving = true;
     error = '';
     try {
-      const created = await api.requirements.create(workspaceId, {
+      const created = await requirements.create(workspaceId, {
         title: title.trim(),
         content,
         requirement_type: requirementType,

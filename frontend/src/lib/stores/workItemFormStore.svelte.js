@@ -1,17 +1,34 @@
 // Centralized reactive state for the work-item create form.
-import { api } from '../api.js';
-import { isBooleanCustomFieldType } from '../utils/customFieldTypes.js';
+
+import {
+  customFields,
+  hierarchyLevels,
+  itemTemplates,
+  itemTypes,
+  screens,
+} from '../api/configuration.js';
+import { iterations, milestones } from '../api/planning.js';
+import { FOREGROUND_READ } from '../api/readScheduler.js';
+import { teams } from '../api/teams.js';
+import { time } from '../api/time.js';
+import { getAssignableUsers, getUsers } from '../api/users.js';
+import { workspaces } from '../api/workspaces.js';
+import {
+  defaultCustomFieldValue,
+  isBooleanCustomFieldType,
+  isCreateRenderableCustomFieldType,
+} from '../utils/customFieldTypes.js';
 import { dateInputToISOString } from '../utils/dateFormatter.js';
 import { isGenericSubtaskType, sortItemTypesByHierarchy } from '../utils/hierarchy.js';
 import {
   isCreateSystemFieldAutoManaged,
   isCreateSystemFieldRenderable,
   isSystemFieldConfigured,
-  resolveEffectiveScreenIds,
   systemFieldIdentifiers,
 } from '../utils/screenFields.js';
 import { parseDuration } from '../utils/timeUtils.js';
 import { getSystemFieldName } from './fieldConfig.js';
+import { workspaceDataStore } from './workspaceDataStore.svelte.js';
 
 const STORAGE_KEYS = {
   workspace: 'vertex_create_modal_workspace',
@@ -38,6 +55,7 @@ function defaultFormData({ itemTypeId = null } = {}) {
     priority_id: null,
     milestone_ids: [],
     assignee_id: null,
+    team_id: null,
     iteration_id: null,
     project_id: null,
     label_names: [],
@@ -63,6 +81,9 @@ class WorkItemFormStore {
   // === Data Loading State ===
   users = $state([]);
   usersLoaded = $state(false);
+
+  teams = $state([]);
+  teamsLoaded = $state(false);
 
   allMilestones = $state([]);
   milestones = $state([]);
@@ -94,9 +115,7 @@ class WorkItemFormStore {
   // Deduplicates only the current template fetch.
   #templatesInFlightKey = null;
 
-  allCustomFields = $state([]);
   customFields = $state([]);
-  customFieldsLoaded = $state(false);
 
   screenFields = $state([]);
   screenSystemFields = $state([]);
@@ -119,6 +138,12 @@ class WorkItemFormStore {
 
   // === Initialization Flag ===
   #initialized = false;
+  #generation = 0;
+  #controller = new AbortController();
+
+  #readOptions() {
+    return { signal: this.#controller.signal };
+  }
   #milestonesLoadToken = 0;
   #iterationsLoadToken = 0;
   #timeProjectsLoadToken = 0;
@@ -154,6 +179,13 @@ class WorkItemFormStore {
    */
   get selectedAssignee() {
     return this.users.find((u) => u.id === this.formData.assignee_id) || null;
+  }
+
+  /**
+   * Get the currently selected team object.
+   */
+  get selectedTeam() {
+    return this.teams.find((team) => team.id === this.formData.team_id) || null;
   }
 
   /**
@@ -243,33 +275,39 @@ class WorkItemFormStore {
    * Load assignable users. When workspaceId is provided, fetches only active users
    * via the assignable-users endpoint; otherwise falls back to the general users endpoint.
    */
+  async loadTeams() {
+    const generation = this.#generation;
+    if (this.teamsLoaded) return;
+    try {
+      const result = await teams.getAll({}, this.#readOptions());
+      if (generation !== this.#generation) return;
+      this.teams = result || [];
+    } catch (error) {
+      if (generation !== this.#generation) return;
+      if (error?.name === 'AbortError') return;
+      console.error('Failed to load teams:', error);
+      this.teams = [];
+    } finally {
+      if (generation === this.#generation) this.teamsLoaded = true;
+    }
+  }
+
   async loadUsers(workspaceId = null) {
+    const generation = this.#generation;
     if (this.usersLoaded) return;
     try {
-      const result = workspaceId ? await api.getAssignableUsers(workspaceId) : await api.getUsers();
+      const result = workspaceId
+        ? await getAssignableUsers(workspaceId, this.#readOptions())
+        : await getUsers(this.#readOptions());
+      if (generation !== this.#generation) return;
       this.users = result || [];
       this.usersLoaded = true;
     } catch (error) {
+      if (generation !== this.#generation) return;
       if (error?.name === 'AbortError') return;
       console.error('Failed to load users:', error);
       this.users = [];
       this.usersLoaded = true;
-    }
-  }
-
-  /**
-   * Load all custom fields.
-   */
-  async loadCustomFields() {
-    if (this.customFieldsLoaded) return;
-    try {
-      this.allCustomFields = await api.customFields.getAll();
-      this.customFieldsLoaded = true;
-    } catch (error) {
-      console.error('Failed to load custom fields:', error);
-      this.allCustomFields = [];
-      this.customFields = [];
-      this.customFieldsLoaded = true;
     }
   }
 
@@ -287,7 +325,7 @@ class WorkItemFormStore {
       const filters = numericWorkspaceId
         ? { workspace_id: numericWorkspaceId, include_global: true }
         : {};
-      const result = await api.milestones.getAll(filters);
+      const result = await milestones.getAll(filters, this.#readOptions());
       if (token !== this.#milestonesLoadToken) return;
 
       this.allMilestones = result || [];
@@ -322,7 +360,7 @@ class WorkItemFormStore {
       const filters = numericWorkspaceId
         ? { workspace_id: numericWorkspaceId, include_global: true }
         : {};
-      const result = await api.iterations.getAll(filters);
+      const result = await iterations.getAll(filters, this.#readOptions());
       if (token !== this.#iterationsLoadToken) return;
 
       this.iterations = result || [];
@@ -359,7 +397,7 @@ class WorkItemFormStore {
     const token = ++this.#timeProjectsLoadToken;
     try {
       this.timeProjectsLoading = true;
-      const result = await api.time.projects.getByWorkspace(numericWorkspaceId);
+      const result = await time.projects.getByWorkspace(numericWorkspaceId, this.#readOptions());
       if (token !== this.#timeProjectsLoadToken) return;
 
       this.timeProjects = result || [];
@@ -397,6 +435,7 @@ class WorkItemFormStore {
    * Load workspace details and filter milestones.
    */
   async loadWorkspaceDetails(workspaceId) {
+    const generation = this.#generation;
     if (!workspaceId) {
       this.workspaceDetails = null;
       this.iterations = [];
@@ -405,13 +444,16 @@ class WorkItemFormStore {
       return;
     }
     try {
-      this.workspaceDetails = await api.workspaces.get(workspaceId);
+      const workspace = await workspaces.get(workspaceId, this.#readOptions());
+      if (generation !== this.#generation) return;
+      this.workspaceDetails = workspace;
       await Promise.all([
         this.loadMilestones(workspaceId),
         this.loadIterations(workspaceId),
         this.loadTimeProjects(workspaceId),
       ]);
     } catch (error) {
+      if (generation !== this.#generation) return;
       console.error('Failed to load workspace details:', error);
       this.workspaceDetails = null;
       this.#filterMilestones();
@@ -422,18 +464,21 @@ class WorkItemFormStore {
    * Load all item types and hierarchy levels.
    */
   async loadItemTypes(forceReload = false) {
+    const generation = this.#generation;
     if (this.itemTypesLoaded && !forceReload) return;
     try {
       const [itemTypesResult, hierarchyLevelsResult] = await Promise.all([
-        api.itemTypes.getAll(),
-        api.hierarchyLevels.getAll(),
+        itemTypes.getAll({}, this.#readOptions()),
+        hierarchyLevels.getAll({}, this.#readOptions()),
       ]);
+      if (generation !== this.#generation) return;
       this.itemTypes = itemTypesResult || [];
       this.hierarchyLevels = hierarchyLevelsResult || [];
 
       this.#updateAvailableItemTypes();
       this.itemTypesLoaded = true;
     } catch (error) {
+      if (generation !== this.#generation) return;
       console.error('Failed to load item types:', error);
       this.itemTypes = [];
       this.hierarchyLevels = [];
@@ -479,31 +524,44 @@ class WorkItemFormStore {
   }
 
   /**
-   * Load configuration set for a workspace.
+   * Resolve a workspace's effective configuration without disturbing the
+   * active route scope. The shared cache only holds the route's workspace;
+   * activating it here for another workspace would fight the app shell's
+   * route hydration and can ping-pong forever when the create modal targets
+   * a workspace other than the one behind it.
+   */
+  #effectiveConfig(workspaceId, itemTypeId = null) {
+    if (Number(workspaceDataStore.workspaceId) === Number(workspaceId)) {
+      return workspaceDataStore.screenConfig(itemTypeId);
+    }
+    return workspaces.getEffectiveConfig(workspaceId, itemTypeId, {
+      ...FOREGROUND_READ,
+      ...this.#readOptions(),
+    });
+  }
+
+  /**
+   * Load the workspace's effective configuration (resolved once per workspace
+   * by the backend: assigned config set, else the global default) and project
+   * the parts the create flow needs onto currentConfigSet.
    */
   async loadConfigSetForWorkspace(workspaceId) {
+    const generation = this.#generation;
     if (this.configSetLoadedForWorkspace === workspaceId) return;
     try {
-      const response = await api.configurationSets.getAll();
-      const configSets = response?.configuration_sets || [];
-      this.currentConfigSet = null;
-      let defaultConfigSet = null;
-
-      for (const configSet of configSets) {
-        if (configSet.is_default) defaultConfigSet = configSet;
-        if (configSet.workspace_ids?.includes(workspaceId)) {
-          this.currentConfigSet = await api.configurationSets.get(configSet.id);
-          break;
-        }
-      }
-
-      if (!this.currentConfigSet && defaultConfigSet) {
-        this.currentConfigSet = await api.configurationSets.get(defaultConfigSet.id);
-      }
-
+      const config = await this.#effectiveConfig(workspaceId, null);
+      if (generation !== this.#generation) return;
+      this.currentConfigSet = config
+        ? {
+            priorities_detailed: config.priorities || [],
+            item_type_configs: (config.item_type_ids || []).map((id) => ({ item_type_id: id })),
+            default_item_type_id: config.default_item_type_id ?? null,
+          }
+        : null;
       this.configSetLoadedForWorkspace = workspaceId;
       this.#updateAvailableItemTypes();
     } catch (error) {
+      if (generation !== this.#generation) return;
       console.error('Failed to load config set:', error);
       this.currentConfigSet = null;
       this.configSetLoadedForWorkspace = workspaceId;
@@ -512,34 +570,47 @@ class WorkItemFormStore {
   }
 
   /**
-   * Resolve the create screen ID for an item type.
+   * Resolve the create screen ID for an item type in the given workspace.
    */
-  #resolveCreateScreenId(itemTypeId) {
-    return resolveEffectiveScreenIds(this.currentConfigSet, itemTypeId, 1).create;
+  async #resolveCreateScreenId(workspaceId, itemTypeId) {
+    const config = await this.#effectiveConfig(workspaceId, itemTypeId);
+    return config?.screens?.create ?? 1;
   }
 
   /**
-   * Load screen fields for a specific workspace/item type combination.
+   * Load the create screen and the custom field definitions it references in
+   * one pass, so the rendered fields and their required flags cannot disagree.
    */
   async loadScreenFieldsForItemType(workspaceId, itemTypeId) {
+    const generation = this.#generation;
     const key = `${workspaceId}-${itemTypeId}`;
     if (this.loadingScreenFields || this.screenFieldsLoadedForKey === key) return;
     try {
       this.loadingScreenFields = true;
-      const createScreenId = this.#resolveCreateScreenId(itemTypeId);
-      const fields = await api.screens.getFields(createScreenId);
+      const createScreenId = await this.#resolveCreateScreenId(workspaceId, itemTypeId);
+      if (generation !== this.#generation) return;
+      const [fields, definitions] = await Promise.all([
+        createScreenId ? screens.getFields(createScreenId, this.#readOptions()) : [],
+        customFields.getAll({}, this.#readOptions()),
+      ]);
+      if (generation !== this.#generation) return;
       this.screenFields = fields || [];
 
       this.screenSystemFields = this.screenFields
         .filter((field) => field.field_type === 'system')
         .map((field) => field.field_identifier);
 
-      const customFieldIds = this.screenFields
-        .filter((field) => field.field_type === 'custom')
-        .map((field) => parseInt(field.field_identifier, 10));
+      const customFieldIds = new Set(
+        this.screenFields
+          .filter((field) => field.field_type === 'custom')
+          .map((field) => parseInt(field.field_identifier, 10))
+      );
 
-      const filteredCustomFields = this.allCustomFields.filter((field) =>
-        customFieldIds.includes(field.id)
+      // Linking fields need an existing item and cannot be filled during
+      // create, so keep them out of the rendered fields and the payload.
+      this.customFields = (definitions || []).filter(
+        (field) =>
+          customFieldIds.has(field.id) && isCreateRenderableCustomFieldType(field.field_type)
       );
 
       // Keep values the user already entered for fields that remain configured
@@ -548,19 +619,17 @@ class WorkItemFormStore {
       // item type changed after a field was filled.
       const previousValues = this.customFieldValues;
       this.customFieldValues = {};
-      filteredCustomFields.forEach((field) => {
+      this.customFields.forEach((field) => {
         const previous = previousValues[field.id];
         this.customFieldValues[field.id] =
           previous !== undefined && previous !== null && previous !== ''
             ? previous
-            : isBooleanCustomFieldType(field.field_type)
-              ? false
-              : '';
+            : defaultCustomFieldValue(field.field_type);
       });
 
-      this.customFields = filteredCustomFields;
       this.screenFieldsLoadedForKey = key;
     } catch (error) {
+      if (generation !== this.#generation) return;
       console.error('Failed to load screen fields:', error);
       this.screenSystemFields = ['priority', 'milestone'];
       this.screenFields = [];
@@ -568,7 +637,7 @@ class WorkItemFormStore {
       this.customFieldValues = {};
       this.screenFieldsLoadedForKey = key;
     } finally {
-      this.loadingScreenFields = false;
+      if (generation === this.#generation) this.loadingScreenFields = false;
     }
   }
 
@@ -628,6 +697,7 @@ class WorkItemFormStore {
 
   // Load selectable and mandatory templates for the current workspace and type.
   async loadTemplatesForCurrentType() {
+    const generation = this.#generation;
     const workspaceId = this.formData.workspace_id;
     const itemTypeId = this.formData.item_type_id;
     if (!workspaceId || !itemTypeId) {
@@ -637,6 +707,11 @@ class WorkItemFormStore {
       this.#templatesInFlightKey = null;
       return;
     }
+    // Wait for the workspace's effective configuration first: the unfiltered
+    // global catalog can hold a type this workspace does not bind, and a
+    // request for its templates 404s before the config set filters it out.
+    if (this.configSetLoadedForWorkspace !== workspaceId) return;
+
     const key = `${workspaceId}:${itemTypeId}`;
     // Never cache resolved keys: templates can change while the modal is open.
     if (this.#templatesInFlightKey === key) return;
@@ -645,9 +720,17 @@ class WorkItemFormStore {
     this.templatesLoading = true;
     try {
       const list =
-        (await api.itemTemplates.getAll(workspaceId, { item_type_id: itemTypeId })) ?? [];
+        (await itemTemplates.getAll(
+          workspaceId,
+          { item_type_id: itemTypeId },
+          this.#readOptions()
+        )) ?? [];
       // Guard against an out-of-order response after another type change.
-      if (`${this.formData.workspace_id}:${this.formData.item_type_id}` !== key) return;
+      if (
+        generation !== this.#generation ||
+        `${this.formData.workspace_id}:${this.formData.item_type_id}` !== key
+      )
+        return;
 
       const mandatory = list.find((t) => t.mode === 'mandatory') || null;
       this.templateOptions = list.filter((t) => t.mode === 'selectable');
@@ -663,13 +746,15 @@ class WorkItemFormStore {
         this.selectedTemplateId = null;
       }
     } catch (err) {
+      if (generation !== this.#generation) return;
       console.error('Failed to load item templates:', err);
       this.templateOptions = [];
       this.mandatoryTemplate = null;
     } finally {
-      // Preserve a newer fetch marker.
-      if (this.#templatesInFlightKey === key) this.#templatesInFlightKey = null;
-      this.templatesLoading = false;
+      if (generation === this.#generation) {
+        if (this.#templatesInFlightKey === key) this.#templatesInFlightKey = null;
+        this.templatesLoading = false;
+      }
     }
   }
 
@@ -896,11 +981,13 @@ class WorkItemFormStore {
           }
         } else if (field.field_type === 'custom') {
           const fieldId = parseInt(field.field_identifier, 10);
-          const value = this.customFieldValues[fieldId];
-          const fieldDef = this.allCustomFields.find((f) => f.id === fieldId);
-          if (isBooleanCustomFieldType(fieldDef?.field_type)) continue;
-          if (value === undefined || value === null || value === '') {
-            errors.push(`${fieldDef?.name || 'Custom field'} is required`);
+          // Only renderable fields are in customFields; a linking field or a
+          // definition that did not load cannot be filled on create, so a
+          // legacy required flag must not block submission forever.
+          const fieldDef = this.customFields.find((f) => f.id === fieldId);
+          if (!fieldDef || isBooleanCustomFieldType(fieldDef.field_type)) continue;
+          if (this.#isEmptyValue(this.customFieldValues[fieldId])) {
+            errors.push(`${fieldDef.name} is required`);
           }
         }
       }
@@ -923,6 +1010,7 @@ class WorkItemFormStore {
       priority_id: this.formData.priority_id || null,
       milestone_ids: Array.isArray(this.formData.milestone_ids) ? this.formData.milestone_ids : [],
       assignee_id: this.formData.assignee_id || null,
+      team_id: this.formData.team_id || null,
       label_ids: this.selectedLabelIds,
       iteration_id: this.formData.iteration_id || null,
       project_id: this.formData.project_id || null,
@@ -946,7 +1034,12 @@ class WorkItemFormStore {
     this.formData = defaultFormData({
       itemTypeId: this.availableItemTypes.length > 0 ? this.availableItemTypes[0].id : null,
     });
-    this.customFieldValues = {};
+    // Keep one defined value per rendered field. Blanking the map to {} while
+    // customFields still holds the old screen leaves `bind:value` undefined on
+    // reopen, which makes Svelte throw props_invalid_value.
+    this.customFieldValues = Object.fromEntries(
+      this.customFields.map((field) => [field.id, defaultCustomFieldValue(field.field_type)])
+    );
     this.selectedLabels = [];
     this.validationErrors = [];
     this.clearPendingDescriptionImages();
@@ -975,7 +1068,18 @@ class WorkItemFormStore {
    * Full reset including all loaded data.
    */
   reset() {
+    this.#generation += 1;
+    this.#controller.abort();
+    this.#controller = new AbortController();
+    this.#milestonesLoadToken += 1;
+    this.#iterationsLoadToken += 1;
+    this.#timeProjectsLoadToken += 1;
     this.resetForm();
+    this.formData = defaultFormData();
+    this.customFieldValues = {};
+    this.teams = [];
+    this.teamsLoaded = false;
+    this.templatesLoading = false;
 
     // Reset all loaded data
     this.users = [];
@@ -997,10 +1101,8 @@ class WorkItemFormStore {
     this.hierarchyLevels = [];
     this.availableItemTypes = [];
     this.itemTypesLoaded = false;
-    this.allCustomFields = [];
     this.customFields = [];
     this.selectedLabels = [];
-    this.customFieldsLoaded = false;
     this.screenFields = [];
     this.screenSystemFields = [];
     this.loadingScreenFields = false;
@@ -1015,16 +1117,17 @@ class WorkItemFormStore {
    * Loads reference data if not already loaded.
    */
   async init() {
+    const generation = this.#generation;
     if (this.#initialized) return;
 
     this.loadStoredSelections();
     await Promise.all([
       this.loadUsers(),
+      this.loadTeams(),
       this.loadMilestones(),
       this.loadItemTypes(),
-      this.loadCustomFields(),
     ]);
-    this.#initialized = true;
+    if (generation === this.#generation) this.#initialized = true;
   }
 
   /**

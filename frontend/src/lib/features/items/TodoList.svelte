@@ -1,21 +1,32 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import Badge from '../../components/Badge.svelte';
-  import { api } from '../../api.js';
-  import { Plus, Check, X, Trash2, ChevronDown, ChevronRight } from '@lucide/svelte';
+  import { workspaces } from '../../api/workspaces.js';
+  import { statusCategories as statusCategoriesApi } from '../../api/workflows.js';
+  import { items } from '../../api/items.js';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Check from '@lucide/svelte/icons/check';
+  import X from '@lucide/svelte/icons/x';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import WorkItemRow from './WorkItemRow.svelte';
   import DeleteItemDialog from '../../dialogs/DeleteItemDialog.svelte';
   import ItemDetail from '../items/ItemDetail.svelte';
   import PersonalTaskDetail from '../personal/PersonalTaskDetail.svelte';
-  import { authStore } from '../../stores';
+  import { authStore } from '../../stores/auth.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { errorToast } from '../../stores/toasts.svelte.js';
+  import { surfaceError } from '../../stores/toasts.svelte.js';
   import Checkbox from '../../components/Checkbox.svelte';
   import Input from '../../components/Input.svelte';
   import EmptyState from '../../components/EmptyState.svelte';
   import Button from '../../components/Button.svelte';
 
-  let { workspaceId } = $props();
+  /**
+   * Optional row-click delegate: when provided (mobile shell), tapping a row
+   * hands the item id to the host instead of opening the desktop modal.
+   */
+  let { workspaceId, onopen = null } = $props();
 
   let personalTodos = $state([]);
   let assignedWork = $state([]);
@@ -38,17 +49,23 @@
   const COLLAPSED_KEY = `todo-collapsed-${workspaceId}`;
   let personalCollapsed = $state(false);
   let assignedCollapsed = $state(false);
+  // The completed-history filter starts collapsed on the phone (sm+ shows it
+  // inline regardless); the choice persists with the section state.
+  let filterOpen = $state(false);
 
   // Done-items date range: caps the indefinitely-growing completed list.
-  // '7' | '30' | '90' | 'all' | 'custom'; default = last 7 days.
+  // 'none' | '7' | '30' | '90' | 'all' | 'custom'; default = last 7 days.
   // svelte-ignore state_referenced_locally
   const RANGE_KEY = `todo-done-range-${workspaceId}`;
   let completedRange = $state('7');
   let customDate = $state('');
 
-  // ISO date (YYYY-MM-DD) sent as completed_since, or null for "All time".
+  // ISO date (YYYY-MM-DD) sent as completed_since, null for "All time", or a
+  // far-future date for "None" so no completed item can match while open items
+  // still pass the server-side filter.
   let completedSince = $derived.by(() => {
     if (completedRange === 'all') return null;
+    if (completedRange === 'none') return '9999-12-31';
     if (completedRange === 'custom') return customDate || null;
     const days = parseInt(completedRange, 10);
     const d = new Date();
@@ -57,6 +74,7 @@
   });
 
   const RANGE_PRESETS = [
+    { value: 'none', label: () => t('todo.rangeNone') },
     { value: '7', label: () => t('todo.range7d') },
     { value: '30', label: () => t('todo.range30d') },
     { value: '90', label: () => t('todo.range90d') },
@@ -70,6 +88,7 @@
         const parsed = JSON.parse(saved);
         personalCollapsed = parsed.personal ?? false;
         assignedCollapsed = parsed.assigned ?? false;
+        filterOpen = parsed.filter ?? false;
       }
     } catch { /* ignore */ }
   }
@@ -78,9 +97,15 @@
     try {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify({
         personal: personalCollapsed,
-        assigned: assignedCollapsed
+        assigned: assignedCollapsed,
+        filter: filterOpen
       }));
     } catch { /* ignore */ }
+  }
+
+  function toggleFilterOpen() {
+    filterOpen = !filterOpen;
+    persistCollapsedState();
   }
 
   function togglePersonalCollapsed() {
@@ -138,38 +163,66 @@
 
   async function loadStatuses() {
     try {
-      statuses = await api.workspaces.getStatuses(workspaceId);
+      statuses = await workspaces.getStatuses(workspaceId);
     } catch (error) {
-      console.error('Failed to load statuses:', error);
+      surfaceError(error, { context: 'loadStatuses' });
       statuses = [];
     }
   }
 
   async function loadStatusCategories() {
     try {
-      statusCategories = await api.statusCategories.getAll();
+      statusCategories = await statusCategoriesApi.getAll();
     } catch (error) {
-      console.error('Failed to load status categories:', error);
+      surfaceError(error, { context: 'loadStatusCategories' });
       statusCategories = [];
     }
   }
 
+  let personalLoadGeneration = 0;
+  let assignedLoadGeneration = 0;
+
+  onDestroy(() => {
+    personalLoadGeneration += 1;
+    assignedLoadGeneration += 1;
+  });
+
+  // Both sections show the full filtered list, including rows beyond page one.
+  async function loadTaskPages(filters, isCurrent) {
+    const rows = new Map();
+    let page = 1;
+    let totalPages = 1;
+    do {
+      const response = await items.getAll({ ...filters, page });
+      if (!isCurrent()) return [];
+      for (const item of response?.data ?? []) rows.set(item.id, item);
+      totalPages = response?.pagination?.total_pages ?? 1;
+      page += 1;
+    } while (page <= totalPages);
+    return [...rows.values()];
+  }
+
   async function loadPersonalTodos() {
+    const generation = ++personalLoadGeneration;
+    const isCurrent = () => generation === personalLoadGeneration;
     try {
       const filters = {
         workspace_id: workspaceId,
         limit: 100
       };
       if (completedSince) filters.completed_since = completedSince;
-      const response = await api.items.getAll(filters);
-      personalTodos = response?.data ?? [];
+      const tasks = await loadTaskPages(filters, isCurrent);
+      if (isCurrent()) personalTodos = tasks;
     } catch (error) {
-      console.error('Failed to load personal todos:', error);
+      if (!isCurrent()) return;
+      surfaceError(error, { context: 'loadPersonalTodos' });
       personalTodos = [];
     }
   }
 
   async function loadAssignedWork() {
+    const generation = ++assignedLoadGeneration;
+    const isCurrent = () => generation === assignedLoadGeneration;
     try {
       const user = authStore.currentUser;
       if (!user || !user.id) {
@@ -182,11 +235,13 @@
         limit: 100
       };
       if (completedSince) filters.completed_since = completedSince;
-      const response = await api.items.getAll(filters);
-      let allAssigned = response?.data ?? [];
-      assignedWork = allAssigned.filter(item => item.workspace_id !== parseInt(workspaceId));
+      const allAssigned = await loadTaskPages(filters, isCurrent);
+      if (isCurrent()) {
+        assignedWork = allAssigned.filter(item => item.workspace_id !== parseInt(workspaceId));
+      }
     } catch (error) {
-      console.error('Failed to load assigned work:', error);
+      if (!isCurrent()) return;
+      surfaceError(error, { context: 'loadAssignedWork' });
       assignedWork = [];
     }
   }
@@ -214,18 +269,20 @@
         workspace_id: parseInt(workspaceId)
       };
 
-      await api.items.create(todoData);
+      await items.create(todoData);
       await loadPersonalTodos();
       cancelAddingTodo();
     } catch (error) {
-      console.error('Failed to create todo:', error);
-      errorToast(t('todo.failedToCreate') + ': ' + (error.message || error));
+      surfaceError(error, {
+        context: 'createTodo',
+        message: t('todo.failedToCreate') + ': ' + (error.message || error),
+      });
     }
   }
 
   async function changeItemStatus(item, newStatusId, isPersonal = true) {
     try {
-      await api.items.transition(item.id, newStatusId);
+      await items.transition(item.id, newStatusId);
 
       if (isPersonal) {
         await loadPersonalTodos();
@@ -233,7 +290,7 @@
         await loadAssignedWork();
       }
     } catch (error) {
-      console.error('Failed to update item status:', error);
+      surfaceError(error, { context: 'updateItemStatus' });
     }
   }
 
@@ -262,11 +319,15 @@
         await changeItemStatus(todo, targetStatusId, true);
       }
     } catch (error) {
-      console.error('Failed to toggle personal task:', error);
+      surfaceError(error, { context: 'togglePersonalTask' });
     }
   }
 
   function openItem(itemId) {
+    if (onopen) {
+      onopen(itemId);
+      return;
+    }
     selectedItemId = itemId;
     showItemModal = true;
   }
@@ -315,7 +376,7 @@
   }
 
   function handleDeleteError(error) {
-    console.error('Failed to delete todo:', error);
+    surfaceError(error, { context: 'deleteTodo' });
   }
 
   function handleKeydown(event) {
@@ -333,13 +394,37 @@
 </script>
 
 <div style="background-color: var(--ds-surface);">
-  <div class="p-6">
+  <div class="p-4 sm:p-6">
     {#if loading}
       <div class="text-center py-12 animate-pulse" style="color: var(--ds-text-subtle);">{t('todo.loadingTasks')}</div>
     {:else}
       <div class="flex flex-col gap-4">
-        <!-- Completed-items range filter (caps the indefinitely-growing done list) -->
-        <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3 rounded-lg" style="background-color: var(--ds-surface-raised);">
+        <!-- Completed-history filter: inline on sm+, collapsed behind a
+             toggle on the phone where the full bar eats the task list. -->
+        <button
+          class="flex w-full items-center justify-between gap-2 px-3 py-2 rounded-lg select-none sm:hidden"
+          style="background-color: var(--ds-surface-raised);"
+          onclick={toggleFilterOpen}
+          data-testid="todo-filter-toggle"
+          aria-expanded={filterOpen}
+          aria-controls="todo-done-filter"
+          type="button"
+        >
+          <span class="text-sm font-medium" style="color: var(--ds-text);">{t('todo.doneFilterLabel')}</span>
+          <span class="flex-shrink-0" style="color: var(--ds-text-subtle);">
+            {#if filterOpen}
+              <ChevronDown class="w-4 h-4" />
+            {:else}
+              <ChevronRight class="w-4 h-4" />
+            {/if}
+          </span>
+        </button>
+        <div
+          id="todo-done-filter"
+          data-testid="todo-done-filter"
+          class="{filterOpen ? 'flex' : 'hidden'} sm:flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-3 py-2.5 sm:px-4 sm:py-3 rounded-lg"
+          style="background-color: var(--ds-surface-raised);"
+        >
           <div class="min-w-48">
             <div class="text-sm font-medium" style="color: var(--ds-text);">{t('todo.doneFilterLabel')}</div>
             <div class="mt-0.5 text-xs" style="color: var(--ds-text-subtle);">{t('todo.completedHistoryHint')}</div>
@@ -376,7 +461,7 @@
         </div>
 
         <!-- Personal Tasks Section -->
-        <div>
+        <div data-testid="todo-personal-section">
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg transition-colors select-none section-header"
             onclick={togglePersonalCollapsed}
@@ -389,7 +474,7 @@
               {/if}
             </span>
             <span class="font-semibold text-sm" style="color: var(--ds-text);">{t('todo.myPersonalTasks')}</span>
-            <Badge size="sm" class="ml-auto">{personalTodos.length} {personalTodos.length === 1 ? 'item' : 'items'}</Badge>
+            <Badge size="sm" class="ml-auto">{t('todo.itemCount', { count: personalTodos.length })}</Badge>
           </button>
 
           {#if !personalCollapsed}
@@ -425,6 +510,7 @@
                 {:else}
                   <button
                     onclick={startAddingTodo}
+                    data-testid="todo-add-task"
                     class="w-full flex items-center gap-3 p-3 border-2 border-dashed rounded-lg transition-colors add-task-btn"
                     style="border-color: var(--ds-border); color: var(--ds-text-subtle);"
                   >
@@ -449,6 +535,7 @@
                       {statusCategories}
                       showIcon={false}
                       showStatus={false}
+                      dataTestid="todo-personal-row"
                       onclick={() => openItem(todo.id)}
                     >
                       {#snippet leading()}
@@ -459,13 +546,14 @@
                             checked={isPersonalTaskCompleted(todo)}
                             onchange={() => togglePersonalTask(todo)}
                             size="small"
+                            dataTestid="todo-personal-checkbox"
                           />
                         </div>
                       {/snippet}
                       {#snippet trailing()}
                         <!-- svelte-ignore a11y_click_events_have_key_events -->
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div class="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onclick={(e) => e.stopPropagation()}>
+                        <div class="flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity" onclick={(e) => e.stopPropagation()}>
                           <button
                             onclick={() => deleteTodo(todo, true)}
                             class="p-1 text-ds-text-danger hover:opacity-80 rounded transition-colors delete-btn"
@@ -491,7 +579,7 @@
         </div>
 
         <!-- Assigned to Me Section -->
-        <div>
+        <div data-testid="todo-assigned-section">
           <button
             class="w-full flex items-center gap-2 px-3 py-2 rounded-lg transition-colors select-none section-header"
             onclick={toggleAssignedCollapsed}
@@ -504,7 +592,7 @@
               {/if}
             </span>
             <span class="font-semibold text-sm" style="color: var(--ds-text);">{t('todo.assignedToMe')}</span>
-            <Badge size="sm" class="ml-auto">{assignedWork.length} {assignedWork.length === 1 ? 'item' : 'items'}</Badge>
+            <Badge size="sm" class="ml-auto">{t('todo.itemCount', { count: assignedWork.length })}</Badge>
           </button>
 
           {#if !assignedCollapsed}
@@ -523,12 +611,13 @@
                       {statusCategories}
                       showWorkspace={true}
                       showStatus={true}
+                      dataTestid="todo-assigned-row"
                       onclick={() => openItem(item.id)}
                     >
                       {#snippet trailing()}
                         <!-- svelte-ignore a11y_click_events_have_key_events -->
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div class="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" onclick={(e) => e.stopPropagation()}>
+                        <div class="flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity" onclick={(e) => e.stopPropagation()}>
                           <button
                             onclick={() => deleteTodo(item, false)}
                             class="p-1 text-ds-text-danger hover:opacity-80 rounded transition-colors delete-btn"

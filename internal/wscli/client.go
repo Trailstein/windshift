@@ -24,6 +24,7 @@ type Client struct {
 }
 
 func NewClient() (*Client, error) {
+	emitConfigWarnings()
 	if cfg.Server.URL == "" {
 		return nil, fmt.Errorf("server URL not configured. Set WS_URL, use --url, or run 'ws config init'")
 	}
@@ -625,6 +626,79 @@ func (c *Client) UpdateComment(commentID int, content string) (*Comment, error) 
 
 func (c *Client) DeleteComment(commentID int) error {
 	return c.DELETE(fmt.Sprintf("/rest/api/v2/comments/%d", commentID))
+}
+
+// Milestone comment methods. The routes serve global and workspace-local
+// milestones alike, so no workspace is needed.
+
+// ListMilestoneComments returns every comment on a milestone, newest first,
+// following next_cursor like GetComments.
+func (c *Client) ListMilestoneComments(milestoneID int) ([]MilestoneComment, error) {
+	const pageSize = 100
+	comments := make([]MilestoneComment, 0)
+	path := fmt.Sprintf("/rest/api/v2/milestones/%d/comments?page_size=%d", milestoneID, pageSize)
+	for {
+		var response struct {
+			Comments   []MilestoneComment `json:"comments"`
+			NextCursor string             `json:"next_cursor"`
+			HasMore    bool               `json:"has_more"`
+		}
+		if err := c.GET(path, &response); err != nil {
+			return nil, err
+		}
+		comments = append(comments, response.Comments...)
+		if !response.HasMore || response.NextCursor == "" || len(response.Comments) == 0 {
+			break
+		}
+		path = fmt.Sprintf("/rest/api/v2/milestones/%d/comments?page_size=%d&cursor=%s", milestoneID, pageSize, url.QueryEscape(response.NextCursor))
+	}
+	return comments, nil
+}
+
+func (c *Client) CreateMilestoneComment(milestoneID int, content string) (*MilestoneComment, error) {
+	req := map[string]string{"content": content}
+	var comment MilestoneComment
+	if err := c.POST(fmt.Sprintf("/rest/api/v2/milestones/%d/comments", milestoneID), req, &comment); err != nil {
+		return nil, err
+	}
+	return &comment, nil
+}
+
+func (c *Client) UpdateMilestoneComment(milestoneID, commentID int, content string) (*MilestoneComment, error) {
+	req := map[string]string{"content": content}
+	var comment MilestoneComment
+	if err := c.MERGEPATCH(fmt.Sprintf("/rest/api/v2/milestones/%d/comments/%d", milestoneID, commentID), req, &comment); err != nil {
+		return nil, err
+	}
+	return &comment, nil
+}
+
+func (c *Client) DeleteMilestoneComment(milestoneID, commentID int) error {
+	return c.DELETE(fmt.Sprintf("/rest/api/v2/milestones/%d/comments/%d", milestoneID, commentID))
+}
+
+// Milestone page link methods. Only workspace milestones have page links; the
+// list is a plain document, not paginated.
+
+func (c *Client) ListMilestonePageLinks(milestoneID int) ([]MilestonePageLink, error) {
+	links := make([]MilestonePageLink, 0)
+	if err := c.GET(fmt.Sprintf("/rest/api/v2/milestones/%d/page-links", milestoneID), &links); err != nil {
+		return nil, err
+	}
+	return links, nil
+}
+
+func (c *Client) CreateMilestonePageLink(milestoneID, pageID int) (*MilestonePageLink, error) {
+	req := map[string]int{"page_id": pageID}
+	var link MilestonePageLink
+	if err := c.POST(fmt.Sprintf("/rest/api/v2/milestones/%d/page-links", milestoneID), req, &link); err != nil {
+		return nil, err
+	}
+	return &link, nil
+}
+
+func (c *Client) DeleteMilestonePageLink(milestoneID, linkID int) error {
+	return c.DELETE(fmt.Sprintf("/rest/api/v2/milestones/%d/page-links/%d", milestoneID, linkID))
 }
 
 // Diagram routes accept opaque Excalidraw or Mermaid seed data.
@@ -1812,4 +1886,55 @@ func (c *Client) StopTimer() (map[string]any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Upload posts a multipart/form-data request with one file field plus
+// optional text fields, decoding the JSON response into result.
+func (c *Client) Upload(method, path, field, filename string, data []byte, fields map[string]string, result any) error {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			return fmt.Errorf("write multipart field %q: %w", name, err)
+		}
+	}
+	part, err := writer.CreateFormFile(field, filename)
+	if err != nil {
+		return fmt.Errorf("create multipart file: %w", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		return fmt.Errorf("write multipart file: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("close multipart writer: %w", err)
+	}
+
+	reqURL := c.baseURL + path
+	req, err := http.NewRequest(method, reqURL, &body)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req) //nolint:gosec // G704: URL from server config, not user input
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return decodeAPIError(resp.StatusCode, respBody)
+	}
+	if result != nil && len(respBody) > 0 {
+		if err := decodeResponse(respBody, result); err != nil {
+			return fmt.Errorf("failed to parse response: %w", err)
+		}
+	}
+	return nil
 }

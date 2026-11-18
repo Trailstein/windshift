@@ -37,6 +37,17 @@ type ApproverInsert struct {
 	SubstitutedForUserID *int
 }
 
+// PortalItemScopeSQL returns the predicate matching an item visible through
+// one portal channel: the portal's own submissions plus items created by an
+// enabled intake linked to it. It mirrors PortalRequestVisibility so approval
+// reads never disagree with the request reads they gate. The caller supplies
+// the portal channel id twice, in placeholder order.
+func PortalItemScopeSQL(itemAlias string) string {
+	return fmt.Sprintf(`(%s.channel_id = ? OR %s.intake_id IN (
+		SELECT id FROM intakes WHERE portal_channel_id = ? AND status = 'enabled'
+	))`, itemAlias, itemAlias)
+}
+
 // ============================================================================
 // Read methods — outside transaction
 // ============================================================================
@@ -70,42 +81,31 @@ func (r *ApprovalRepository) findFullRequestByID(ctx context.Context, requestID 
 	}
 	defer func() { _ = stepRows.Close() }()
 
+	var steps []models.ApprovalStepInstance
 	for stepRows.Next() {
 		var si models.ApprovalStepInstance
 		if err := stepRows.Scan(
 			&si.ID, &si.ApprovalRequestID, &si.ApprovalStepID, &si.DisplayOrder, &si.Status,
 			&si.EscalationDueAt, &si.EscalationCount, &si.LastEscalatedAt, &si.StartedAt, &si.CompletedAt,
 		); err != nil {
+			_ = stepRows.Close()
 			return nil, fmt.Errorf("scan step instance: %w", err)
 		}
-
-		appRows, err := r.db.QueryContext(ctx, `
-			SELECT id, approval_step_instance_id, user_id, portal_customer_id, source_role_id, source_group_id,
-			       substituted_for_user_id, is_active, created_at
-			FROM approval_step_approvers WHERE approval_step_instance_id = ? ORDER BY id
-		`, si.ID)
-		if err != nil {
-			return nil, fmt.Errorf("query approvers: %w", err)
-		}
-		for appRows.Next() {
-			var a models.ApprovalStepApprover
-			if err := appRows.Scan(&a.ID, &a.ApprovalStepInstanceID, &a.UserID, &a.PortalCustomerID,
-				&a.SourceRoleID, &a.SourceGroupID, &a.SubstitutedForUserID, &a.IsActive, &a.CreatedAt); err != nil {
-				_ = appRows.Close()
-				return nil, fmt.Errorf("scan approver: %w", err)
-			}
-			si.Approvers = append(si.Approvers, a)
-		}
-		if err := appRows.Err(); err != nil {
-			_ = appRows.Close()
-			return nil, fmt.Errorf("iterate approvers: %w", err)
-		}
-		_ = appRows.Close()
-		req.StepInstances = append(req.StepInstances, si)
+		steps = append(steps, si)
 	}
 	if err := stepRows.Err(); err != nil {
+		_ = stepRows.Close()
 		return nil, fmt.Errorf("iterate step instances: %w", err)
 	}
+	// Release the cursor before loading approvers: holding it while the
+	// approver query runs deadlocks a one-connection read pool.
+	if err := stepRows.Close(); err != nil {
+		return nil, fmt.Errorf("close step instances: %w", err)
+	}
+	if err := r.populateStepApprovers(ctx, steps); err != nil {
+		return nil, err
+	}
+	req.StepInstances = steps
 
 	// metadata is JSONB on Postgres / TEXT on SQLite. COALESCE(...,'') was
 	// fine for TEXT but rejected by JSONB ('' isn't valid JSON), so we leave
@@ -137,6 +137,45 @@ func (r *ApprovalRepository) findFullRequestByID(ctx context.Context, requestID 
 		return nil, fmt.Errorf("iterate decisions: %w", err)
 	}
 	return req, nil
+}
+
+// populateStepApprovers attaches approvers to every step instance in one
+// query so no cursor is held across another acquisition.
+func (r *ApprovalRepository) populateStepApprovers(ctx context.Context, steps []models.ApprovalStepInstance) error {
+	if len(steps) == 0 {
+		return nil
+	}
+	ids := make([]int, len(steps))
+	byID := make(map[int]int, len(steps))
+	for i := range steps {
+		ids[i] = steps[i].ID
+		byID[steps[i].ID] = i
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, approval_step_instance_id, user_id, portal_customer_id, source_role_id, source_group_id,
+		       substituted_for_user_id, is_active, created_at
+		FROM approval_step_approvers
+		WHERE approval_step_instance_id IN (`+placeholders(len(ids))+`)
+		ORDER BY approval_step_instance_id, id
+	`, intArgs(ids)...)
+	if err != nil {
+		return fmt.Errorf("query approvers: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var a models.ApprovalStepApprover
+		if err := rows.Scan(&a.ID, &a.ApprovalStepInstanceID, &a.UserID, &a.PortalCustomerID,
+			&a.SourceRoleID, &a.SourceGroupID, &a.SubstitutedForUserID, &a.IsActive, &a.CreatedAt); err != nil {
+			return fmt.Errorf("scan approver: %w", err)
+		}
+		if i, ok := byID[a.ApprovalStepInstanceID]; ok {
+			steps[i].Approvers = append(steps[i].Approvers, a)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate approvers: %w", err)
+	}
+	return nil
 }
 
 // FindPendingRequestIDForItem returns the single pending request id for an
@@ -239,11 +278,13 @@ func (r *ApprovalRepository) findRequestIDsForActor(ctx context.Context, actorCo
 	if status == "" {
 		status = models.ApprovalRequestStatusPending
 	}
-	channelJoin := ""
+	scopeJoin := ""
+	scopeWhere := ""
 	args := []any{}
 	if channelID != nil {
-		channelJoin = "JOIN items i ON i.id = ar.item_id AND i.channel_id = ?"
-		args = append(args, *channelID)
+		scopeJoin = "JOIN items i ON i.id = ar.item_id"
+		scopeWhere = PortalItemScopeSQL("i") + " AND "
+		args = append(args, *channelID, *channelID)
 	}
 	args = append(args, status, actorID)
 	q := fmt.Sprintf(`
@@ -252,9 +293,9 @@ func (r *ApprovalRepository) findRequestIDsForActor(ctx context.Context, actorCo
 		JOIN approval_step_instances asi ON asi.approval_request_id = ar.id AND asi.status = 'pending'
 		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id AND asa.is_active = true
 		%s
-		WHERE ar.status = ? AND asa.%s = ?
+		WHERE %sar.status = ? AND asa.%s = ?
 		ORDER BY ar.id DESC
-	`, channelJoin, actorColumn)
+	`, scopeJoin, scopeWhere, actorColumn)
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query for actor: %w", err)
@@ -274,11 +315,13 @@ func (r *ApprovalRepository) ActorHasActivePoolMembershipOnItem(ctx context.Cont
 	if actorColumn != "user_id" && actorColumn != "portal_customer_id" {
 		return false, fmt.Errorf("invalid actor column %q", actorColumn)
 	}
-	channelJoin := ""
+	scopeJoin := ""
+	scopeWhere := ""
 	args := []any{}
 	if channelID != nil {
-		channelJoin = "JOIN items i ON i.id = ar.item_id AND i.channel_id = ?"
-		args = append(args, *channelID)
+		scopeJoin = "JOIN items i ON i.id = ar.item_id"
+		scopeWhere = PortalItemScopeSQL("i") + " AND "
+		args = append(args, *channelID, *channelID)
 	}
 	args = append(args, itemID, actorID)
 	q := fmt.Sprintf(`
@@ -287,9 +330,9 @@ func (r *ApprovalRepository) ActorHasActivePoolMembershipOnItem(ctx context.Cont
 		JOIN approval_step_instances asi ON asi.approval_request_id = ar.id AND asi.status = 'pending'
 		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id AND asa.is_active = true
 		%s
-		WHERE ar.item_id = ? AND ar.status = 'pending' AND asa.%s = ?
+		WHERE %sar.item_id = ? AND ar.status = 'pending' AND asa.%s = ?
 		LIMIT 1
-	`, channelJoin, actorColumn)
+	`, scopeJoin, scopeWhere, actorColumn)
 	var one int
 	err := r.db.QueryRowContext(ctx, q, args...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -459,9 +502,9 @@ func (r *ApprovalRepository) findRequestRowInChannel(ctx context.Context, reques
 			       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
 			FROM approval_requests ar
 			JOIN items i ON i.id = ar.item_id
-			WHERE ar.id = ? AND i.channel_id = ?
+			WHERE ar.id = ? AND ` + PortalItemScopeSQL("i") + `
 		`
-		args = append(args, *channelID)
+		args = append(args, *channelID, *channelID)
 	}
 	err := r.db.QueryRowContext(ctx, query, args...).Scan(
 		&req.ID, &req.ItemID, &req.WorkspaceID, &req.ApprovalSetStatusID, &req.StatusID,
@@ -510,9 +553,9 @@ func (r *ApprovalRepository) loadRequestByIDInChannelInTx(ctx context.Context, t
 			       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
 			FROM approval_requests ar
 			JOIN items i ON i.id = ar.item_id
-			WHERE ar.id = ? AND i.channel_id = ?
+			WHERE ar.id = ? AND ` + PortalItemScopeSQL("i") + `
 		`
-		args = append(args, *channelID)
+		args = append(args, *channelID, *channelID)
 	}
 	err := tx.QueryRowContext(ctx, query, args...).Scan(
 		&req.ID, &req.ItemID, &req.WorkspaceID, &req.ApprovalSetStatusID, &req.StatusID,

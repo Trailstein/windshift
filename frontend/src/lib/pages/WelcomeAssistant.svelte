@@ -1,13 +1,18 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { api } from '../api.js';
-  import { User, Blocks, ClipboardList, AlertCircle, Languages } from '@lucide/svelte';
+  import { setup } from '../api/admin.js';
+  import User from '@lucide/svelte/icons/user';
+  import Blocks from '@lucide/svelte/icons/blocks';
+  import ClipboardList from '@lucide/svelte/icons/clipboard-list';
+  import AlertCircle from '@lucide/svelte/icons/alert-circle';
+  import Languages from '@lucide/svelte/icons/languages';
   import Modal from '../dialogs/Modal.svelte';
   import Button from '../components/Button.svelte';
   import Seagulls from '../components/Seagulls.svelte';
   import WaveBackground from '../components/WaveBackground.svelte';
-  import { APP_NAME } from '../constants.js';
+  import { brandStore } from '../stores/brand.svelte.js';
   import Toggle from '../components/Toggle.svelte';
+  import Progress from '../components/Progress.svelte';
   import { i18n, SUPPORTED_LOCALES, t } from '../stores/i18n.svelte.js';
 	import TextField from '../components/TextField.svelte';
 	import SelectField from '../components/SelectField.svelte';
@@ -130,7 +135,7 @@
         module_settings: moduleSettings
       };
 
-      const result = await api.setup.complete(setupData);
+      const result = await setup.complete(setupData);
 
       try {
         onsetupCompleted?.(result);
@@ -143,7 +148,9 @@
       window.location.reload();
     } catch (err) {
       console.error('Setup error:', err);
-      error = t('setup.setupError');
+      // Show the server's message when it sends one, for example a password over
+      // bcrypt's 72 byte input limit. The generic string stays as the fallback.
+      error = err?.message || t('setup.setupError');
       submitting = false;
     }
   }
@@ -154,7 +161,7 @@
   $effect(() => {
     currentStep;
     if (keyboardDiv) {
-      tick().then(() => keyboardDiv?.focus());
+      tick().then(() => keyboardDiv?.focus({ preventScroll: true }));
     }
   });
 </script>
@@ -166,14 +173,14 @@
   </div>
   <Modal bind:isOpen={isOpen} maxWidth="max-w-2xl" preventClose={true} noBackdrop={true} zIndexClass="z-50 !items-center !pt-0 setup-modal" dataTestid="setup-modal">
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div bind:this={keyboardDiv} role="dialog" tabindex="0" onkeydown={handleKeyDown} class="outline-none">
+    <div bind:this={keyboardDiv} role="form" tabindex="0" onkeydown={handleKeyDown} class="outline-none">
     <div class="px-6 py-8">
       <!-- Header -->
       <div class="text-center mb-8">
         <div class="flex justify-center mb-4">
-          <img src="windshift-3.svg" alt={APP_NAME} class="w-16 h-16" />
+          <img src="windshift-3.svg" alt={brandStore.siteTitle} class="w-16 h-16" />
         </div>
-        <h1 class="text-3xl font-bold mb-2" style="color: var(--ds-text);">{t('setup.welcomeTo', { appName: APP_NAME })}</h1>
+        <h1 class="text-3xl font-bold mb-2" style="color: var(--ds-text);">{t('setup.welcomeTo', { appName: brandStore.siteTitle })}</h1>
         <p class="text-lg" style="color: var(--ds-text-subtle);">{t('setup.setupMessage')}</p>
       </div>
 
@@ -183,12 +190,7 @@
           <span class="text-sm font-medium" style="color: var(--ds-text);">{t('setup.setupProgress')}</span>
           <span class="text-sm" style="color: var(--ds-text-subtle);">{t('setup.step')} {currentStep} {t('setup.of')} {totalSteps}</span>
         </div>
-        <div class="w-full rounded-full h-2" style="background-color: var(--ds-surface);">
-          <div
-            class="h-2 rounded-full transition-all duration-300"
-            style="width: {progressPercentage}%; background: linear-gradient(90deg, #1388E7 0%, #1AB1BC 100%);"
-          ></div>
-        </div>
+        <Progress value={progressPercentage} />
       </div>
 
       <!-- Error Message -->
@@ -232,7 +234,7 @@
               <User class="w-6 h-6" style="color: var(--ds-icon-info);" />
             </div>
             <h2 data-testid="setup-admin-heading" class="text-xl font-semibold mb-2" style="color: var(--ds-text);">{t('setup.createAdminAccount')}</h2>
-            <p style="color: var(--ds-text-subtle);">{t('setup.adminAccountDesc', { appName: APP_NAME })}</p>
+            <p style="color: var(--ds-text-subtle);">{t('setup.adminAccountDesc', { appName: brandStore.siteTitle })}</p>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

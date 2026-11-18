@@ -1,8 +1,9 @@
 <script>
-  import { api } from '../api.js';
+  import { itemSCMLinks } from '../api/scm.js';
   import Input from '../components/Input.svelte';
   import Label from '../components/Label.svelte';
-  import { GitBranch } from '@lucide/svelte';
+  import TextField from '../components/TextField.svelte';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
   import { successToast, errorToast } from '../stores/toasts.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import DescriptionText from '../components/DescriptionText.svelte';
@@ -60,7 +61,7 @@
         base_branch: baseBranch.trim() || undefined,
       };
 
-      const result = await api.itemSCMLinks.createBranch(itemId, data);
+      const result = await itemSCMLinks.createBranch(itemId, data);
       successToast(t('scm.branchCreatedSuccess'));
       oncreated?.(result);
     } catch (err) {
@@ -110,12 +111,14 @@
 
         <!-- Base Branch -->
         <div>
-          <Label color="default" class="mb-1.5">{t('scm.baseBranch')}</Label>
-          <Input
+          <TextField
+            label={t('scm.baseBranch')}
+            labelColor="default"
+            labelClass="mb-1.5"
             type="text"
             bind:value={baseBranch}
             placeholder={selectedRepo?.default_branch || 'main'}
-            class="font-mono"
+            inputClass="font-mono"
             size="small"
           />
           <DescriptionText variant="subtlest">

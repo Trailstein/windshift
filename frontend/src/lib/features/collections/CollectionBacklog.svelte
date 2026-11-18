@@ -1,45 +1,91 @@
 <script>
+  import VirtualRows from '../../components/VirtualRows.svelte';
+  import BacklogItemRow from './BacklogItemRow.svelte';
+  import { projectBacklogRows } from './backlogVirtualRows';
+  import { claimVirtualDrop, virtualDropAllowed } from '../../virtualization/virtualDragSession';
   import { onMount } from 'svelte';
-  import { useEventListener } from 'runed';
-  import { api } from '../../api.js';
+  import { items } from '../../api/items.js';
+  import { iterations } from '../../api/planning.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { collectionStore, refreshCollectionDeltas, reloadCollection } from '../../stores/collectionContext.js';
+  import {
+    collectionStore,
+    reloadCollection,
+    scheduleCollectionReconciliation,
+  } from '../../stores/collectionContext.js';
+  import { resolveCreatedItemMembership } from './collectionService.js';
   import { useGradientStyles, loadWorkspaceGradient } from '../../stores/workspaceGradient.svelte.js';
-  import { List, Plus } from '@lucide/svelte';
+  import List from '@lucide/svelte/icons/list';
+  import Plus from '@lucide/svelte/icons/plus';
   import EmptyState from '../../components/EmptyState.svelte';
-  import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
-  import { attachClosestEdge, extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
-  import ItemDetail from '../items/ItemDetail.svelte';
+  import Toggle from '../../components/Toggle.svelte';
+  import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+  import { registerReorderable } from '../../composables/reorderableDrag.js';
   import ViewHeader from '../../layout/ViewHeader.svelte';
   import StaticViewBackground from '../../layout/StaticViewBackground.svelte';
   import SubFilterBar from './SubFilterBar.svelte';
   import CollectionViewSwitcher from './CollectionViewSwitcher.svelte';
   import BacklogIterationSection from './BacklogIterationSection.svelte';
+  import { sortBacklogIterations } from './backlogIterationOrder.js';
   import ItemPicker from '../../pickers/ItemPicker.svelte';
-  import { backlogStore, workspaceDataStore } from '../../stores/index.js';
-  import { useWorkItemPoller } from '../../composables/useWorkItemPoller.svelte.js';
+  import { backlogStore } from '../../stores/backlogStore.svelte.js';
+  import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
+  import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
+  import { collectionPreferences } from '../../stores/collectionPreferences.svelte.js';
+  import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
+  import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
+  import { useCollectionDragDrop } from '../../composables/useCollectionDragDrop.js';
+  import { useItemBulkSelection } from '../../composables/useItemBulkSelection.svelte.js';
   import { errorToast, successToast, warningToast } from '../../stores/toasts.svelte.js';
   import { getIncompleteIterationItems } from './iterationCompletion.js';
   import CompleteIterationDialog from '../../dialogs/CompleteIterationDialog.svelte';
-  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { formatItemCount } from '../../utils/itemCount.js';
-  import { isSystemFieldAvailableForItem } from '../../utils/screenFields.js';
+  import { isSystemFieldAvailableInEffectiveConfig } from '../../utils/screenFields.js';
+  import BacklogFieldSelector from './BacklogFieldSelector.svelte';
+  import BulkActionToolbar from './BulkActionToolbar.svelte';
+  import ButtonGroup from '../../components/ButtonGroup.svelte';
+  import CheckSquare from '@lucide/svelte/icons/square-check';
+  import { useListColumnConfig } from './listColumnConfig.svelte.js';
+  import { buildDisplayColumns } from './boardColumns.js';
+  import { objectDisplayName } from '../../utils/systemLabels.js';
+  import { useEventListener } from 'runed';
+  import { DEFAULT_BACKLOG_FIELDS, normalizeBacklogFields } from './backlogFields.js';
 
   let { workspaceId, collectionId = null } = $props();
+  let backlogListElement = $state(null);
 
   // Reference data from shared workspace store
   let workspace = $derived(workspaceDataStore.workspace);
   let itemTypes = $derived(workspaceDataStore.itemTypes);
   let statuses = $derived(workspaceDataStore.statuses);
   let statusCategories = $derived(workspaceDataStore.statusCategories);
+  let priorities = $derived(workspaceDataStore.priorities);
+  let wdsLabels = $derived(workspaceDataStore.labels);
 
   let backlogItems = $derived(collectionStore.backlogItems);
   let backlogItemsById = $derived(new Map(backlogItems.map((item) => [item.id, item])));
+
+  // Multi-select mirrors the board and list: the same composable owns the
+  // selection set and bulk operations so every view exposes identical actions.
+  const selection = useItemBulkSelection({
+    items: () => backlogItems,
+    scopeWorkspaceId: () => workspaceId,
+    reload: reloadCollection,
+    labelNameLookup: () => wdsLabels,
+  });
+
+  const columnConfig = useListColumnConfig(() => ({ workspaceId, collectionId }));
+  let bulkMoveTargets = $derived(
+    buildDisplayColumns(columnConfig.boardConfig, statuses)
+      .filter((column) => column.status_ids?.length > 0)
+      .map((column) => ({
+        id: column.id,
+        statusId: column.status_ids[0],
+        title: objectDisplayName(column, 'status'),
+        color: column.color,
+      }))
+  );
   let loading = $state(true);
   let currentCollectionName = $derived(collectionStore.collectionName);
-  let showItemModal = $state(false);
-  let selectedItemId = $state(null);
-  let pendingDrops = new Set(); // Track pending drop operations to prevent duplicates
 
   // Edge-based drag state (must use $state for Svelte 5 reactivity)
   let dragState = $state(new Map()); // Track drag state for each item: { isDragging: boolean, closestEdge: 'top'|'bottom'|null }
@@ -49,14 +95,14 @@
   let allIterations = $state([]);
   let addedGlobalIds = $state(new Set());
   let collapsedSections = $state(new Set());
+  // Completed and cancelled iterations are terminal, so their sections stay
+  // hidden by default; the toggle mirrors the board's completed-milestone
+  // control and is persisted per view.
+  let showCompletedIterations = $state(false);
   let sectionDropHighlight = $state(new Map()); // iterationId|'unassigned' -> boolean
   let pendingActionItemIds = $state(new Set());
   let pendingStoryPointsItemIds = $state(new Set());
-  let storyPointsScreenConfiguration = $state({
-    ready: false,
-    configSetsByWorkspaceId: new Map(),
-    screensById: new Map(),
-  });
+  let visibleFields = $state([...DEFAULT_BACKLOG_FIELDS]);
 
   // --- Complete Iteration dialog state ---
   let completeIterationShow = $state(false);
@@ -64,44 +110,117 @@
   let iterationIncompleteItems = $state([]);
   let iterationCompleteTargets = $state([]);
 
-  // localStorage keys
+  // Legacy localStorage keys, read only as a fallback for settings saved
+  // before backlog view state moved into user preferences.
   const globalIdsKey = $derived(`backlog-global-iterations-${workspaceId}`);
   const collapsedKey = $derived(`backlog-collapsed-sections-${workspaceId}`);
 
-  // Restore persisted state from localStorage
   function restorePersistedState() {
-    try {
-      const savedGlobal = localStorage.getItem(globalIdsKey);
-      if (savedGlobal) addedGlobalIds = new Set(JSON.parse(savedGlobal));
-    } catch { /* ignore */ }
-    try {
-      const savedCollapsed = localStorage.getItem(collapsedKey);
-      if (savedCollapsed) collapsedSections = new Set(JSON.parse(savedCollapsed));
-    } catch { /* ignore */ }
+    const storedGlobal = collectionPreferences.viewStateValue(
+      workspaceId,
+      collectionId,
+      'backlog',
+      'global_iteration_ids'
+    );
+    if (Array.isArray(storedGlobal)) {
+      addedGlobalIds = new Set(storedGlobal);
+    } else {
+      try {
+        const savedGlobal = localStorage.getItem(globalIdsKey);
+        if (savedGlobal) addedGlobalIds = new Set(JSON.parse(savedGlobal));
+      } catch { /* ignore */ }
+    }
+
+    const storedCollapsed = collectionPreferences.viewStateValue(
+      workspaceId,
+      collectionId,
+      'backlog',
+      'collapsed_sections'
+    );
+    if (Array.isArray(storedCollapsed)) {
+      collapsedSections = new Set(storedCollapsed);
+    } else {
+      try {
+        const savedCollapsed = localStorage.getItem(collapsedKey);
+        if (savedCollapsed) collapsedSections = new Set(JSON.parse(savedCollapsed));
+      } catch { /* ignore */ }
+    }
+
+    const storedShowCompleted = collectionPreferences.viewStateValue(
+      workspaceId,
+      collectionId,
+      'backlog',
+      'show_completed_iterations'
+    );
+    if (typeof storedShowCompleted === 'boolean') {
+      showCompletedIterations = storedShowCompleted;
+    }
+
+    const storedVisibleFields = collectionPreferences.viewStateValue(
+      workspaceId,
+      collectionId,
+      'backlog',
+      'visible_fields'
+    );
+    visibleFields = normalizeBacklogFields(storedVisibleFields);
+  }
+
+  function setShowCompletedIterations(value) {
+    showCompletedIterations = value;
+    collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
+      show_completed_iterations: value,
+    });
+  }
+
+  function setVisibleFields(fields) {
+    visibleFields = normalizeBacklogFields(fields);
+    collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
+      visible_fields: visibleFields,
+    });
   }
 
   function persistGlobalIds() {
-    localStorage.setItem(globalIdsKey, JSON.stringify([...addedGlobalIds]));
+    collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
+      global_iteration_ids: [...addedGlobalIds],
+    });
   }
 
   function persistCollapsed() {
-    localStorage.setItem(collapsedKey, JSON.stringify([...collapsedSections]));
+    collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
+      collapsed_sections: [...collapsedSections],
+    });
   }
 
   // Derived iteration groupings
-  let localIterations = $derived(allIterations.filter(i => !i.is_global));
-  let addedGlobalIterations = $derived(allIterations.filter(i => i.is_global && addedGlobalIds.has(i.id)));
+  function isClosedIteration(iteration) {
+    return iteration?.status === 'completed' || iteration?.status === 'cancelled';
+  }
+
+  let closedIterationIds = $derived(
+    new Set(allIterations.filter(isClosedIteration).map(i => i.id))
+  );
+
+  function isSectionClosed(sectionId) {
+    if (sectionId == null || sectionId === 'unassigned') return false;
+    const id = typeof sectionId === 'string' ? parseInt(sectionId, 10) : sectionId;
+    return closedIterationIds.has(id);
+  }
+
+  let localIterations = $derived(
+    allIterations.filter(i => !i.is_global && (showCompletedIterations || !isClosedIteration(i)))
+  );
+  let addedGlobalIterations = $derived(
+    allIterations.filter(
+      i => i.is_global && addedGlobalIds.has(i.id) && (showCompletedIterations || !isClosedIteration(i))
+    )
+  );
   let assignableIterations = $derived(
     allIterations.filter(i => i.status === 'planned' || i.status === 'active')
   );
 
-  // Sort order: active first, then planned, then completed/cancelled
-  const statusOrder = { active: 0, planned: 1, completed: 2, cancelled: 3 };
-
-  let visibleIterations = $derived.by(() => {
-    const combined = [...localIterations, ...addedGlobalIterations];
-    return combined.sort((a, b) => (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9));
-  });
+  let visibleIterations = $derived.by(() =>
+    sortBacklogIterations([...localIterations, ...addedGlobalIterations])
+  );
 
   let visibleIterationIds = $derived(new Set(visibleIterations.map(i => i.id)));
 
@@ -116,12 +235,44 @@
   let unassignedItems = $derived(
     backlogItems.filter(i => !i.iteration_id || !visibleIterationIds.has(i.iteration_id))
   );
+  const virtualBacklogRows = $derived(projectBacklogRows(
+    [...iterationSections, { iteration: null, items: unassignedItems }], collapsedSections,
+  ));
+
+  // Shift selection extends across the rendered item rows, matching the order
+  // the user sees rather than the flat store order.
+  function selectRangeTo(itemId) {
+    selection.selectionMode = true;
+    const ids = virtualBacklogRows.filter((row) => row.kind === 'item').map((row) => row.item.id);
+    const from = ids.indexOf(selection.selectionAnchorId);
+    const to = ids.indexOf(itemId);
+    if (from === -1 || to === -1) {
+      selection.toggleSelected(itemId);
+      return;
+    }
+    const start = Math.min(from, to);
+    const end = Math.max(from, to);
+    selection.selectedIds = [...new Set([...selection.selectedIds, ...ids.slice(start, end + 1)])];
+  }
+
+  useEventListener(() => window, 'keydown', (event) => {
+    const target = event.target;
+    const inEditable =
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+    if (event.key === 'Escape' && selection.selectionMode && !inEditable) {
+      event.preventDefault();
+      selection.exitSelectionMode();
+    }
+  });
+
+  const backlogDragRevision = $derived(backlogItems.map((item) => `${item.id}:${item.iteration_id}:${item.frac_index}`).join('|'));
 
   // Global iterations available to add (not already visible, not completed/cancelled, deduplicated)
   let availableGlobalIterations = $derived.by(() => {
     const seen = new Set();
     return allIterations.filter(i => {
-      if (!i.is_global || addedGlobalIds.has(i.id) || i.status === 'completed' || i.status === 'cancelled') return false;
+      if (!i.is_global || addedGlobalIds.has(i.id) || isClosedIteration(i)) return false;
       if (seen.has(i.id)) return false;
       seen.add(i.id);
       return true;
@@ -146,75 +297,26 @@
     addIterationPickerValue = null;
   }
 
-  async function loadStoryPointsScreenConfiguration() {
-    const workspaceRecords = workspaceId
-      ? [{
-          id: workspaceDataStore.workspace?.id ?? Number(workspaceId),
-          configuration_set_id: workspaceDataStore.workspace?.configuration_set_id ?? null,
-        }]
-      : (await workspacesStore.load()).map((availableWorkspace) => ({
-          id: availableWorkspace.id,
-          configuration_set_id: availableWorkspace.configuration_set_id ?? null,
-        }));
-
-    const configSetIds = [...new Set(
-      workspaceRecords
-        .map((record) => record.configuration_set_id)
-        .filter((configSetId) => configSetId != null)
-        .map((configSetId) => String(configSetId))
-    )];
-
-    const [screensOutcome, configSetOutcomes] = await Promise.all([
-      api.screens.getAllWithFields()
-        .then((screens) => ({ status: 'fulfilled', value: screens }))
-        .catch((error) => ({ status: 'rejected', reason: error })),
-      Promise.allSettled(configSetIds.map((configSetId) => api.configurationSets.get(configSetId))),
-    ]);
-
-    if (screensOutcome.status === 'rejected') {
-      console.error('Failed to load screens for backlog fields:', screensOutcome.reason);
+  // Field availability resolves through the shared effective-config cache,
+  // keyed by (workspace, item type). Rows render before metadata; a pair that
+  // is still unknown leaves its story-points control hidden.
+  $effect(() => {
+    const pairs = new Map();
+    for (const item of backlogItems) {
+      if (item.workspace_id == null) continue;
+      const key = `${item.workspace_id}:${item.item_type_id ?? 'default'}`;
+      if (!pairs.has(key)) pairs.set(key, [item.workspace_id, item.item_type_id ?? null]);
     }
-
-    const screensById = new Map(
-      (Array.isArray(screensOutcome.value) ? screensOutcome.value : [])
-        .filter((screen) => screen?.id != null)
-        .map((screen) => [screen.id, screen])
-    );
-    const configSetsById = new Map();
-    configSetOutcomes.forEach((outcome, index) => {
-      if (outcome.status === 'fulfilled' && outcome.value) {
-        configSetsById.set(configSetIds[index], outcome.value);
-      } else if (outcome.status === 'rejected') {
-        console.error(`Failed to load configuration set ${configSetIds[index]} for backlog fields:`, outcome.reason);
-      }
-    });
-
-    const configSetsByWorkspaceId = new Map();
-    workspaceRecords.forEach((record) => {
-      if (record?.id == null) return;
-      const workspaceKey = String(record.id);
-      const configSetId = record.configuration_set_id;
-      configSetsByWorkspaceId.set(
-        workspaceKey,
-        configSetId == null ? null : configSetsById.get(String(configSetId))
-      );
-    });
-
-    storyPointsScreenConfiguration = {
-      ready: true,
-      configSetsByWorkspaceId,
-      screensById,
-    };
-  }
+    for (const [workspaceIdForItem, itemTypeId] of pairs.values()) {
+      void workspaceDataStore.screenConfigFor(workspaceIdForItem, itemTypeId);
+    }
+  });
 
   function storyPointsConfiguredForItem(item) {
-    if (!storyPointsScreenConfiguration.ready) return false;
-    return isSystemFieldAvailableForItem(
-      item,
-      'story_points',
-      storyPointsScreenConfiguration.configSetsByWorkspaceId,
-      storyPointsScreenConfiguration.screensById
-    );
+    if (item.workspace_id == null) return false;
+    const key = `${item.workspace_id}:${item.item_type_id == null ? 'default' : item.item_type_id}`;
+    const config = workspaceDataStore.screenConfigs[key];
+    return !!config && isSystemFieldAvailableInEffectiveConfig(config, 'story_points');
   }
 
   function setStoryPointsPending(itemId, pending) {
@@ -229,10 +331,8 @@
     setStoryPointsPending(item.id, true);
 
     try {
-      await api.items.update(item.id, { story_points: value });
-      collectionStore.backlogItems = collectionStore.backlogItems.map((backlogItem) =>
-        backlogItem.id === item.id ? { ...backlogItem, story_points: value } : backlogItem
-      );
+      await items.update(item.id, { story_points: value });
+      collectionStore.patchItem(item.id, { story_points: value });
     } catch (error) {
       console.error('Failed to update story points:', error);
       errorToast(t('collections.backlogActionFailed'));
@@ -256,48 +356,58 @@
   const styles = useGradientStyles();
 
   // Listen for newly created items
-  async function handleRefreshWorkItems(event) {
-    if (event.detail?.itemId) {
-      try {
-        const newItem = event.detail.item ?? await api.items.get(event.detail.itemId);
-        // When viewing a collection, accept items from any workspace (the collection defines scope).
-        // Otherwise fall back to current-workspace check.
-        const belongsToView = collectionId
-          ? true
-          : Number(newItem.workspace_id) === Number(workspaceId);
-        if (belongsToView) {
-          collectionStore.backlogItems = [...collectionStore.backlogItems, newItem];
-        }
-      } catch (error) {
-        console.error('Failed to load new item:', error);
+  async function handleRefreshWorkItems(detail) {
+    if (!detail?.itemId) return;
+    try {
+      const newItem = detail.item ?? await items.get(detail.itemId);
+      // Collection QL and sub-filters depend on server state, so verify rather
+      // than assume membership. Unknown never permits an insert; it reconciles.
+      const membership = await resolveCreatedItemMembership(newItem, {
+        workspaceId,
+        collectionId,
+        subFilterQL: collectionStore.effectiveBacklogSubFilterQL,
+      });
+      if (membership === 'member') {
+        // Backlog membership also depends on configured statuses, so let the
+        // authoritative backlog request decide whether the new item belongs.
+        scheduleCollectionReconciliation();
+      } else if (membership === 'unknown') {
+        scheduleCollectionReconciliation();
       }
+    } catch (error) {
+      console.error('Failed to load new item:', error);
     }
   }
 
-  useEventListener(() => window, 'refresh-work-items', handleRefreshWorkItems);
+  $effect(() => onWorkItemRefresh(handleRefreshWorkItems));
 
   onMount(async () => {
     if (workspaceId) {
       await loadWorkspaceGradient(workspaceId);
       await workspaceDataStore.initialize(workspaceId);
-      await loadStoryPointsScreenConfiguration();
 
       // Load iterations for this workspace
       try {
-        const iters = await api.iterations.getAll({
-          workspace_id: workspaceId,
-          include_global: !workspace?.is_personal,
-        });
-        allIterations = iters || [];
+        const isPersonal = workspaceDataStore.workspace?.is_personal === true;
+        if (workspaceDataStore.planningCompleteness?.iterations === true) {
+          // Complete bootstrap data avoids a second full iteration fetch.
+          allIterations = (workspaceDataStore.iterations || []).filter(
+            (iteration) => !isPersonal || !iteration.is_global
+          );
+        } else {
+          const iters = await iterations.getAll({
+            workspace_id: workspaceId,
+            include_global: !isPersonal,
+          });
+          allIterations = iters || [];
+        }
       } catch (error) {
         console.error('Failed to load iterations:', error);
       }
-
-      restorePersistedState();
     } else {
       await workspaceDataStore.initializeGlobal();
-      await loadStoryPointsScreenConfiguration();
     }
+    restorePersistedState();
     loading = false;
   });
 
@@ -306,8 +416,12 @@
     backlogStore.setCount(workspaceId, backlogTotal);
   });
 
-  // Adaptive polling for backlog items: use cheap deltas, falling back to full refresh only when needed.
-  const poller = useWorkItemPoller(() => refreshCollectionDeltas());
+  // Scoped SSE invalidations (WI-1624): any frame runs the existing delta fetch,
+  // and a reconnect reconciles. No polling fallback.
+  useCollectionEventStream(
+    () => (collectionId ? { kind: 'collection', id: collectionId } : { kind: 'workspace', id: workspaceId }),
+    { onInvalidate: () => scheduleCollectionReconciliation() }
+  );
 
   function openItem(itemId, event) {
     // Don't open item if we're dragging
@@ -316,18 +430,7 @@
     }
     event.preventDefault();
     event.stopPropagation();
-    selectedItemId = itemId;
-    showItemModal = true;
-  }
-
-  async function closeItemModal(event) {
-    showItemModal = false;
-    selectedItemId = null;
-
-    // If changes were made in the modal, reload data
-    if (event?.hasChanges) {
-      reloadCollection();
-    }
+    itemModalStore.open(itemId, workspaceId);
   }
 
   // --- Section collapse / expand ---
@@ -345,7 +448,7 @@
   // --- Start / Complete iteration ---
   async function startIteration(iteration) {
     try {
-      await api.iterations.update(iteration.id, {
+      await iterations.update(iteration.id, {
         status: 'active',
         is_global: iteration.is_global,
         workspace_id: iteration.workspace_id,
@@ -356,6 +459,7 @@
       successToast(t('iterations.iterationStarted', { name: iteration.name }));
     } catch (error) {
       console.error('Failed to start iteration:', error);
+      errorToast(error?.message || t('iterations.failedToSaveIteration'));
     }
   }
 
@@ -378,7 +482,7 @@
 
     try {
       const targetIterationId = moveTarget.type === 'iteration' ? moveTarget.iterationId : null;
-      await api.iterations.complete(iteration.id, targetIterationId);
+      await iterations.complete(iteration.id, targetIterationId);
       allIterations = allIterations.map(i =>
         i.id === iteration.id ? { ...i, status: 'completed' } : i
       );
@@ -386,6 +490,7 @@
       reloadCollection();
     } catch (error) {
       console.error('Failed to complete iteration:', error);
+      errorToast(error?.message || t('iterations.failedToSaveIteration'));
     }
   }
 
@@ -416,22 +521,19 @@
     setItemActionPending(item.id, true);
 
     try {
-      const boundaryItem = await api.items.getBacklogBoundary(
+      const boundaryItem = await items.getBacklogBoundary(
         workspaceId,
         collectionId,
-        collectionStore.effectiveSubFilterQL,
+        collectionStore.effectiveBacklogSubFilterQL,
         boundary,
       );
       if (!boundaryItem || boundaryItem.id === item.id) return;
 
-      await api.items.updateFracIndex(item.id, boundary === 'start'
+      await items.updateFracIndex(item.id, boundary === 'start'
         ? { previous_item_id: null, next_item_id: boundaryItem.id }
         : { previous_item_id: boundaryItem.id, next_item_id: null });
 
-      const otherItems = collectionStore.backlogItems.filter(i => i.id !== item.id);
-      collectionStore.backlogItems = boundary === 'start'
-        ? [item, ...otherItems]
-        : [...otherItems, item];
+      collectionStore.moveBacklogItemToBoundary(item, boundary);
       successToast(t(boundary === 'start'
         ? 'collections.movedToBeginningOfBacklog'
         : 'collections.sentToEndOfBacklog', { title: item.title }));
@@ -452,12 +554,11 @@
       if (iteration.status === 'active') {
         warningToast(t('iterations.activeScopeWarning'));
       }
-      await api.items.update(item.id, { iteration_id: iteration.id });
-      collectionStore.backlogItems = collectionStore.backlogItems.map(i =>
-        i.id === item.id
-          ? { ...i, iteration_id: iteration.id, iteration_name: iteration.name }
-          : i
-      );
+      await items.update(item.id, { iteration_id: iteration.id });
+      collectionStore.patchItem(item.id, {
+        iteration_id: iteration.id,
+        iteration_name: iteration.name,
+      });
       successToast(t('collections.assignedToIteration', {
         title: item.title,
         iteration: iteration.name,
@@ -483,84 +584,61 @@
   function registerBacklogItem(element, itemId) {
     dragState.set(itemId, { isDragging: false, closestEdge: null });
 
-    const draggableCleanup = draggable({
+    const cleanup = registerReorderable({
       element,
-      getInitialData: () => {
+      getDragData: () => {
         const item = backlogItemsById.get(itemId);
         return { item, type: 'work-item', sectionId: item?.iteration_id || 'unassigned' };
       },
-      onDragStart: () => {
-        element.style.opacity = '0.5';
-        document.body.classList.add('is-dragging');
-        const state = dragState.get(itemId) || {};
-        const next = new Map(dragState);
-        next.set(itemId, { ...state, isDragging: true });
-        dragState = next;
+      getDropData: () => ({ sectionId: element.dataset.sectionId || 'unassigned' }),
+      canDrop: ({ source }) => {
+        const data = /** @type {any} */ (source.data);
+        return virtualDropAllowed(data) && data.type === 'work-item' && data.item?.id !== itemId &&
+          !isSectionClosed(element.dataset.sectionId || 'unassigned');
       },
-      onDrop: () => {
-        element.style.opacity = '';
+      onDragStart: () => {
+        document.body.classList.add('is-dragging');
+        dragState.set(itemId, { ...(dragState.get(itemId) || {}), isDragging: true });
+        dragState = new Map(dragState);
+      },
+      onDragEnd: () => {
         document.body.classList.remove('is-dragging');
         dragState = new Map([...dragState].map(([id]) => [id, { isDragging: false, closestEdge: null }]));
         sectionDropHighlight = new Map();
-      }
-    });
-
-    const dropTargetCleanup = dropTargetForElements({
-      element,
-      canDrop: ({ source }) => {
-        const data = /** @type {any} */ (source.data);
-        return data.type === 'work-item' && data.item?.id !== itemId;
       },
-      getData: ({ input, element: targetElement }) => attachClosestEdge(
-        { sectionId: element.dataset.sectionId || 'unassigned' },
-        { input, element: targetElement, allowedEdges: ['top', 'bottom'] }
-      ),
-      onDragEnter: ({ self, source }) => {
+      onEnter: (closestEdge, source) => {
         const data = /** @type {any} */ (source.data);
         if (data.type !== 'work-item' || data.item?.id === itemId) return;
-        const next = new Map(dragState);
-        next.set(itemId, {
-          ...(dragState.get(itemId) || {}),
-          closestEdge: extractClosestEdge(self.data),
-        });
-        dragState = next;
+        dragState.set(itemId, { ...(dragState.get(itemId) || {}), closestEdge });
+        dragState = new Map(dragState);
       },
-      onDragLeave: () => {
-        const next = new Map(dragState);
-        next.set(itemId, { ...(dragState.get(itemId) || {}), closestEdge: null });
-        dragState = next;
+      onLeave: () => {
+        dragState.set(itemId, { ...(dragState.get(itemId) || {}), closestEdge: null });
+        dragState = new Map(dragState);
       },
-      onDrop: ({ self, source }) => {
+      onDrop: ({ source, closestEdge }) => {
         const data = /** @type {any} */ (source.data);
         const item = backlogItemsById.get(itemId);
-        const closestEdge = extractClosestEdge(self.data);
-        if (item && data.type === 'work-item' && closestEdge) {
-          handleEdgeBasedDrop(
-            data.item,
-            item,
-            closestEdge,
-            element.dataset.sectionId || 'unassigned'
-          );
+        if (item && data.type === 'work-item' && closestEdge && claimVirtualDrop(data)) {
+          handleEdgeBasedDrop(data.item, item, closestEdge, {
+            sectionId: element.dataset.sectionId || 'unassigned',
+          });
         }
-      }
+      },
+      onCleanup: () => {
+        dragState.delete(itemId);
+      },
     });
 
-    return {
-      destroy() {
-        element.style.opacity = '';
-        document.body.classList.remove('is-dragging');
-        draggableCleanup();
-        dropTargetCleanup();
-        dragState.delete(itemId);
-      }
-    };
+    return { destroy: cleanup };
   }
 
   function registerBacklogSection(element, iterationId) {
     const key = String(iterationId);
     const cleanup = dropTargetForElements({
       element,
-      canDrop: ({ source }) => (/** @type {any} */ (source.data)).type === 'work-item',
+      canDrop: ({ source }) =>
+        virtualDropAllowed(source.data) && (/** @type {any} */ (source.data)).type === 'work-item' && !isSectionClosed(key),
       getData: () => ({ type: 'section-drop', iterationId: key }),
       onDragEnter: ({ source }) => {
         if ((/** @type {any} */ (source.data)).type !== 'work-item') return;
@@ -573,9 +651,10 @@
         next.delete(key);
         sectionDropHighlight = next;
       },
-      onDrop: ({ source }) => {
+      onDrop: ({ source, location }) => {
         const data = /** @type {any} */ (source.data);
-        if (data.type === 'work-item') handleSectionDrop(data.item, key);
+        const itemTarget = location.current.dropTargets.some((target) => target.element.hasAttribute('data-item-card'));
+        if (!itemTarget && data.type === 'work-item' && !isSectionClosed(key) && claimVirtualDrop(data)) handleSectionDrop(data.item, key);
         sectionDropHighlight = new Map();
       },
     });
@@ -589,95 +668,40 @@
     };
   }
 
-  async function handleEdgeBasedDrop(draggedItem, targetItem, closestEdge, targetSectionId) {
-    // Create a unique identifier for this drop operation
-    const dropId = `${draggedItem.id}-edge-${targetItem.id}-${closestEdge}`;
-
-    try {
-      // Prevent duplicate drops
-      if (pendingDrops.has(dropId)) {
-        return;
-      }
-
-      pendingDrops.add(dropId);
-
-      // Determine target iteration_id from the section the target item lives in
-      const targetIterationId = targetSectionId === 'unassigned' ? null : (typeof targetSectionId === 'string' ? parseInt(targetSectionId) : targetSectionId);
+  // Cross-section moves update the iteration first; the shared composable then
+  // ranks the item within its target section.
+  const { pendingDrops, handleEdgeBasedDrop } = useCollectionDragDrop({
+    reload: () => reloadCollection(),
+    getSiblingItems: ({ target }) => getSectionItems(target.sectionId),
+    beforeReorder: async ({ draggedItem, target }) => {
+      const targetIterationId =
+        target.sectionId === 'unassigned'
+          ? null
+          : typeof target.sectionId === 'string'
+            ? parseInt(target.sectionId)
+            : target.sectionId;
       const sourceSectionId = draggedItem.iteration_id || null;
 
-      // Cross-section move: update iteration_id
-      const crossSection = (sourceSectionId !== targetIterationId);
+      const crossSection = sourceSectionId !== targetIterationId;
       if (crossSection) {
         // Warn if target iteration is active
         const targetIteration = allIterations.find(i => i.id === targetIterationId);
         if (targetIteration?.status === 'active') {
           warningToast(t('iterations.activeScopeWarning'));
         }
-        await api.items.update(draggedItem.id, { iteration_id: targetIterationId });
-        // Update store directly
-        collectionStore.backlogItems = collectionStore.backlogItems.map(i => i.id === draggedItem.id ? { ...i, iteration_id: targetIterationId } : i);
+        await items.update(draggedItem.id, { iteration_id: targetIterationId });
+        collectionStore.patchItem(draggedItem.id, { iteration_id: targetIterationId });
       }
 
-      // Compute prev/next within the target section
-      const sectionItems = getSectionItems(targetSectionId).filter(i => i.id !== draggedItem.id);
-      const targetIndex = sectionItems.findIndex(i => i.id === targetItem.id);
-
-      // Check if we're trying to drop in the same position (only matters for within-section)
-      if (!crossSection) {
-        const fullSectionItems = getSectionItems(targetSectionId);
-        const draggedIndex = fullSectionItems.findIndex(i => i.id === draggedItem.id);
-        const origTargetIndex = fullSectionItems.findIndex(i => i.id === targetItem.id);
-        const isDroppingSamePosition = (
-          (closestEdge === 'top' && draggedIndex === origTargetIndex - 1) ||
-          (closestEdge === 'bottom' && draggedIndex === origTargetIndex + 1)
-        );
-        if (isDroppingSamePosition) return;
-      }
-
-      let prevItemId = null;
-      let nextItemId = null;
-
-      if (closestEdge === 'top') {
-        if (targetIndex > 0) {
-          const prevItem = sectionItems[targetIndex - 1];
-          if (prevItem) prevItemId = prevItem.id;
-        }
-        nextItemId = targetItem.id;
-      } else if (closestEdge === 'bottom') {
-        prevItemId = targetItem.id;
-        if (targetIndex < sectionItems.length - 1) {
-          const nextItem = sectionItems[targetIndex + 1];
-          if (nextItem) nextItemId = nextItem.id;
-        }
-      }
-
-      // Update the frac_index using item IDs
-      const indexData = {
-        previous_item_id: prevItemId,
-        next_item_id: nextItemId
+      return {
+        item: { ...draggedItem, iteration_id: targetIterationId },
+        checkSamePosition: !crossSection,
       };
-      await api.items.updateFracIndex(draggedItem.id, indexData);
-
-      // Reload data from central store to get the correct ordering
-      reloadCollection();
-
-    } catch (error) {
-      console.error('Failed to handle edge-based drop:', error);
-      console.error('Error details:', error.message);
-
-      // If we get a rank ordering error, reload fresh data
-      if (error.status === 500) {
-        reloadCollection();
-      }
-    } finally {
-      // Always remove from pending drops
-      setTimeout(() => {
-        pendingDrops.delete(dropId);
-      }, 500); // Small delay to prevent rapid re-triggering
-    }
-  }
+    },
+  });
 
   async function handleSectionDrop(draggedItem, targetIterationId) {
+    if (isSectionClosed(targetIterationId)) return;
     const dropId = `${draggedItem.id}-section-${targetIterationId}`;
     if (pendingDrops.has(dropId)) return;
     pendingDrops.add(dropId);
@@ -694,11 +718,12 @@
         warningToast(t('iterations.activeScopeWarning'));
       }
 
-      await api.items.update(draggedItem.id, { iteration_id: newIterationId });
-      collectionStore.backlogItems = collectionStore.backlogItems.map(i => i.id === draggedItem.id ? { ...i, iteration_id: newIterationId } : i);
+      await items.update(draggedItem.id, { iteration_id: newIterationId });
+      collectionStore.patchItem(draggedItem.id, { iteration_id: newIterationId });
       reloadCollection();
     } catch (error) {
       console.error('Failed to handle section drop:', error);
+      errorToast(error?.message || t('common.error'));
     } finally {
       setTimeout(() => pendingDrops.delete(dropId), 500);
     }
@@ -714,6 +739,7 @@
   <StaticViewBackground
     backgroundStyle={styles.backgroundStyle}
     contextVars={styles.contextVars}
+    testid="backlog-view"
   >
     <!-- Content Container -->
       <!-- Header with view tabs -->
@@ -760,8 +786,34 @@
       </div>
 
       <!-- Controls Bar -->
-      <div class="flex items-center mb-6">
-        <SubFilterBar {workspaceId} showCompletionToggle={false} />
+      <div class="flex flex-wrap items-center gap-3 mb-6">
+        <SubFilterBar {workspaceId} {collectionId} showCompletionToggle={false} />
+        <BacklogFieldSelector fields={visibleFields} onchange={setVisibleFields} />
+        <Toggle
+          checked={showCompletedIterations}
+          onchange={setShowCompletedIterations}
+          label={t('iterations.showCompletedIterations')}
+          labelPosition="left"
+          size="small"
+          dataTestid="backlog-show-completed-iterations"
+        />
+        <!-- Selection is an explicit mode, matching the board and list. -->
+        <ButtonGroup testid="backlog-controls-group">
+          {#snippet children(segment)}
+            <button
+              type="button"
+              class={segment}
+              data-active={selection.selectionMode}
+              aria-pressed={selection.selectionMode}
+              title={t('collections.selectItems')}
+              onclick={selection.toggleSelectionMode}
+              data-testid="backlog-select-mode-toggle"
+            >
+              <CheckSquare class="w-4 h-4" />
+              {t('common.select')}
+            </button>
+          {/snippet}
+        </ButtonGroup>
       </div>
 
       {#if backlogItems.length === 0 && visibleIterations.length === 0}
@@ -772,69 +824,58 @@
         />
       {:else}
         <!-- Backlog items grouped by iteration sections -->
-        <div class="w-full">
-
-          {#each iterationSections as section (section.iteration.id)}
-            <BacklogIterationSection
-              iteration={section.iteration}
-              items={section.items}
-              collapsed={collapsedSections.has(section.iteration.id)}
-              {workspace}
-              {itemTypes}
-              {statuses}
-              {statusCategories}
-              {styles}
-              {dragState}
-              {backlogRowGap}
-              {assignableIterations}
-              {pendingActionItemIds}
-              isGlobalAdded={addedGlobalIds.has(section.iteration.id)}
-              sectionHighlight={sectionDropHighlight.get(String(section.iteration.id)) || false}
-              onToggleCollapse={toggleCollapse}
-              onOpenItem={openItem}
-              onMoveItemToBoundary={moveItemToBoundary}
-              onAssignItemToIteration={assignItemToIteration}
-              onStartIteration={startIteration}
-              onCompleteIteration={completeIteration}
-              onRemoveGlobal={removeGlobalIteration}
-              storyPointsConfiguredForItem={storyPointsConfiguredForItem}
-              storyPointsPendingItemIds={pendingStoryPointsItemIds}
-              onUpdateStoryPoints={updateStoryPoints}
-              itemDndAction={registerBacklogItem}
-              sectionDndAction={registerBacklogSection}
-            />
-          {/each}
-
-          <!-- Unassigned / Backlog section -->
-          <BacklogIterationSection
-            iteration={null}
-            items={unassignedItems}
-            collapsed={collapsedSections.has('unassigned')}
-            {workspace}
-            {itemTypes}
-            {statuses}
-            {statusCategories}
-            {styles}
-            {dragState}
-            {backlogRowGap}
-            {assignableIterations}
-            {pendingActionItemIds}
-            sectionHighlight={sectionDropHighlight.get('unassigned') || false}
-            onToggleCollapse={toggleCollapse}
-            onOpenItem={openItem}
-            onMoveItemToBoundary={moveItemToBoundary}
-            onAssignItemToIteration={assignItemToIteration}
-            storyPointsConfiguredForItem={storyPointsConfiguredForItem}
-            storyPointsPendingItemIds={pendingStoryPointsItemIds}
-            onUpdateStoryPoints={updateStoryPoints}
-            itemDndAction={registerBacklogItem}
-            sectionDndAction={registerBacklogSection}
-          />
+        <div class="w-full" bind:this={backlogListElement} style="overflow-anchor: none;">
+          <VirtualRows items={virtualBacklogRows} getKey={(row) => row.key}
+            listElement={backlogListElement}
+            estimateSize={(row) => row.kind === 'item' ? 56 : 64}
+            identity={`backlog:${workspaceId ?? ''}:${collectionId ?? ''}:${collectionStore.effectiveBacklogSubFilterQL}`}
+            layoutRevision={visibleFields.join('|')}
+            dragSources dragRevision={backlogDragRevision}
+          >
+            {#snippet row(entry, virtual)}
+              {#if entry.kind === 'header'}
+                <BacklogIterationSection
+                  headerOnly virtualRow={virtual}
+                  iteration={entry.section.iteration} items={entry.section.items}
+                  collapsed={collapsedSections.has(entry.sectionId)}
+                  {workspace} {itemTypes} {statuses} {priorities} {statusCategories} {styles} {dragState}
+                  isGlobalAdded={addedGlobalIds.has(entry.sectionId)}
+                  sectionHighlight={sectionDropHighlight.get(String(entry.sectionId)) || false}
+                  onToggleCollapse={toggleCollapse} onStartIteration={startIteration}
+                  onCompleteIteration={completeIteration} onRemoveGlobal={removeGlobalIteration}
+                  sectionDndAction={registerBacklogSection}
+                  selectionMode={selection.selectionMode} selectedIds={selection.selectedIdSet}
+                  onSelect={selection.toggleSelected} onShiftSelect={selectRangeTo}
+                />
+              {:else if entry.kind === 'empty'}
+                <div use:virtual.attach use:registerBacklogSection={entry.sectionId}
+                  class="flex items-center justify-center py-6 px-4 rounded-lg border-2 border-dashed text-[color:var(--ctx-text-subtle,var(--ds-text-subtle))] border-[color:var(--ctx-border,var(--ds-border))]"
+                  data-section-drop-zone data-iteration-id={entry.sectionId}
+                  data-testid={`backlog-empty-section-${entry.sectionId}`}
+                >{t('collections.dragItemsHere')}</div>
+              {:else}
+                <BacklogItemRow virtualRow={virtual} deferred={false}
+                  item={entry.item} sectionId={entry.sectionId}
+                  {workspace} {itemTypes} {statuses} {priorities} {statusCategories} {styles} {dragState}
+                  {backlogRowGap} {assignableIterations} {pendingActionItemIds} {visibleFields}
+                  onOpenItem={openItem} onMoveItemToBoundary={moveItemToBoundary}
+                  onAssignItemToIteration={assignItemToIteration}
+                  {storyPointsConfiguredForItem} storyPointsPendingItemIds={pendingStoryPointsItemIds}
+                  onUpdateStoryPoints={updateStoryPoints} itemDndAction={registerBacklogItem}
+                  selectionMode={selection.selectionMode}
+                  selected={selection.selectedIdSet.has(entry.item.id)}
+                  onSelect={selection.toggleSelected}
+                  onShiftSelect={selectRangeTo}
+                />
+              {/if}
+            {/snippet}
+          </VirtualRows>
 
           <!-- Load More -->
           {#if collectionStore.backlogHasMore}
             <div class="mt-6 text-center">
               <button
+                data-testid="backlog-load-more"
                 onclick={() => collectionStore.loadMoreBacklog()}
                 disabled={collectionStore.backlogLoadingMore}
                 class="px-4 py-2 text-sm font-medium rounded-lg border transition-colors"
@@ -857,22 +898,19 @@
         </div>
       {/if}
   </StaticViewBackground>
+
+  <BulkActionToolbar
+    {selection}
+    moveTargets={bulkMoveTargets}
+    {priorities}
+    testidPrefix="backlog"
+  />
 {:else}
   <div class="p-6">
     <div class="text-center" style="color: var(--ds-text-subtle);">
       {t('collections.workspaceNotFound')}
     </div>
   </div>
-{/if}
-
-<!-- Item Detail Modal -->
-{#if showItemModal && selectedItemId}
-  <ItemDetail
-    workspaceId={workspaceId}
-    itemId={selectedItemId}
-    isModal={true}
-    onclose={closeItemModal}
-  />
 {/if}
 
 <!-- Complete Iteration Dialog -->

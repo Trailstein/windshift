@@ -1,9 +1,13 @@
 <script>
-  import { onMount } from 'svelte';
-  import { api } from '../../api.js';
+  import { onDestroy, onMount } from 'svelte';
+  import { tests } from '../../api/tests/index.js';
+  import { milestones as milestonesApi } from '../../api/planning.js';
+  import { getAssignableUsers } from '../../api/users.js';
   import { writable } from 'svelte/store';
   import { navigate } from '../../router.js';
-  import { IconTrash, IconPlayerPlay, IconEye } from '@tabler/icons-svelte-runes';
+  import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
+  import IconPlayerPlay from '@tabler/icons-svelte-runes/icons/player-play';
+  import IconEye from '@tabler/icons-svelte-runes/icons/eye';
   import { escapeHtml } from '../../utils/sanitize.ts';
   import Button from '../../components/Button.svelte';
   import Input from '../../components/Input.svelte';
@@ -15,13 +19,21 @@
   import DialogFooter from '../../dialogs/DialogFooter.svelte';
   import FormField from '../../components/FormField.svelte';
   import UserPicker from '../../pickers/UserPicker.svelte';
-  import { renderStatusBadge } from '../../utils/statusColors.js';
+  import Lozenge from '../../components/Lozenge.svelte';
+  import { getStatusLabel, getTestStatusColor } from '../../utils/statusColors.js';
   import { t } from '../../stores/i18n.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { errorToast, warningToast } from '../../stores/toasts.svelte.js';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
   import TestManagementHeader from './TestManagementHeader.svelte';
 
   let { workspaceId = null } = $props();
+  const readController = new AbortController();
+  const readOptions = { signal: readController.signal };
+  onDestroy(() => readController.abort());
+
+  // Run creation belongs to the test.execute tier (denied with 404 otherwise).
+  let canExecuteTests = $derived(workspacePermissions.canExecuteTests(workspaceId));
 
   const testSets = writable([]);
   const testRuns = writable([]);
@@ -42,6 +54,7 @@
   });
 
   async function loadData() {
+    if (readController.signal.aborted) return;
     try {
       // Build query params for assignee filter
       const params = {};
@@ -52,11 +65,12 @@
       }
 
       const [sets, runs, milestonesData, usersData] = await Promise.all([
-        api.tests.testPlans.getAll(workspaceId),
-        api.tests.testRuns.getAll(workspaceId, params),
-        api.milestones.getAll({ workspace_id: workspaceId }),
-        api.getAssignableUsers(workspaceId)
+        tests.testPlans.getAll(workspaceId, { page_size: 200 }, readOptions),
+        tests.testRuns.getAll(workspaceId, { ...params, page_size: 200 }, readOptions),
+        milestonesApi.getAll({ workspace_id: workspaceId }, readOptions),
+        getAssignableUsers(workspaceId, readOptions)
       ]);
+      if (readController.signal.aborted) return;
       const safeSets = sets || [];
       const safeRuns = runs || [];
 
@@ -65,11 +79,13 @@
       milestones.set(milestonesData || []);
       users.set(usersData || []);
     } catch (error) {
+      if (readController.signal.aborted) return;
       console.error('Failed to load data:', error);
     }
   }
 
   function showAddForm() {
+    if (!canExecuteTests) return;
     showForm = true;
     selectedSetId = '';
     runName = '';
@@ -88,7 +104,7 @@
     }
 
     try {
-      await api.tests.testRuns.create(workspaceId, {
+      await tests.testRuns.create(workspaceId, {
         plan_id: parseInt(selectedSetId),
         name: runName,
         assignee_id: selectedAssigneeId || null
@@ -106,8 +122,6 @@
     selectedAssigneeFilter = event.currentTarget.value;
     await loadData();
   }
-
-  // Status rendering now handled by imported utility (renderStatusBadge)
 
   function viewRunDetails(run) {
     navigate(testPath(`/runs/${run.id}?from=runs`));
@@ -178,15 +192,7 @@
       label: t('testing.ended'),
       render: (run) => run.ended_at ? formatAuthenticatedDateTime(run.ended_at) : '-'
     },
-    {
-      key: 'status',
-      label: t('common.status'),
-      html: true,
-      render: (run) => {
-        const status = run.ended_at ? 'completed' : 'in_progress';
-        return renderStatusBadge(status);
-      }
-    },
+    { key: 'status', label: t('common.status'), width: 'w-32', slot: 'statusCell' },
     { key: 'actions', label: t('common.actions'), width: 'w-16', align: 'text-right' }
   ]);
 
@@ -199,7 +205,7 @@
     });
     if (!ok) return;
     try {
-      await api.tests.testRuns.delete(workspaceId, run.id);
+      await tests.testRuns.delete(workspaceId, run.id);
       await loadData();
     } catch (error) {
       console.error('Failed to delete test run:', error);
@@ -283,15 +289,17 @@
       </div>
     {/snippet}
     {#snippet primaryAction()}
-      <Button
-        onclick={showAddForm}
-        variant="primary"
-        size="medium"
-        keyboardHint="A"
-        dataTestid="create-test-run-button"
-      >
-        {t('testing.createTestRun')}
-      </Button>
+      {#if canExecuteTests}
+        <Button
+          onclick={showAddForm}
+          variant="primary"
+          size="medium"
+          keyboardHint="A"
+          dataTestid="create-test-run-button"
+        >
+          {t('testing.createTestRun')}
+        </Button>
+      {/if}
     {/snippet}
   </TestManagementHeader>
 
@@ -353,6 +361,11 @@
       emptyMessage={t('testing.noTestRunsYet')}
       emptyDescription={t('testing.createTestRunToExecute')}
       emptyIcon={IconPlayerPlay}
-    />
+    >
+      {#snippet statusCell(run)}
+        {@const status = run.ended_at ? 'completed' : 'in_progress'}
+        <Lozenge color={getTestStatusColor(status)} text={getStatusLabel(status)} />
+      {/snippet}
+    </DataTable>
   </div>
 </div>

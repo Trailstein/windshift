@@ -53,6 +53,7 @@ func newTestCoverageApplicationFixture(t *testing.T) *testCoverageApplicationFix
 	reqApp := NewRequirementApplicationService(
 		reqs,
 		pages,
+		NewPageApplicationService(pages, pageAuth),
 		pageAuth,
 		repository.NewWorkspaceRepository(db),
 		logger.NewAuditor(db),

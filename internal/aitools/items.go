@@ -11,7 +11,6 @@ import (
 	"windshift/internal/auth"
 	"windshift/internal/cql"
 	"windshift/internal/database"
-	"windshift/internal/itemevents"
 	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -98,7 +97,7 @@ type listItemsArgs struct {
 	ParentID    *int   `json:"parent_id,omitempty" jsonschema:"Filter by parent item ID (0 for root items only)"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"Max items to return (default 20, max 200)"`
 	Offset      int    `json:"offset,omitempty" jsonschema:"Offset for pagination"`
-	Filter      string `json:"filter,omitempty" jsonschema:"CQL filter expression. Supported fields: status, priority, assignee, creator, due_date, label, milestone, iteration, project, itemtype, cf_<name>. Operators: =, !=, <, <=, >, >=, ~ (contains), IN, NOT IN. Logical: AND, OR, NOT. Functions: currentUser(), now(), startOfDay(), endOfDay()."`
+	Filter      string `json:"filter,omitempty" jsonschema:"CQL filter expression. Supported fields: status, priority, assignee, creator, due_date, label, milestone, iteration, project, itemtype, cf_<name> (or the bare custom field name). Operators: =, !=, <, <=, >, >=, ~ (contains), IN, NOT IN. Logical: AND, OR, NOT. Functions: currentUser(), now(), startOfDay(), endOfDay()."`
 }
 
 type listItemsOut struct {
@@ -310,7 +309,7 @@ func init() {
 		Group:       CapabilityIssueManagement,
 		Access:      AccessWrite,
 		Risk:        RiskMedium,
-		Description: "Create a new work item in a workspace.",
+		Description: "Create a new work item in a workspace. Optionally set custom fields with custom_field_values, keyed by numeric field ID from list_custom_fields.",
 		Scopes:      []string{auth.ScopeItemsWrite},
 		Run: func(_ context.Context, env *Env, args createItemArgs) (any, error) {
 			if strings.TrimSpace(args.Title) == "" {
@@ -319,7 +318,9 @@ func init() {
 			if !env.HasWorkspaceAccess(args.WorkspaceID) {
 				return map[string]string{"error": "workspace not found"}, nil
 			}
-			ok, err := env.PermService.HasWorkspacePermission(env.UserID, args.WorkspaceID, models.PermissionItemEdit)
+			// item.create, not item.edit — Testers hold item.create so they
+			// can file defects without broad editing rights.
+			ok, err := env.PermService.HasWorkspacePermission(env.UserID, args.WorkspaceID, models.PermissionItemCreate)
 			if err != nil {
 				return nil, err
 			}
@@ -343,19 +344,24 @@ func init() {
 			if !validationResult.Valid {
 				return map[string]string{"error": validationResult.Error}, nil
 			}
+			customFieldValuesJSON, err := services.EncodeCustomFieldValuesJSON(env.DB, args.CustomFieldValues)
+			if err != nil {
+				return map[string]string{"error": err.Error()}, nil //nolint:nilerr // surface as a tool error in JSON, not as a protocol error
+			}
 			itemID, err := services.CreateItem(env.DB, services.ItemCreationParams{
-				WorkspaceID:      args.WorkspaceID,
-				Title:            title,
-				Description:      desc,
-				StatusID:         args.StatusID,
-				PriorityID:       args.PriorityID,
-				AssigneeID:       args.AssigneeID,
-				ParentID:         args.ParentID,
-				ItemTypeID:       args.ItemTypeID,
-				CreatorID:        &env.UserID,
-				ValidatingUserID: env.UserID,
-				PermService:      env.PermService,
-				EventMetadata:    itemevents.Agent(fmt.Sprintf("user:%d", env.UserID), "agent"),
+				WorkspaceID:           args.WorkspaceID,
+				Title:                 title,
+				Description:           desc,
+				StatusID:              args.StatusID,
+				PriorityID:            args.PriorityID,
+				AssigneeID:            args.AssigneeID,
+				ParentID:              args.ParentID,
+				ItemTypeID:            args.ItemTypeID,
+				CreatorID:             &env.UserID,
+				ValidatingUserID:      env.UserID,
+				CustomFieldValuesJSON: customFieldValuesJSON,
+				PermService:           env.PermService,
+				EventMetadata:         env.eventMetadata(),
 			})
 			if err != nil {
 				return map[string]string{"error": fmt.Sprintf("create failed: %s", err.Error())}, nil //nolint:nilerr // surface as a tool error in JSON, not as a protocol error
@@ -409,9 +415,10 @@ func init() {
 			result, err := services.NewItemUpdateService(env.DB).
 				WithPermissionService(env.PermService).
 				UpdateItem(services.UpdateItemRequest{
-					ItemID:     itemID,
-					UpdateData: updateData,
-					UserID:     env.UserID,
+					ItemID:        itemID,
+					UpdateData:    updateData,
+					UserID:        env.UserID,
+					EventMetadata: env.eventMetadata(),
 				})
 			if err != nil {
 				return map[string]string{"error": fmt.Sprintf("update failed: %s", err.Error())}, nil //nolint:nilerr // surface as a tool error in JSON, not as a protocol error
@@ -497,8 +504,13 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
+			// Cross-workspace children exist by design; drop any child whose
+			// workspace the caller cannot view rather than disclosing it.
 			out := make([]itemSummaryDTO, 0, len(children))
 			for _, c := range children {
+				if !env.HasWorkspaceAccess(c.WorkspaceID) {
+					continue
+				}
 				out = append(out, itemToSummary(c))
 			}
 			return map[string]any{"children": out}, nil
@@ -552,10 +564,11 @@ func init() {
 			conditionSvc := services.NewConditionService(env.DB, env.PermService, services.NewScriptEngine())
 			approvalSvc := services.NewApprovalService(env.DB, repository.NewLeaveRepository(env.DB), workflowSvc)
 			result, err := workflowSvc.PerformTransition(ctx, services.PerformTransitionRequest{
-				ItemID:      itemID,
-				ToStatusID:  toStatusID,
-				ActorUserID: env.UserID,
-				Modes:       []string{"validator", "condition"},
+				ItemID:        itemID,
+				ToStatusID:    toStatusID,
+				ActorUserID:   env.UserID,
+				EventMetadata: env.eventMetadata(),
+				Modes:         []string{"validator", "condition"},
 			}, repository.NewItemRepository(env.DB), conditionSvc, approvalSvc)
 			if err != nil {
 				if rej := services.IsTransitionRejection(err); rej != nil {
@@ -593,14 +606,15 @@ type searchItemsArgs struct {
 }
 
 type createItemArgs struct {
-	WorkspaceID int    `json:"workspace_id" jsonschema:"Workspace to create item in"`
-	Title       string `json:"title" jsonschema:"Item title"`
-	Description string `json:"description,omitempty" jsonschema:"Item description (TipTap JSON or plain text)"`
-	StatusID    *int   `json:"status_id,omitempty" jsonschema:"Status ID (uses workflow default if omitted)"`
-	PriorityID  *int   `json:"priority_id,omitempty" jsonschema:"Priority ID"`
-	AssigneeID  *int   `json:"assignee_id,omitempty" jsonschema:"Assignee user ID"`
-	ParentID    *int   `json:"parent_id,omitempty" jsonschema:"Parent item ID for sub-items"`
-	ItemTypeID  *int   `json:"item_type_id,omitempty" jsonschema:"Item type ID (uses workspace default if omitted)"`
+	WorkspaceID       int            `json:"workspace_id" jsonschema:"Workspace to create item in"`
+	Title             string         `json:"title" jsonschema:"Item title"`
+	Description       string         `json:"description,omitempty" jsonschema:"Item description (TipTap JSON or plain text)"`
+	StatusID          *int           `json:"status_id,omitempty" jsonschema:"Status ID (uses workflow default if omitted)"`
+	PriorityID        *int           `json:"priority_id,omitempty" jsonschema:"Priority ID"`
+	AssigneeID        *int           `json:"assignee_id,omitempty" jsonschema:"Assignee user ID"`
+	ParentID          *int           `json:"parent_id,omitempty" jsonschema:"Parent item ID for sub-items"`
+	ItemTypeID        *int           `json:"item_type_id,omitempty" jsonschema:"Item type ID (uses workspace default if omitted)"`
+	CustomFieldValues map[string]any `json:"custom_field_values,omitempty" jsonschema:"Custom field values keyed by numeric custom field ID (see list_custom_fields). Select/multiselect values use option IDs; dates use YYYY-MM-DD."`
 }
 
 type updateItemArgs struct {
@@ -747,6 +761,8 @@ func buildUpdateData(env *Env, args updateItemArgs, wsID int) (data map[string]a
 		changed = append(changed, "parent")
 	}
 	if args.CustomFieldValues != nil {
+		// The update pipeline merges custom_field_values per field server-side,
+		// so the tool forwards exactly the caller's requested fields.
 		out["custom_field_values"] = args.CustomFieldValues
 		changed = append(changed, "custom_fields")
 	}

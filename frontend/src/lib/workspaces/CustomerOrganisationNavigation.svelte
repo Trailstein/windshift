@@ -1,5 +1,7 @@
 <script>
-  import { Search, Users, Plus } from '@lucide/svelte';
+  import Search from '@lucide/svelte/icons/search';
+  import Users from '@lucide/svelte/icons/users';
+  import Plus from '@lucide/svelte/icons/plus';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import Avatar from '../components/Avatar.svelte';
@@ -65,7 +67,7 @@
       data-org-id="null"
       data-testid="customer-organization-unassigned"
       onclick={() => onSelect(null)}
-      class="org-nav-btn w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 {dragOverOrgId === null ? 'ring-2 ring-blue-400' : ''}"
+      class="org-nav-btn w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 {dragOverOrgId === null ? 'ring-2 ring-ds-border-focused' : ''}"
       class:active={selectedOrgId === null}
       class:drag-over={dragOverOrgId === null}
     >
@@ -84,7 +86,7 @@
         data-org-id={org.id}
         data-testid="customer-organization"
         onclick={() => onSelect(org.id)}
-        class="org-nav-btn w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 {isDragOver ? 'ring-2 ring-blue-400' : ''}"
+        class="org-nav-btn w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 {isDragOver ? 'ring-2 ring-ds-border-focused' : ''}"
         class:active={isActive}
         class:drag-over={isDragOver}
       >

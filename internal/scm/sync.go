@@ -42,6 +42,12 @@ const (
 	// every one of them on the very first tick.
 	smartCommitFirstSyncWindow = 7 * 24 * time.Hour
 
+	// defaultPRLinkRefreshPageSize bounds how many refreshable PR links one
+	// keyset page of RefreshAllPRLinkStates reads into memory. item_scm_links
+	// grows without bound, so the periodic refresh must never materialize the
+	// whole table.
+	defaultPRLinkRefreshPageSize = 200
+
 	// syncPerConnectionConcurrency bounds how many repos are synced in
 	// parallel for a single connection. Per-connection (not global) so
 	// one noisy connection cannot starve others; capped low so we don't
@@ -65,11 +71,15 @@ type DurableActionEventRecorder interface {
 // SyncService handles periodic synchronization of SCM repositories
 // to detect PRs, branches, and commits linked to work items
 type SyncService struct {
+	httpClients             *HTTPClientPool
 	db                      database.Database
 	encryption              *sso.SecretEncryption
 	detector                *ItemKeyDetector
 	healthRepo              *repository.SCMHealthRepository
 	resolveProviderOverride func(context.Context, int) (Provider, error)
+	// prLinkPageSize overrides the RefreshAllPRLinkStates keyset page size;
+	// zero uses defaultPRLinkRefreshPageSize. White-box test knob.
+	prLinkPageSize int
 
 	// syncMu guards SyncAllRepositories and refreshMu guards
 	// RefreshAllPRLinkStates so that an overrunning scheduler tick (>5
@@ -119,12 +129,13 @@ func (s *SyncService) SetContinuationStarter(st PRCommentContinuationStarter) {
 }
 
 // NewSyncService creates a new SCM sync service
-func NewSyncService(db database.Database, encryption *sso.SecretEncryption) *SyncService {
+func NewSyncService(db database.Database, encryption *sso.SecretEncryption, pools ...*HTTPClientPool) *SyncService {
 	return &SyncService{
-		db:         db,
-		encryption: encryption,
-		detector:   NewItemKeyDetector(),
-		healthRepo: repository.NewSCMHealthRepository(db),
+		httpClients: clientPoolOrNew(pools),
+		db:          db,
+		encryption:  encryption,
+		detector:    NewItemKeyDetector(),
+		healthRepo:  repository.NewSCMHealthRepository(db),
 	}
 }
 
@@ -173,7 +184,7 @@ func (s *SyncService) resolveProvider(ctx context.Context, connectionID int) (Pr
 	if s.resolveProviderOverride != nil {
 		return s.resolveProviderOverride(ctx, connectionID)
 	}
-	credResolver := NewCredentialResolver(s.db, s.encryption)
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create provider: %w", err)
@@ -224,7 +235,6 @@ func (s *SyncService) SyncAllRepositories(ctx context.Context) error {
 		JOIN workspaces w ON w.id = wsc.workspace_id
 		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
 		WHERE wr.is_active = true AND wsc.enabled = true
-		  AND sp.auth_method != 'oauth'
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to query repositories: %w", err)
@@ -266,7 +276,7 @@ func (s *SyncService) SyncAllRepositories(ctx context.Context) error {
 		SELECT wsc.id
 		FROM workspace_scm_connections wsc
 		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
-		WHERE wsc.enabled = true AND sp.auth_method != 'oauth'
+		WHERE wsc.enabled = true
 	`)
 	if err != nil {
 		return fmt.Errorf("query SCM connections: %w", err)
@@ -342,9 +352,12 @@ func (s *SyncService) SyncAllRepositories(ctx context.Context) error {
 			LastError:        joinedError(syncErrors),
 		})
 	}
-	// OAuth has no workspace-level principal. Repositories with an agent-owned
-	// PR are synced using the user who opened that PR, so review polling and
-	// token refresh work without reintroducing a shared "last user" token.
+	// OAuth connections are included. Sync uses the workspace connection's
+	// OAuth token (the workspace-level principal written when someone
+	// connects the workspace); resolveProvider fails cleanly for connections
+	// without one and health reporting surfaces the "connect via OAuth"
+	// action. syncOAuthAgentRepositories below covers the remaining
+	// user-token-only case for agent-owned PR repos.
 	if err := s.syncOAuthAgentRepositories(ctx); err != nil {
 		slog.Error("Failed to sync OAuth agent repositories", slog.String("component", "scm"), slog.Any("error", err))
 	}
@@ -365,6 +378,7 @@ func (s *SyncService) syncOAuthAgentRepositories(ctx context.Context) error {
 		JOIN workspaces w ON w.id = wsc.workspace_id
 		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
 		WHERE wr.is_active = true AND wsc.enabled = true AND sp.auth_method = 'oauth'
+		  AND wsc.oauth_access_token_encrypted IS NULL
 		  AND EXISTS (SELECT 1 FROM agent_pr_ownerships o WHERE o.workspace_repository_id = wr.id AND o.triggered_by_user_id IS NOT NULL)
 	`)
 	if err != nil {
@@ -394,7 +408,7 @@ func (s *SyncService) syncOAuthAgentRepositories(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	resolver := NewCredentialResolver(s.db, s.encryption)
+	resolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	type connectionResult struct {
 		checked int
 		errors  []error
@@ -482,6 +496,12 @@ func (s *SyncService) syncRepository(ctx context.Context, provider Provider, rep
 
 	slog.Debug("Syncing repository", slog.String("component", "scm"), slog.String("repository", repositoryName), slog.String("workspace", workspaceKey))
 
+	// Checkpoint the sync at its start, not its end. A change that lands while
+	// the sync is listing (a PR merged mid-sync, for example) is observed only
+	// on the next run; an end-time checkpoint would move last_synced_at past
+	// that change and permanently drop its event.
+	syncStartedAt := time.Now().UTC()
+
 	var syncErrs []error
 	if err := s.syncPullRequests(ctx, provider, owner, repo, repoID, workspaceID, workspaceKey, itemKeyPattern, lastSyncedAt); err != nil {
 		syncErrs = append(syncErrs, fmt.Errorf("sync pull requests: %w", err))
@@ -513,9 +533,9 @@ func (s *SyncService) syncRepository(ctx context.Context, provider Provider, rep
 	}
 
 	_, err := s.db.ExecWriteContext(ctx, `
-		UPDATE workspace_repositories SET last_synced_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		UPDATE workspace_repositories SET last_synced_at = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
-	`, repoID)
+	`, syncStartedAt, repoID)
 	if err != nil {
 		return fmt.Errorf("update repository sync checkpoint: %w", err)
 	}
@@ -741,6 +761,11 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 	now := time.Now()
 	var itemIDs []int
 	linkedItems := make(map[int]bool) // item ids for which a *new* link was created
+	// liveMerge is set when a stored link transitions to merged during this
+	// run. That transition is new even if MergedAt predates the checkpoint,
+	// which can happen when a merge lands between a sync's PR listing and its
+	// end-of-sync checkpoint write.
+	liveMerge := false
 	var observationErrs []error
 	for _, key := range keys {
 		itemID, err := s.findItemByKey(ctx, workspaceID, key.Prefix, key.Number)
@@ -769,7 +794,10 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 		if created && emitLinked && s.durableActionEvents == nil {
 			linkedItems[itemID] = true
 		}
-		if becameMerged && emitMerged && s.durableActionEvents == nil {
+		if becameMerged && !created {
+			liveMerge = true
+		}
+		if becameMerged && (emitMerged || !created) && s.durableActionEvents == nil {
 			s.emitPRMergedEvent(workspaceID, itemID, repoID, owner, repo, pr)
 		}
 	}
@@ -790,7 +818,7 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 		s.pollPRCommentTriggers(ctx, provider, owner, repo, pr, repoID, workspaceID, itemIDs)
 	}
 
-	if newlyMerged && shouldRunSmartCommits(pr, lastSyncedAt, now) {
+	if liveMerge || (newlyMerged && shouldRunSmartCommits(pr, lastSyncedAt, now)) {
 		s.processSmartCommitsForPR(ctx, provider, owner, repo, pr, repoID, workspaceID, workspaceKey)
 	}
 	return nil
@@ -1117,7 +1145,7 @@ func (s *SyncService) upsertItemSCMLink(ctx context.Context, itemID, repoID int,
 		if err == nil {
 			// Live-update publish (WI-484): a webhook/poll detected an external
 			// PR/branch/commit for this item; refresh its SCM-links section.
-			services.PublishItemChange(itemID, services.ItemChangeLink)
+			services.PublishItemChange(itemID)
 		}
 		return err
 	}
@@ -1137,7 +1165,7 @@ func (s *SyncService) upsertItemSCMLink(ctx context.Context, itemID, repoID int,
 	if err == nil {
 		// Live-update publish (WI-484): an external link changed state (e.g. PR
 		// merged/closed) — a visible SCM-section change.
-		services.PublishItemChange(itemID, services.ItemChangeLink)
+		services.PublishItemChange(itemID)
 	}
 
 	return err
@@ -1200,7 +1228,7 @@ func (s *SyncService) upsertPullRequestSCMLink(
 		if err != nil {
 			return false, false, err
 		}
-		if becameMerged && emitMerged && s.durableActionEvents != nil {
+		if becameMerged && s.durableActionEvents != nil {
 			if err := s.durableActionEvents.EmitActionEventInTx(ctx, tx, mergedEvent); err != nil {
 				return false, false, err
 			}
@@ -1209,7 +1237,7 @@ func (s *SyncService) upsertPullRequestSCMLink(
 	if err := tx.Commit(); err != nil {
 		return false, false, fmt.Errorf("commit PR link observation: %w", err)
 	}
-	services.PublishItemChange(itemID, services.ItemChangeLink)
+	services.PublishItemChange(itemID)
 	return created, becameMerged, nil
 }
 
@@ -1296,9 +1324,10 @@ func (s *SyncService) getProviderInstance(providerID int) (Provider, error) {
 	}
 
 	cfg := ProviderConfig{
-		ProviderType: providerType,
-		AuthMethod:   authMethod,
-		BaseURL:      baseURL.String,
+		HTTPClientPool: s.httpClients,
+		ProviderType:   providerType,
+		AuthMethod:     authMethod,
+		BaseURL:        baseURL.String,
 	}
 
 	switch authMethod {
@@ -1346,7 +1375,7 @@ func (s *SyncService) refreshItemSCMLink(ctx context.Context, linkID int, userID
 
 	var provider Provider
 	if userID != nil {
-		credResolver := NewCredentialResolver(s.db, s.encryption)
+		credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 		provider, err = credResolver.GetProviderForUser(ctx, connectionID, *userID)
 		if err != nil {
 			return fmt.Errorf("failed to get provider for user: %w", err)
@@ -1494,7 +1523,7 @@ func (s *SyncService) resolveRepoAndProvider(ctx context.Context, workspaceRepoI
 	}
 
 	// Resolve provider credentials
-	credResolver := NewCredentialResolver(s.db, s.encryption)
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	connectionID := s.getConnectionIDForRepo(ctx, workspaceRepoID)
 
 	var provider Provider
@@ -1821,10 +1850,15 @@ func (s *SyncService) RefreshOAuthLinksForItem(ctx context.Context, itemID, user
 }
 
 // RefreshAllPRLinkStates refreshes the state of all non-merged PR links.
-// This should be called periodically by the scheduler. Links are bucketed
-// by connection so the per-connection concurrency cap applies per-token
-// (a single noisy connection cannot exhaust its own rate-limit budget,
-// nor starve refresh attempts on other connections).
+// This should be called periodically by the scheduler. Connections are
+// processed one at a time and each connection's links are read in bounded
+// keyset pages, so the refresh never materializes the whole ever-growing
+// item_scm_links table. Per-connection processing keeps the concurrency cap
+// per token (a single noisy connection cannot exhaust its own rate-limit
+// budget, nor starve refresh attempts on other connections). OAuth
+// connections are included: credentials resolve from the workspace-level
+// token, so a failed refresh means the connection genuinely needs
+// reconnecting, which is what health reporting should surface.
 func (s *SyncService) RefreshAllPRLinkStates(ctx context.Context) error {
 	if !s.refreshMu.TryLock() {
 		slog.Info("SCM PR refresh skipped: previous run still active", slog.String("component", "scm"))
@@ -1834,63 +1868,102 @@ func (s *SyncService) RefreshAllPRLinkStates(ctx context.Context) error {
 
 	// Include every enabled non-OAuth connection, even when it currently has no
 	// refreshable links. A zero-link successful attempt can clear stale health
-	// after a broken link is removed.
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT wsc.id, isl.id, wr.repository_name, isl.external_id
-		FROM workspace_scm_connections wsc
-		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
-		LEFT JOIN workspace_repositories wr
-			ON wr.workspace_scm_connection_id = wsc.id AND wr.is_active = true
-		LEFT JOIN item_scm_links isl
-			ON isl.workspace_repository_id = wr.id
-			AND isl.link_type = 'pull_request'
-			AND (isl.state IS NULL OR isl.state != 'merged')
-		WHERE wsc.enabled = true AND sp.auth_method != 'oauth'
-	`)
+	// after a broken link is removed. The connection count is tiny; the link
+	// population is the unbounded dimension and is read per connection below.
+	connectionIDs, err := s.listPRRefreshConnections(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to query PR links: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	linksByConnection := make(map[int][]prRefreshTarget)
-	totalLinks := 0
-	for rows.Next() {
-		var connectionID int
-		var linkID sql.NullInt64
-		var repositoryName, externalID sql.NullString
-		if err := rows.Scan(&connectionID, &linkID, &repositoryName, &externalID); err != nil {
-			return fmt.Errorf("scan PR refresh connection: %w", err)
-		}
-		if _, exists := linksByConnection[connectionID]; !exists {
-			linksByConnection[connectionID] = nil
-		}
-		if linkID.Valid {
-			linksByConnection[connectionID] = append(linksByConnection[connectionID], prRefreshTarget{
-				LinkID:         int(linkID.Int64),
-				RepositoryName: repositoryName.String,
-				ExternalID:     externalID.String,
-			})
-			totalLinks++
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate PR links: %w", err)
-	}
-	if len(linksByConnection) == 0 {
-		return nil
+		return err
 	}
 
-	slog.Debug("Refreshing state for PR links", slog.String("component", "scm"), slog.Int("count", totalLinks), slog.Int("connections", len(linksByConnection)))
+	pageSize := s.prLinkPageSize
+	if pageSize <= 0 {
+		pageSize = defaultPRLinkRefreshPageSize
+	}
 
-	for connectionID, targets := range linksByConnection {
+	for _, connectionID := range connectionIDs {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		checked, failed, lastError, err := s.refreshConnectionPRLinks(ctx, connectionID, pageSize)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.recordConnectionHealth(ctx, repository.SCMHealthResult{
+			ConnectionID:     connectionID,
+			Operation:        repository.SCMHealthOperationPRLinkRefresh,
+			AttemptedAt:      time.Now().UTC(),
+			CheckedResources: checked,
+			FailedResources:  failed,
+			LastError:        lastError,
+		})
+	}
+
+	return nil
+}
+
+// listPRRefreshConnections returns the enabled connection IDs.
+func (s *SyncService) listPRRefreshConnections(ctx context.Context) ([]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT wsc.id
+		FROM workspace_scm_connections wsc
+		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
+		WHERE wsc.enabled = true
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query SCM connections for PR refresh: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var connectionIDs []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan SCM connection for PR refresh: %w", err)
+		}
+		connectionIDs = append(connectionIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate SCM connections for PR refresh: %w", err)
+	}
+	return connectionIDs, nil
+}
+
+// refreshConnectionPRLinks refreshes one connection's non-merged PR links in
+// keyset pages of at most pageSize rows and returns the checked/failed totals
+// plus the joined refresh error for the connection health record.
+func (s *SyncService) refreshConnectionPRLinks(ctx context.Context, connectionID, pageSize int) (checked, failed int, lastError string, err error) {
+	var refreshErrors []error
+	lastLinkID := 0
+	for {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT isl.id, wr.repository_name, isl.external_id
+			FROM item_scm_links isl
+			JOIN workspace_repositories wr ON wr.id = isl.workspace_repository_id
+			WHERE wr.workspace_scm_connection_id = ?
+			  AND wr.is_active = true
+			  AND isl.link_type = 'pull_request'
+			  AND (isl.state IS NULL OR isl.state != 'merged')
+			  AND isl.id > ?
+			ORDER BY isl.id
+			LIMIT ?
+		`, connectionID, lastLinkID, pageSize)
+		if err != nil {
+			return checked, failed, "", fmt.Errorf("failed to query PR links: %w", err)
+		}
+		targets, err := scanPRRefreshTargets(rows)
+		if err != nil {
+			return checked, failed, "", err
+		}
+		if len(targets) == 0 {
+			break
 		}
 
 		sem := make(chan struct{}, syncPerConnectionConcurrency)
 		var wg sync.WaitGroup
 		var mu sync.Mutex
-		var refreshErrors []error
+		var pageErrors []error
 		for _, target := range targets {
 			if ctx.Err() != nil {
 				break
@@ -1902,26 +1975,39 @@ func (s *SyncService) RefreshAllPRLinkStates(ctx context.Context) error {
 				defer func() { <-sem }()
 				if err := s.RefreshItemSCMLink(ctx, target.LinkID); err != nil {
 					mu.Lock()
-					refreshErrors = append(refreshErrors, fmt.Errorf("repository %s PR #%s: %w", target.RepositoryName, strings.TrimPrefix(target.ExternalID, "#"), err))
+					pageErrors = append(pageErrors, fmt.Errorf("repository %s PR #%s: %w", target.RepositoryName, strings.TrimPrefix(target.ExternalID, "#"), err))
 					mu.Unlock()
 				}
 			}(target)
 		}
 		wg.Wait()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		s.recordConnectionHealth(ctx, repository.SCMHealthResult{
-			ConnectionID:     connectionID,
-			Operation:        repository.SCMHealthOperationPRLinkRefresh,
-			AttemptedAt:      time.Now().UTC(),
-			CheckedResources: len(targets),
-			FailedResources:  len(refreshErrors),
-			LastError:        joinedError(refreshErrors),
-		})
-	}
 
-	return nil
+		checked += len(targets)
+		failed += len(pageErrors)
+		refreshErrors = append(refreshErrors, pageErrors...)
+		lastLinkID = targets[len(targets)-1].LinkID
+		if len(targets) < pageSize {
+			break
+		}
+	}
+	return checked, failed, joinedError(refreshErrors), nil
+}
+
+// scanPRRefreshTargets drains one bounded page of refreshable links.
+func scanPRRefreshTargets(rows *sql.Rows) ([]prRefreshTarget, error) {
+	defer func() { _ = rows.Close() }()
+	var targets []prRefreshTarget
+	for rows.Next() {
+		var target prRefreshTarget
+		if err := rows.Scan(&target.LinkID, &target.RepositoryName, &target.ExternalID); err != nil {
+			return nil, fmt.Errorf("scan PR refresh target: %w", err)
+		}
+		targets = append(targets, target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate PR refresh targets: %w", err)
+	}
+	return targets, nil
 }
 
 func (s *SyncService) recordConnectionHealth(ctx context.Context, result repository.SCMHealthResult) {

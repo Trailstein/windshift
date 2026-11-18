@@ -1,6 +1,6 @@
 <script>
-  import { Loader } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import Loader from '@lucide/svelte/icons/loader';
+import { requirements } from '../api/requirements.js';
   import { formatRelativeTime } from '../utils/dateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
   import MobileSheet from './MobileSheet.svelte';
@@ -36,7 +36,7 @@
     loading = true;
     error = '';
     try {
-      history = await api.requirements.getHistory(workspaceId, requirementNumber);
+      history = await requirements.getHistory(workspaceId, requirementNumber);
     } catch (e) {
       error = e?.message || t('requirements.historyLoadError');
       history = [];

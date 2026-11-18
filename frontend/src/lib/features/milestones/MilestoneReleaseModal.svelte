@@ -1,8 +1,11 @@
 <script>
+  import FormField from '../../components/FormField.svelte';
   import { onMount } from 'svelte';
   import Spinner from '../../components/Spinner.svelte';
   import StateDisplay from '../../components/StateDisplay.svelte';
-  import { api } from '../../api.js';
+  import { ai } from '../../api/ai.js';
+  import { workspaceSCM } from '../../api/scm.js';
+  import { milestones } from '../../api/planning.js';
   import { successToast, errorToast } from '../../stores/toasts.svelte.js';
   import Checkbox from '../../components/Checkbox.svelte';
   import Input from '../../components/Input.svelte';
@@ -10,8 +13,10 @@
   import Textarea from '../../components/Textarea.svelte';
   import DialogFooter from '../../dialogs/DialogFooter.svelte';
   import BasePicker from '../../pickers/BasePicker.svelte';
-  import { IconTag as Tag, IconSparkles as Sparkles } from '@tabler/icons-svelte-runes';
+  import Tag from '@tabler/icons-svelte-runes/icons/tag';
+  import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
   import AlertBox from '../../components/AlertBox.svelte';
+  import { createId } from '../../utils/uuid.js';
   import { loadMilestoneReleaseConnections } from './milestoneReleaseData.js';
 	import TextField from '../../components/TextField.svelte';
 
@@ -59,7 +64,7 @@
   onMount(async () => {
     await Promise.all([
       loadConnections(),
-      api.ai.status().then(s => { aiAvailable = s?.available ?? false; }).catch(() => {})
+      ai.status().then(s => { aiAvailable = s?.available ?? false; }).catch(() => {})
     ]);
   });
 
@@ -67,7 +72,7 @@
     loading = true;
     error = null;
     try {
-      connections = await loadMilestoneReleaseConnections(api, workspaceId);
+      connections = await loadMilestoneReleaseConnections(workspaceId);
 
       if (connections.length === 1) {
         selectedConnectionId = connections[0].id;
@@ -96,7 +101,7 @@
       return;
     }
     try {
-      const repos = await api.workspaceSCM.getLinkedRepos(wsId, connectionId) || [];
+      const repos = await workspaceSCM.getLinkedRepos(wsId, connectionId) || [];
       repositories = repos;
       if (repos.length === 1) {
         selectedRepository = repos[0].repository_name ?? '';
@@ -119,7 +124,7 @@
     if (!repository?.id) return;
     loadingCandidates = true;
     try {
-      releaseCandidates = await api.workspaceSCM.getReleaseCandidates(repository.id) || [];
+      releaseCandidates = await workspaceSCM.getReleaseCandidates(repository.id) || [];
       if (releaseCandidates.length === 1) tagName = releaseCandidates[0].tag_name;
     } catch (err) {
       console.error('Failed to load release candidates:', err);
@@ -158,7 +163,7 @@
     generatingNotes = true;
     generateError = null;
     try {
-      const result = await api.ai.generateReleaseNotes(milestone.id);
+      const result = await ai.generateReleaseNotes(milestone.id);
       if (result?.tag_name) tagName = result.tag_name;
       if (result?.name) releaseName = result.name;
       if (result?.notes) releaseBody = result.notes;
@@ -191,8 +196,8 @@
         payload.repository_id = repositories.find(repo => repo.repository_name === selectedRepository)?.id;
       }
 
-      idempotencyKey ??= crypto.randomUUID();
-      const updatedMilestone = await api.milestones.release(milestone.id, payload, idempotencyKey);
+      idempotencyKey ??= createId();
+      const updatedMilestone = await milestones.release(milestone.id, payload, idempotencyKey);
       successToast(
         releaseMode === 'attach'
           ? `Attached ${tagName.trim()} to the milestone.`
@@ -236,6 +241,7 @@
     <!-- SCM Connection -->
     {#if connections.length > 0}
       <div>
+        <FormField class="contents">
         <Label>SCM Connection <span class="font-normal" style="color: var(--ds-text-subtle);">(optional)</span></Label>
         <BasePicker
           bind:value={selectedConnectionId}
@@ -246,6 +252,7 @@
           getLabel={getConnectionLabel}
           onSelect={handleConnectionChange}
         />
+        </FormField>
       </div>
 
       <!-- Repository -->
@@ -271,6 +278,7 @@
 
       {#if selectedConnectionId && selectedRepository}
         <div>
+          <FormField class="contents">
           <Label>Release action</Label>
           <BasePicker
             bind:value={releaseMode}
@@ -282,6 +290,7 @@
             getLabel={(item) => item.label}
             onSelect={(item) => handleReleaseModeChange(item.value)}
           />
+          </FormField>
         </div>
       {/if}
     {:else}
@@ -345,7 +354,7 @@
             {#if generatingNotes}
               <Spinner size="sm" />
             {:else}
-              <Sparkles class="w-3 h-3" />
+              <IconMessageChatbot class="w-3 h-3" />
             {/if}
             <span>{generatingNotes ? 'Generating…' : 'Generate'}</span>
           </button>
@@ -362,15 +371,16 @@
     </div>
 
     <!-- Target Branch (optional) -->
-    <div>
-      <Label>Target Branch / Commit <span class="font-normal" style="color: var(--ds-text-subtle);">(optional)</span></Label>
-      <Input
-        type="text"
-        bind:value={targetCommitish}
-        placeholder="main"
-        size="small"
-      />
-    </div>
+    {#snippet targetBranchLabel()}
+      Target Branch / Commit <span class="font-normal" style="color: var(--ds-text-subtle);">(optional)</span>
+    {/snippet}
+    <TextField
+      labelSnippet={targetBranchLabel}
+      type="text"
+      bind:value={targetCommitish}
+      placeholder="main"
+      size="small"
+    />
 
     <!-- Draft / Pre-release checkboxes -->
     {#if selectedProviderType === 'gitlab'}

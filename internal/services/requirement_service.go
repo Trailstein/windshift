@@ -26,6 +26,13 @@ var (
 	// page (or a descendant that is a requirement) would leave its workspace.
 	// Silent renumbering during a generic page move is not allowed.
 	ErrRequirementCrossWorkspaceMove = errors.New("requirement-backed pages cannot move across workspaces")
+	// ErrRequirementParentNotRequirement is returned when a move targets a
+	// parent that is not a requirement. The registry tree only nests
+	// requirements under other requirements.
+	ErrRequirementParentNotRequirement = errors.New("requirement parent must be a requirement")
+	// ErrRequirementMoveIntoSelf is returned when a move would make a
+	// requirement its own parent.
+	ErrRequirementMoveIntoSelf = errors.New("requirement cannot be its own parent")
 )
 
 // RequirementService owns promotion, numbering, and identity invariants for
@@ -261,6 +268,30 @@ func (s *RequirementService) GetLinkCountsByPageID(pageID int) (repository.Requi
 // ListHistory returns metadata history for a requirement.
 func (s *RequirementService) ListHistory(requirementID int) ([]models.RequirementHistoryEntry, error) {
 	return s.requirements.ListHistory(requirementID)
+}
+
+// RecordParentChange appends a history row for a requirement reparent move.
+// oldParentID and newParentID are backing page IDs; nil means top level.
+func (s *RequirementService) RecordParentChange(actorID, requirementID int, oldParentID, newParentID *int) error {
+	_, err := database.WithTxResult(s.db, func(tx database.Tx) (*models.Requirement, error) {
+		if err := s.requirements.InsertHistoryTx(tx, requirementID,
+			models.RequirementHistoryFieldParent,
+			formatOptionalPageID(oldParentID),
+			formatOptionalPageID(newParentID),
+			actorID,
+		); err != nil {
+			return nil, err
+		}
+		return s.requirements.GetByIDTx(tx, requirementID)
+	})
+	return err
+}
+
+func formatOptionalPageID(id *int) string {
+	if id == nil {
+		return ""
+	}
+	return strconv.Itoa(*id)
 }
 
 // Promote allocates an immutable workspace-local number for an existing page.

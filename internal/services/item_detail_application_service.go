@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -42,6 +44,8 @@ type ItemDetailSummary struct {
 	RequestTypeFields      []models.RequestTypeField     `json:"request_type_fields"`
 	Transitions            ItemTransitionSummary         `json:"transitions"`
 	Watching               bool                          `json:"watching"`
+	WatcherCount           int                           `json:"watcher_count"`
+	MergedIntoItemID       *int                          `json:"merged_into_item_id,omitempty"`
 	Children               []models.Item                 `json:"children"`
 	StoryPointsRollup      *repository.StoryPointsRollup `json:"story_points_rollup,omitempty"`
 	Ancestors              []models.Item                 `json:"ancestors"`
@@ -89,16 +93,16 @@ func (s *ItemDetailApplicationService) WithStoryPointRollups(reader ItemStoryPoi
 	return s
 }
 
-func (s *ItemDetailApplicationService) Get(ctx context.Context, userID, itemID int, surface string) (ItemDetailSummary, error) {
-	item, err := s.items.Get(ctx, userID, itemID, true)
+func (s *ItemDetailApplicationService) Get(ctx context.Context, userID, itemID int, surface string, excludePersonal bool) (ItemDetailSummary, error) {
+	item, err := s.items.GetWithOptions(ctx, userID, itemID, ItemReadOptions{TrackView: true, ExcludePersonal: excludePersonal})
 	if err != nil {
 		return ItemDetailSummary{}, err
 	}
 	return s.load(ctx, userID, item, surface), nil
 }
 
-func (s *ItemDetailApplicationService) GetByKey(ctx context.Context, userID int, workspaceKey string, itemNumber int, surface string) (ItemDetailSummary, error) {
-	item, err := s.items.GetByKey(ctx, userID, workspaceKey, itemNumber)
+func (s *ItemDetailApplicationService) GetByKey(ctx context.Context, userID int, workspaceKey string, itemNumber int, surface string, excludePersonal bool) (ItemDetailSummary, error) {
+	item, err := s.items.GetByKeyWithOptions(ctx, userID, workspaceKey, itemNumber, ItemReadOptions{TrackView: true, ExcludePersonal: excludePersonal})
 	if err != nil {
 		return ItemDetailSummary{}, err
 	}
@@ -144,8 +148,19 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 		value, err := s.items.WatchStatus(ctx, userID, item.ID)
 		if err == nil {
 			result.Watching = value.Watching
+			result.WatcherCount = value.WatcherCount
 		}
 		return err
+	})
+	run("merge-redirect", func() error {
+		var mergedInto *int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT merged_into_item_id FROM items WHERE id = ?`, item.ID,
+		).Scan(&mergedInto); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		result.MergedIntoItemID = mergedInto
+		return nil
 	})
 	run("children", func() error {
 		value, err := s.items.Children(ctx, userID, item.ID)
@@ -298,76 +313,46 @@ func (s *ItemDetailApplicationService) loadTypeContext() ([]ItemTypeResult, []mo
 
 func (s *ItemDetailApplicationService) loadConfiguration(item *models.Item) ([]models.PriorityDisplay, ItemDetailScreenContext, error) {
 	repo := repository.NewConfigurationSetRepository(s.db)
-	configSetID, err := repo.GetWorkspaceConfigSetID(item.WorkspaceID)
+	resolved, err := repo.ResolveEffective(context.Background(), item.WorkspaceID, item.ItemTypeID)
 	if err != nil {
 		return nil, ItemDetailScreenContext{}, err
 	}
-	var config *models.ConfigurationSet
-	if configSetID != nil {
-		config, err = repo.FindByID(*configSetID)
-		if err != nil {
-			return nil, ItemDetailScreenContext{}, err
-		}
-	}
-	editID := itemDetailScreenID(config, item.ItemTypeID, "edit", 1)
-	viewID := itemDetailScreenID(config, item.ItemTypeID, "view", 1)
+	editID := effectiveScreenIDOrFallback(resolved, false)
+	viewID := effectiveScreenIDOrFallback(resolved, true)
 	edit, err := s.screens.LoadScreen(editID)
 	if err != nil {
 		return nil, ItemDetailScreenContext{}, err
 	}
 	screens := ItemDetailScreenContext{Edit: edit}
 	if viewID != editID {
-		screens.View, err = s.screens.LoadScreen(viewID)
+		view, err := s.screens.LoadScreen(viewID)
 		if err != nil {
 			return nil, ItemDetailScreenContext{}, err
 		}
+		screens.View = view
 	}
 	priorities := []models.PriorityDisplay{}
-	if config != nil && len(config.PrioritiesDetailed) > 0 {
-		priorities = config.PrioritiesDetailed
+	if resolved != nil && len(resolved.Priorities) > 0 {
+		priorities = resolved.Priorities
 	}
 	return priorities, screens, nil
 }
 
-func itemDetailScreenID(config *models.ConfigurationSet, itemTypeID *int, mode string, fallback int) int {
-	if config == nil {
-		return fallback
+// effectiveScreenIDOrFallback maps the canonical resolution onto the detail
+// summary's screen context. A nil resolution (personal workspace or nothing
+// configured) degrades to the absolute fallback screen.
+func effectiveScreenIDOrFallback(resolved *repository.EffectiveConfig, view bool) int {
+	if resolved == nil {
+		return repository.FallbackScreenID
 	}
-	if itemTypeID != nil {
-		for _, itemType := range config.ItemTypeConfigs {
-			if itemType.ItemTypeID != *itemTypeID {
-				continue
-			}
-			var screenID *int
-			switch mode {
-			case "edit":
-				screenID = itemType.EditScreenID
-			case "view":
-				screenID = itemType.ViewScreenID
-			}
-			if screenID != nil {
-				return *screenID
-			}
-			if itemType.CreateScreenID != nil {
-				return *itemType.CreateScreenID
-			}
-			break
-		}
+	id := resolved.ViewScreenID
+	if !view {
+		id = resolved.EditScreenID
 	}
-	var screenID *int
-	switch mode {
-	case "edit":
-		screenID = config.EditScreenID
-	case "view":
-		screenID = config.ViewScreenID
+	if id == nil {
+		return repository.FallbackScreenID
 	}
-	if screenID != nil {
-		return *screenID
-	}
-	if config.CreateScreenID != nil {
-		return *config.CreateScreenID
-	}
-	return fallback
+	return *id
 }
 
 func nonNilItemLinks(value []models.ItemLink) []models.ItemLink {

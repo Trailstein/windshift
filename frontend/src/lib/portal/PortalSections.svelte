@@ -1,7 +1,11 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
   import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
-  import { ChevronRight, Plus, Trash2, X, Package } from '@lucide/svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import X from '@lucide/svelte/icons/x';
+  import Package from '@lucide/svelte/icons/package';
   import {
     portalCatalogStore,
     portalCustomizationStore as portalStore,
@@ -259,6 +263,7 @@
             style="{isDraggingItem && isDropTarget ? `border-color: ${dropZoneStates.get(section.id)?.isOver ? 'var(--ds-status-info-solid)' : 'var(--ds-border)'}; background-color: ${dropZoneStates.get(section.id)?.isOver ? 'var(--ds-status-info-bg)' : 'transparent'}; padding: 0.5rem;` : ''}"
             data-section-drop-zone
             data-section-id={section.id}
+            data-testid="portal-section-drop-zone"
           >
             {#if gridItems.length > 0}
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -295,7 +300,7 @@
                             }
                           }
                         }}
-                        class="absolute top-2 right-2 p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                        class="absolute top-2 right-2 p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity cursor-pointer"
                         style="background-color: var(--ds-danger-subtle); color: var(--ds-text-danger);"
                         title={t('portal.removeFromSection')}
                       >
@@ -312,7 +317,7 @@
                       <div class="min-w-0 flex-1">
                         <div class="text-sm font-medium leading-5 flex items-center gap-2" style="color: var(--ds-text);">
                           {entry.item.name}
-                          {#if !entry.item.is_active}
+                          {#if entry.item.is_active === false}
                             <span
                               class="px-1.5 py-0.5 text-[10px] font-medium rounded"
                               style="background-color: var(--ds-background-neutral); color: var(--ds-text-subtle);"

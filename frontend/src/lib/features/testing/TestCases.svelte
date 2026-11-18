@@ -1,10 +1,21 @@
 <script>
   import { onMount } from 'svelte';
-  import { IconFolder, IconPlus, IconEdit, IconTrash, IconTags, IconGripVertical, IconFileCheck, IconChevronDown, IconChevronRight, IconDots, IconListCheck } from '@tabler/icons-svelte-runes';
+  import IconFolder from '@tabler/icons-svelte-runes/icons/folder';
+  import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
+  import IconEdit from '@tabler/icons-svelte-runes/icons/edit';
+  import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
+  import IconTags from '@tabler/icons-svelte-runes/icons/tags';
+  import IconGripVertical from '@tabler/icons-svelte-runes/icons/grip-vertical';
+  import IconFileCheck from '@tabler/icons-svelte-runes/icons/file-check';
+  import IconChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
+  import IconChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
+  import IconDots from '@tabler/icons-svelte-runes/icons/dots';
+  import IconListCheck from '@tabler/icons-svelte-runes/icons/list-check';
   import DropdownMenu from '../../layout/DropdownMenu.svelte';
-  import { api } from '../../api.js';
+  import { tests } from '../../api/tests/index.js';
   import EmptyState from '../../components/EmptyState.svelte';
   import Input from '../../components/Input.svelte';
+  import TextField from '../../components/TextField.svelte';
   import Textarea from '../../components/Textarea.svelte';
   import Select from '../../components/Select.svelte';
   import LabelCombobox from '../../pickers/LabelCombobox.svelte';
@@ -26,12 +37,18 @@
   import { toHotkeyString, getShortcutDisplay, matchesShortcut, isTypingInField } from '../../utils/keyboardShortcuts.js';
   import { currentRoute, navigate } from '../../router.js';
   import { t } from '../../stores/i18n.svelte.js';
+  import { surfaceError } from '../../stores/toasts.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import DescriptionText from '../../components/DescriptionText.svelte';
   import SearchInput from '../../components/SearchInput.svelte';
   import { useEventListener } from 'runed';
   import { createStepsShortcutCodes, STEPS_SHORTCUT_ALPHABET } from './testCaseShortcuts.js';
 
   let { workspaceId = null } = $props();
+
+  // Case, folder, and label mutations all require the test.manage tier
+  // (server returns 404 otherwise), so every write affordance is gated on it.
+  let canManageTests = $derived(workspacePermissions.canManageTests(workspaceId));
 
   const testFolders = writable([]);
   const testCases = writable([]);
@@ -57,12 +74,17 @@
   let stepsShortcutInput = $state('');
   let stepsShortcutTimeout = null;
   const TEST_CASE_BATCH_SIZE = 100;
+  // DOM cap (WI-1450): mounted rows are bounded; "Load more" first reveals
+  // already-fetched rows, then fetches the next batch from the server.
+  const RENDER_WINDOW_STEP = 300;
+  let renderedTestCaseLimit = $state(RENDER_WINDOW_STEP);
   let testCaseSearchQuery = $state('');
   let testCaseSearchTimeout = null;
   let hasMoreTestCases = $state(false);
   let loadingMoreTestCases = $state(false);
   let testCaseLoadRequest = 0;
-  const visibleTestCases = $derived($testCases);
+  const visibleTestCases = $derived($testCases.slice(0, renderedTestCaseLimit));
+  const hiddenTestCaseCount = $derived($testCases.length - visibleTestCases.length);
   const stepsShortcutCodes = $derived(createStepsShortcutCodes(visibleTestCases.length));
 
   // Focus management
@@ -164,14 +186,24 @@
 
   async function loadFolders() {
     try {
-      const folders = await api.tests.testFolders.getAll(workspaceId);
+      const folders = await tests.testFolders.getAll(workspaceId, { page_size: 200 });
       testFolders.set(folders || []);
 
-      const countResult = await api.tests.testCases.count(workspaceId);
+      const countResult = await tests.testCases.count(workspaceId);
       allCount = countResult?.count || 0;
     } catch (error) {
-      console.error('Failed to load test folders:', error);
+      surfaceError(error, { context: 'loadFolders' });
     }
+  }
+
+  // "Load more": reveal already-fetched rows first (bounded render window),
+  // then fetch the next batch from the server.
+  function showMoreTestCases() {
+    if (hiddenTestCaseCount > 0) {
+      renderedTestCaseLimit += RENDER_WINDOW_STEP;
+      return;
+    }
+    loadTestCases(selectedFolder, { append: true });
   }
 
   async function loadTestCases(folderId = null, { append = false } = {}) {
@@ -183,13 +215,14 @@
       params.offset = append ? $testCases.length : 0;
       params.q = testCaseSearchQuery.trim();
       params.label_id = selectedLabelFilterId;
-      const cases = await api.tests.testCases.getAll(workspaceId, params);
+      const cases = await tests.testCases.getAll(workspaceId, params);
       if (requestId !== testCaseLoadRequest) return;
       const nextCases = cases || [];
       testCases.set(append ? [...$testCases, ...nextCases] : nextCases);
       hasMoreTestCases = nextCases.length === TEST_CASE_BATCH_SIZE;
+      if (!append) renderedTestCaseLimit = RENDER_WINDOW_STEP;
     } catch (error) {
-      console.error('Failed to load test cases:', error);
+      surfaceError(error, { context: 'loadTestCases' });
     } finally {
       if (requestId === testCaseLoadRequest) loadingMoreTestCases = false;
     }
@@ -202,14 +235,15 @@
 
   async function loadLabels() {
     try {
-      const labels = await api.tests.testLabels.getAll(workspaceId);
+      const labels = await tests.testLabels.getAll(workspaceId);
       testLabels.set(labels || []);
     } catch (error) {
-      console.error('Failed to load test labels:', error);
+      surfaceError(error, { context: 'loadLabels' });
     }
   }
 
   function showAddFolderForm() {
+    if (!canManageTests) return;
     showFolderForm = true;
     editingFolder = null;
     folderFormData = {
@@ -227,6 +261,7 @@
   }
 
   function showEditFolderForm(folder) {
+    if (!canManageTests) return;
     showFolderForm = true;
     editingFolder = folder;
     folderFormData = {
@@ -255,6 +290,7 @@
   }
 
   function showAddCaseForm() {
+    if (!canManageTests) return;
     showCaseForm = true;
     editingCase = null;
     caseFormError = null;
@@ -278,6 +314,7 @@
   }
 
   async function showEditCaseForm(testCase) {
+    if (!canManageTests) return;
     showCaseForm = true;
     editingCase = testCase;
     caseFormError = null;
@@ -285,10 +322,10 @@
     let bdd = testCase.bdd || null;
     if (testCase.format === 'bdd' && !bdd) {
       try {
-        const detail = await api.tests.testCases.get(workspaceId, testCase.id);
+        const detail = await tests.testCases.get(workspaceId, testCase.id);
         bdd = detail?.bdd || null;
       } catch (err) {
-        console.error('Failed to load BDD content:', err);
+        surfaceError(err, { context: 'loadBddContent' });
       }
     }
     const { hours, minutes } = secondsToHoursMinutes(testCase.estimated_duration || 0);
@@ -322,14 +359,14 @@
       };
 
       if (editingFolder) {
-        await api.tests.testFolders.update(workspaceId, editingFolder.id, payload);
+        await tests.testFolders.update(workspaceId, editingFolder.id, payload);
       } else {
-        await api.tests.testFolders.create(workspaceId, payload);
+        await tests.testFolders.create(workspaceId, payload);
       }
       await loadFolders();
       showFolderForm = false;
     } catch (error) {
-      console.error('Failed to save folder:', error);
+      surfaceError(error, { context: 'saveFolder' });
     }
   }
 
@@ -367,9 +404,9 @@
       }
 
       if (editingCase) {
-        await api.tests.testCases.update(workspaceId, editingCase.id, payload);
+        await tests.testCases.update(workspaceId, editingCase.id, payload);
       } else {
-        await api.tests.testCases.create(workspaceId, payload);
+        await tests.testCases.create(workspaceId, payload);
       }
 
       // Reload both test cases and folders to update counts
@@ -377,12 +414,13 @@
       await loadFolders();
       showCaseForm = false;
     } catch (error) {
-      console.error('Failed to save test case:', error);
       caseFormError = error?.message || t('testing.failedToSaveCase');
+      surfaceError(error, { context: 'saveTestCase' });
     }
   }
 
   async function deleteFolder(id) {
+    if (!canManageTests) return;
     const ok = await confirm({
       title: t('testing.deleteFolder'),
       message: t('testing.deleteFolderConfirm'),
@@ -391,18 +429,19 @@
     });
     if (!ok) return;
     try {
-      await api.tests.testFolders.delete(workspaceId, id);
+      await tests.testFolders.delete(workspaceId, id);
       await loadFolders();
       if (selectedFolder === id) {
         selectedFolder = null;
         await loadTestCases();
       }
     } catch (error) {
-      console.error('Failed to delete folder:', error);
+      surfaceError(error, { context: 'deleteFolder' });
     }
   }
 
   async function deleteTestCase(id) {
+    if (!canManageTests) return;
     const ok = await confirm({
       title: t('testing.deleteTestCase'),
       message: t('testing.deleteTestCaseConfirm'),
@@ -411,11 +450,11 @@
     });
     if (!ok) return;
     try {
-      await api.tests.testCases.delete(workspaceId, id);
+      await tests.testCases.delete(workspaceId, id);
       await loadTestCases(selectedFolder);
       await loadFolders();
     } catch (error) {
-      console.error('Failed to delete test case:', error);
+      surfaceError(error, { context: 'deleteTestCase' });
     }
   }
 
@@ -433,13 +472,14 @@
 
   // Label Management
   async function openLabelsModal(testCase) {
+    if (!canManageTests) return;
     selectedTestCase = testCase;
     try {
-      const labels = await api.tests.testCases.labels.getAll(workspaceId, testCase.id);
+      const labels = await tests.testCases.labels.getAll(workspaceId, testCase.id);
       selectedTestCaseLabels = labels || [];
       showLabelsModal = true;
     } catch (error) {
-      console.error('Failed to load test case labels:', error);
+      surfaceError(error, { context: 'loadTestCaseLabels' });
       selectedTestCaseLabels = [];
       showLabelsModal = true;
     }
@@ -453,27 +493,27 @@
 
   async function addLabelToTestCase(labelId) {
     try {
-      await api.tests.testCases.labels.add(workspaceId, selectedTestCase.id, labelId);
+      await tests.testCases.labels.add(workspaceId, selectedTestCase.id, labelId);
       // Reload labels for this test case
-      const labels = await api.tests.testCases.labels.getAll(workspaceId, selectedTestCase.id);
+      const labels = await tests.testCases.labels.getAll(workspaceId, selectedTestCase.id);
       selectedTestCaseLabels = labels || [];
       // Reload test cases to update display
       await loadTestCases(selectedFolder);
     } catch (error) {
-      console.error('Failed to add label to test case:', error);
+      surfaceError(error, { context: 'addLabelToTestCase' });
     }
   }
 
   async function removeLabelFromTestCase(labelId) {
     try {
-      await api.tests.testCases.labels.remove(workspaceId, selectedTestCase.id, labelId);
+      await tests.testCases.labels.remove(workspaceId, selectedTestCase.id, labelId);
       // Reload labels for this test case
-      const labels = await api.tests.testCases.labels.getAll(workspaceId, selectedTestCase.id);
+      const labels = await tests.testCases.labels.getAll(workspaceId, selectedTestCase.id);
       selectedTestCaseLabels = labels || [];
       // Reload test cases to update display
       await loadTestCases(selectedFolder);
     } catch (error) {
-      console.error('Failed to remove label from test case:', error);
+      surfaceError(error, { context: 'removeLabelFromTestCase' });
     }
   }
 
@@ -493,7 +533,7 @@
 
   async function handleCreateLabel() {
     try {
-      await api.tests.testLabels.create(workspaceId, newLabelData);
+      await tests.testLabels.create(workspaceId, newLabelData);
       await loadLabels(); // Refresh the labels store
       showCreateLabelForm = false;
       // Reset form data
@@ -503,7 +543,7 @@
         description: ''
       };
     } catch (error) {
-      console.error('Failed to create label:', error);
+      surfaceError(error, { context: 'createLabel' });
     }
   }
 
@@ -518,6 +558,7 @@
 
   // Build dropdown menu items for test case actions
   function buildTestCaseActions(testCase) {
+    if (!canManageTests) return [];
     return [
       {
         id: 'labels',
@@ -761,7 +802,7 @@
   async function handleTestCaseMove(testCaseId, targetFolderId) {
     try {
       // Use the dedicated move endpoint that only requires folder_id
-      const result = await api.tests.testCases.move(workspaceId, testCaseId, {
+      const result = await tests.testCases.move(workspaceId, testCaseId, {
         folder_id: targetFolderId,
         sort_order: 1000  // Default sort order for moved items
       });
@@ -769,7 +810,7 @@
       await loadTestCases(selectedFolder);
       await loadFolders();
     } catch (error) {
-      console.error('Failed to move test case:', error);
+      surfaceError(error, { context: 'moveTestCase' });
     }
   }
 
@@ -860,17 +901,19 @@
             }}
           />
         </div>
-        <Button
-          onclick={showAddCaseForm}
-          variant="primary"
-          icon={IconPlus}
-          size="medium"
-          keyboardHint={getShortcutDisplay('testCases', 'addTestCase')}
-          hotkeyConfig={{ key: toHotkeyString('testCases', 'addTestCase'), guard: () => !showCaseForm && !showFolderForm }}
-          dataTestid="test-case-create-button"
-        >
-          {t('testing.addTestCase')}
-        </Button>
+        {#if canManageTests}
+          <Button
+            onclick={showAddCaseForm}
+            variant="primary"
+            icon={IconPlus}
+            size="medium"
+            keyboardHint={getShortcutDisplay('testCases', 'addTestCase')}
+            hotkeyConfig={{ key: toHotkeyString('testCases', 'addTestCase'), guard: () => !showCaseForm && !showFolderForm }}
+            dataTestid="test-case-create-button"
+          >
+            {t('testing.addTestCase')}
+          </Button>
+        {/if}
       </div>
     {/snippet}
   </PageHeader>
@@ -941,7 +984,7 @@
                 {/snippet}
               </Tooltip>
               <div class="flex items-center gap-1">
-                {#if selectedFolder === folder.id}
+                {#if canManageTests && selectedFolder === folder.id}
                   <div
                     onclick={(e) => { e.stopPropagation(); showEditFolderForm(folder); }}
                     class="folder-action-edit p-1 cursor-pointer rounded"
@@ -971,17 +1014,19 @@
         
         <!-- Add Folder Button -->
         <div class="pt-2">
-          <Button
-            onclick={showAddFolderForm}
-            variant="ghost"
-            icon={IconPlus}
-            size="small"
-            keyboardHint={getShortcutDisplay('testCases', 'addFolder')}
-            hotkeyConfig={{ key: toHotkeyString('testCases', 'addFolder'), guard: () => !showCaseForm && !showFolderForm }}
-            class="w-full justify-start"
-          >
-            {t('testing.addFolder')}
-          </Button>
+          {#if canManageTests}
+            <Button
+              onclick={showAddFolderForm}
+              variant="ghost"
+              icon={IconPlus}
+              size="small"
+              keyboardHint={getShortcutDisplay('testCases', 'addFolder')}
+              hotkeyConfig={{ key: toHotkeyString('testCases', 'addFolder'), guard: () => !showCaseForm && !showFolderForm }}
+              class="w-full justify-start"
+            >
+              {t('testing.addFolder')}
+            </Button>
+          {/if}
         </div>
       </div>
     </div>
@@ -995,6 +1040,11 @@
         on_input={handleTestCaseSearchInput}
       />
     </div>
+    {#if $testCases.length > 0 && ($testCases.length !== visibleTestCases.length || testCaseSearchQuery.trim())}
+      <div class="px-4 py-2 text-xs" style="color: var(--ds-text-subtle);" data-testid="test-case-count">
+        {t('common.showingOfTotal', { count: visibleTestCases.length, total: $testCases.length })}
+      </div>
+    {/if}
     <Card variant="flat" padding="none" class="overflow-hidden">
     <table class="min-w-full text-sm">
       <thead style="border-bottom: 1px solid var(--ds-border);">
@@ -1071,15 +1121,17 @@
                         {stepsShortcutMode ? stepsShortcutCodes[index] : 'S'}
                       </kbd>
                     </a>
-                    <DropdownMenu
-                      triggerIcon={IconDots}
-                      showChevron={false}
-                      iconOnly={true}
-                      triggerClass="p-1.5 rounded transition-colors hover:bg-[var(--ds-background-neutral-hovered)]"
-                      triggerStyle="color: var(--ds-text-subtle);"
-                      placement="bottom"
-                      items={buildTestCaseActions(testCase)}
-                    />
+                    {#if canManageTests}
+                      <DropdownMenu
+                        triggerIcon={IconDots}
+                        showChevron={false}
+                        iconOnly={true}
+                        triggerClass="p-1.5 rounded transition-colors hover:bg-[var(--ds-background-neutral-hovered)]"
+                        triggerStyle="color: var(--ds-text-subtle);"
+                        placement="bottom"
+                        items={buildTestCaseActions(testCase)}
+                      />
+                    {/if}
                   </div>
                 </td>
               </tr>
@@ -1101,13 +1153,13 @@
       </tbody>
     </table>
     </Card>
-    {#if hasMoreTestCases}
+    {#if hasMoreTestCases || hiddenTestCaseCount > 0}
       <div class="flex justify-center py-6">
         <Button
           variant="default"
           size="small"
           disabled={loadingMoreTestCases}
-          onclick={() => loadTestCases(selectedFolder, { append: true })}
+          onclick={showMoreTestCases}
         >
           {loadingMoreTestCases ? t('common.loadingMore') : t('common.loadMore')}
         </Button>
@@ -1309,10 +1361,11 @@
         <div class="space-y-4">
           <!-- Search and create new label -->
           <div class="mb-6 space-y-2">
-            <Label class="block text-xs font-medium" color="subtle">
-              {t('testing.searchExistingLabels')}
-            </Label>
-            <Input
+            <TextField
+              label={t('testing.searchExistingLabels')}
+              labelSize="xs"
+              labelClass=""
+              labelColor="subtle"
               placeholder={t('testing.searchLabelsPlaceholder')}
               bind:value={labelSearchQuery}
               size="small"
@@ -1336,15 +1389,15 @@
             <Panel padding="default" rounded="md">
               <h4 class="font-medium mb-3" style="color: var(--ds-text);">{t('testing.createNewLabel')}</h4>
               <form onsubmit={(e) => { e.preventDefault(); handleCreateLabel(); }} class="space-y-3">
-                <div>
-                  <Label class="block text-xs font-medium mb-1">{t('common.name')}</Label>
-                  <Input
-                    bind:value={newLabelData.name}
-                    required
-                    placeholder={t('testing.enterLabelName')}
-                    size="small"
-                  />
-                </div>
+                <TextField
+                  label={t('common.name')}
+                  labelSize="xs"
+                  labelClass="mb-1"
+                  bind:value={newLabelData.name}
+                  required
+                  placeholder={t('testing.enterLabelName')}
+                  size="small"
+                />
                 <div class="flex gap-3">
                   <div class="flex-1">
                     <Label class="block text-xs font-medium mb-1">{t('common.color')}</Label>
@@ -1383,14 +1436,15 @@
                       </div>
                     </div>
                   </div>
-                  <div class="flex-2">
-                    <Label class="block text-xs font-medium mb-1">{t('common.description')}</Label>
-                    <Input
-                      bind:value={newLabelData.description}
-                      placeholder={t('testing.optionalDescription')}
-                      size="small"
-                    />
-                  </div>
+                  <TextField
+                    class="flex-2"
+                    label={t('common.description')}
+                    labelSize="xs"
+                    labelClass="mb-1"
+                    bind:value={newLabelData.description}
+                    placeholder={t('testing.optionalDescription')}
+                    size="small"
+                  />
                 </div>
                 <div class="flex gap-2 pt-2">
                   <Button

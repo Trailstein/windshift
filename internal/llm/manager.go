@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"windshift/internal/database"
 	"windshift/internal/models"
+	"windshift/internal/operatorcontrols"
 	"windshift/internal/sso"
 )
 
@@ -50,7 +52,7 @@ func NewConnectionManager(db database.Database, encryption *sso.SecretEncryption
 	return &ConnectionManager{
 		db:         db,
 		encryption: encryption,
-		fallback:   fallback,
+		fallback:   WithOperatorControls(fallback, operatorcontrols.From(db), ""),
 	}
 }
 
@@ -125,18 +127,22 @@ func (m *ConnectionManager) Resolve(connectionID int) (Client, error) {
 // env-var client has no DB row, so usedFallback flags that provider/model are
 // unknown.
 type resolvedConnection struct {
-	client       Client
-	connectionID int
-	providerType ProviderType
-	model        string
-	baseURL      string // effective endpoint (provider default when none stored)
-	usedFallback bool
+	client         Client
+	connectionID   int
+	providerType   ProviderType
+	model          string
+	baseURL        string // effective endpoint (provider default when none stored)
+	providerConfig string
+	usedFallback   bool
 }
 
 // resolve is the metadata-returning core behind Resolve. Keeping Resolve's
 // signature narrow (just a Client) avoids churning its many callers while
 // still letting PromptConnection name the provider/model in its logs.
 func (m *ConnectionManager) resolve(connectionID int) (*resolvedConnection, error) {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AI); err != nil {
+		return nil, err
+	}
 	var row *sql.Row
 	if connectionID > 0 {
 		row = m.db.QueryRow(
@@ -187,23 +193,117 @@ func (m *ConnectionManager) resolve(connectionID int) (*resolvedConnection, erro
 
 	return &resolvedConnection{
 		client: NewProviderClient(ConnectionConfig{
+			Controls:       operatorcontrols.From(m.db),
 			ProviderType:   ProviderType(providerType),
 			Model:          model,
 			APIKey:         apiKey,
 			BaseURL:        baseURL.String,
 			ProviderConfig: providerConfig.String,
 		}),
-		connectionID: id,
-		providerType: ProviderType(providerType),
-		model:        model,
-		baseURL:      effectiveBaseURL,
+		connectionID:   id,
+		providerType:   ProviderType(providerType),
+		model:          model,
+		baseURL:        effectiveBaseURL,
+		providerConfig: providerConfig.String,
 	}, nil
+}
+
+// ConnectionDescriptor is the non-secret identity of a resolved LLM connection:
+// enough for a caller to report which model answered a request and to price the
+// usage it produced, without holding a client or touching the API key.
+type ConnectionDescriptor struct {
+	ConnectionID int
+	ProviderType ProviderType
+	Model        string
+	// UsedFallback marks the env-var client, which has no database row — its
+	// provider and model are genuinely unknown, so callers must not guess them.
+	UsedFallback bool
+	// Pricing is the catalog's USD rates for Model, or nil when the catalog
+	// carries none. A nil Pricing means cost stays unknown, never estimated.
+	Pricing *Pricing
+	// MaxOutputTokens is the resolved output cap for Model (the catalog's
+	// advertised limit, else the conservative fallback). Agent loops pass it as
+	// the per-request max so reasoning models are not truncated by an arbitrary
+	// low ceiling.
+	MaxOutputTokens int
+}
+
+// ResolveWithIdentity returns a Client for the given connection ID together
+// with the descriptor for the same resolution. Callers that need to report or
+// price a call use this rather than resolving a second time: a second resolve
+// could land on a different connection if the admin changed the default
+// mid-request, which would attribute one model's cost to another.
+func (m *ConnectionManager) ResolveWithIdentity(connectionID int) (Client, ConnectionDescriptor, error) {
+	rc, err := m.resolve(connectionID)
+	if err != nil {
+		return nil, ConnectionDescriptor{}, err
+	}
+	return rc.client, m.descriptorFor(rc), nil
+}
+
+// descriptorFor projects a resolved connection onto its public identity,
+// attaching catalog pricing when one exists for the model.
+func (m *ConnectionManager) descriptorFor(rc *resolvedConnection) ConnectionDescriptor {
+	desc := ConnectionDescriptor{
+		ConnectionID: rc.connectionID,
+		ProviderType: rc.providerType,
+		Model:        rc.model,
+		UsedFallback: rc.usedFallback,
+	}
+	if desc.Model != "" {
+		desc.Pricing = m.ModelPricing(rc.providerType, rc.model)
+		desc.MaxOutputTokens = m.resolveMaxOutputTokens(rc.providerType, rc.model, rc.providerConfig)
+	}
+	return desc
+}
+
+// resolveMaxOutputTokens returns the model's advertised output cap, or the
+// conservative fallback when the catalog does not publish one. A per-connection
+// provider_config override wins over both.
+func (m *ConnectionManager) resolveMaxOutputTokens(providerType ProviderType, modelID, providerConfig string) int {
+	contextWindow, maxOutput := m.resolveModelLimits(providerType, modelID)
+	cfg := ConnectionRuntimeConfig{ContextWindow: contextWindow, MaxOutputTokens: maxOutput, ProviderConfig: providerConfig}
+	applyFallbackModelLimits(&cfg)
+	applyProviderConfigMaxOutputTokens(&cfg)
+	return cfg.MaxOutputTokens
+}
+
+// applyProviderConfigMaxOutputTokens lets an operator pin the output cap for a
+// connection via the reserved provider_config key. The override still cannot
+// exceed the model's context window, which would guarantee a provider 400.
+func applyProviderConfigMaxOutputTokens(cfg *ConnectionRuntimeConfig) {
+	override := ProviderConfigMaxOutputTokens(cfg.ProviderConfig)
+	if override <= 0 {
+		return
+	}
+	cfg.MaxOutputTokens = override
+	if cfg.ContextWindow > 0 && cfg.MaxOutputTokens > cfg.ContextWindow {
+		cfg.MaxOutputTokens = cfg.ContextWindow
+	}
+}
+
+// MaxOutputTokens returns the resolved output cap for one connection, or 0 when
+// the connection does not exist or is disabled. It reads the connection row
+// directly so callers that already hold a client can size their request without
+// resolving a second client.
+func (m *ConnectionManager) MaxOutputTokens(connectionID int) int {
+	var providerType, model string
+	var providerConfig sql.NullString
+	err := m.db.QueryRow(
+		`SELECT provider_type, model, provider_config FROM llm_connections WHERE id = ? AND is_enabled = true`,
+		connectionID,
+	).Scan(&providerType, &model, &providerConfig)
+	if err != nil {
+		return 0
+	}
+	return m.resolveMaxOutputTokens(ProviderType(providerType), model, providerConfig.String)
 }
 
 // ConnectionRuntimeConfig contains the decrypted runtime fields needed to
 // resolve the admin-selected provider for a coding-agent run (the model id for
 // the agent container; the key + base URL stay server-side in the llm-proxy).
 type ConnectionRuntimeConfig struct {
+	Controls       *operatorcontrols.Controls `json:"-"`
 	ProviderType   string
 	APIFormat      string
 	Model          string
@@ -224,7 +324,10 @@ type ConnectionRuntimeConfig struct {
 // is intentionally narrower than GetConnection and is only used after callers
 // have already authorized access to the selected connection.
 func (m *ConnectionManager) ConnectionRuntime(ctx context.Context, connectionID int) (*ConnectionRuntimeConfig, error) {
-	cfg := &ConnectionRuntimeConfig{}
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AI); err != nil {
+		return nil, err
+	}
+	cfg := &ConnectionRuntimeConfig{Controls: operatorcontrols.From(m.db)}
 	var apiKeyEncrypted, baseURLNull, providerConfig sql.NullString
 	err := m.db.QueryRowContext(ctx,
 		`SELECT provider_type, model, api_key_encrypted, base_url, provider_config
@@ -255,7 +358,7 @@ func (m *ConnectionManager) ConnectionRuntime(ctx context.Context, connectionID 
 	if providerConfig.Valid {
 		cfg.ProviderConfig = providerConfig.String
 	}
-	cfg.Protocol = ResolveGenerationProtocol(ProviderType(cfg.ProviderType), cfg.BaseURL, cfg.ProviderConfig)
+	cfg.Protocol = ResolveGenerationProtocolForModel(ProviderType(cfg.ProviderType), cfg.Model, cfg.BaseURL, cfg.ProviderConfig)
 	cfg.VisionMode = ProviderConfigVisionMode(cfg.ProviderConfig)
 	cfg.SupportsVision = EffectiveVision(cfg.VisionMode, m.resolveModelVision(ProviderType(cfg.ProviderType), cfg.Model))
 	resolvedContext, resolvedOutput := m.resolveModelLimits(ProviderType(cfg.ProviderType), cfg.Model)
@@ -274,6 +377,7 @@ func (m *ConnectionManager) ConnectionRuntime(ctx context.Context, connectionID 
 			)
 		}
 	}
+	applyProviderConfigMaxOutputTokens(cfg)
 	return cfg, nil
 }
 
@@ -282,13 +386,17 @@ func (m *ConnectionManager) ConnectionRuntime(ctx context.Context, connectionID 
 // carries neither a context length nor an output cap, and the local provider
 // has no static model list — so refusing to resolve such a connection would
 // take out binding validation, profile creation, and run start along with the
-// inference call. Erring low is deliberate in both directions: an oversized
-// max_tokens is a hard 400 on Anthropic and OpenAI while an undersized one only
-// truncates, and an oversized context window overflows the upstream prompt
-// while an undersized one merely packs less history.
+// inference call. The output fallback is deliberately conservative: a model
+// that supports fewer output tokens rejects the request outright, which is
+// worse than truncating an unusually long answer. An operator who knows the
+// model supports more raises the cap per connection via
+// provider_config.max_output_tokens.
 const (
-	fallbackContextWindow   = 128_000
-	fallbackMaxOutputTokens = 4096
+	fallbackContextWindow = 128_000
+	// FallbackMaxOutputTokens caps output when neither the catalog nor an
+	// operator override names a limit. It must be a value essentially every
+	// chat model accepts; do not raise it to a "generous" default.
+	FallbackMaxOutputTokens = 4_096
 )
 
 // applyFallbackModelLimits fills limits the catalog left unresolved, reporting
@@ -302,7 +410,7 @@ func applyFallbackModelLimits(cfg *ConnectionRuntimeConfig) bool {
 		cfg.ContextWindow = fallbackContextWindow
 	}
 	if cfg.MaxOutputTokens <= 0 {
-		cfg.MaxOutputTokens = fallbackMaxOutputTokens
+		cfg.MaxOutputTokens = FallbackMaxOutputTokens
 		// A model may advertise a context window smaller than the output floor.
 		if cfg.ContextWindow < cfg.MaxOutputTokens {
 			cfg.MaxOutputTokens = cfg.ContextWindow
@@ -386,22 +494,38 @@ func (m *ConnectionManager) ListEnabledPublic() ([]PublicConnectionInfo, error) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to list enabled connections: %w", err)
 	}
-	defer rows.Close()
-
-	out := make([]PublicConnectionInfo, 0)
+	type rawConnection struct {
+		info           PublicConnectionInfo
+		providerConfig string
+	}
+	var raw []rawConnection
 	for rows.Next() {
-		var c PublicConnectionInfo
+		var rc rawConnection
 		var providerType string
 		var providerConfig sql.NullString
-		if err := rows.Scan(&c.ID, &c.Name, &providerType, &c.Model, &c.IsDefault, &providerConfig); err != nil {
+		if err := rows.Scan(&rc.info.ID, &rc.info.Name, &providerType, &rc.info.Model, &rc.info.IsDefault, &providerConfig); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("failed to scan connection: %w", err)
 		}
-		c.ProviderType = ProviderType(providerType)
-		c.SupportsVision = EffectiveVision(ProviderConfigVisionMode(providerConfig.String), m.resolveModelVision(c.ProviderType, c.Model))
-		out = append(out, c)
+		rc.info.ProviderType = ProviderType(providerType)
+		rc.providerConfig = providerConfig.String
+		raw = append(raw, rc)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("iterate connections: %w", err)
+	}
+	// Release the cursor before resolving vision capability: the model cache
+	// is database-backed, so holding the cursor deadlocks a one-connection
+	// read pool.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]PublicConnectionInfo, 0, len(raw))
+	for _, rc := range raw {
+		c := rc.info
+		c.SupportsVision = EffectiveVision(ProviderConfigVisionMode(rc.providerConfig), m.resolveModelVision(c.ProviderType, c.Model))
+		out = append(out, c)
 	}
 	return out, nil
 }
@@ -444,6 +568,9 @@ type CreateConnectionRequest struct {
 
 // CreateConnection creates a new LLM connection.
 func (m *ConnectionManager) CreateConnection(req CreateConnectionRequest) (*ConnectionInfo, error) {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AIConnections); err != nil {
+		return nil, err
+	}
 	var encryptedKey sql.NullString
 	if req.APIKey != "" {
 		encrypted, err := m.encryption.Encrypt(req.APIKey)
@@ -496,6 +623,9 @@ type UpdateConnectionRequest struct {
 
 // UpdateConnection updates an existing LLM connection.
 func (m *ConnectionManager) UpdateConnection(id int, req UpdateConnectionRequest) (*ConnectionInfo, error) {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AIConnections); err != nil {
+		return nil, err
+	}
 	// If setting as default, clear existing defaults
 	if req.IsDefault {
 		if _, err := m.db.ExecWrite("UPDATE llm_connections SET is_default = false WHERE is_default = true AND id != ?", id); err != nil {
@@ -537,6 +667,9 @@ func (m *ConnectionManager) UpdateConnection(id int, req UpdateConnectionRequest
 
 // DeleteConnection deletes an LLM connection.
 func (m *ConnectionManager) DeleteConnection(id int) error {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AIConnections); err != nil {
+		return err
+	}
 	_, err := m.db.ExecWrite("DELETE FROM llm_connections WHERE id = ?", id)
 	return err
 }
@@ -572,6 +705,9 @@ type CatalogRuntime struct {
 // GetCatalogRuntimeForProvider returns auth/base URL from the preferred enabled
 // connection for a provider. It returns nil when no enabled connection exists.
 func (m *ConnectionManager) GetCatalogRuntimeForProvider(providerType ProviderType) (*CatalogRuntime, error) {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AIConnections); err != nil {
+		return nil, err
+	}
 	return m.catalogRuntimeFromRow(m.db.QueryRow(
 		`SELECT id, api_key_encrypted, base_url FROM llm_connections
 		 WHERE provider_type = ? AND is_enabled = true
@@ -585,6 +721,9 @@ func (m *ConnectionManager) GetCatalogRuntimeForProvider(providerType ProviderTy
 // connection, and the connection's provider type so callers can validate it
 // against route parameters.
 func (m *ConnectionManager) GetCatalogRuntimeForConnection(connectionID int) (ProviderType, *CatalogRuntime, error) {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AIConnections); err != nil {
+		return "", nil, err
+	}
 	var providerType string
 	row := m.db.QueryRow(
 		`SELECT provider_type, id, api_key_encrypted, base_url FROM llm_connections
@@ -632,6 +771,12 @@ func (m *ConnectionManager) decryptCatalogRuntime(id int, apiKeyEncrypted, baseU
 
 // TestConnection tests a connection by creating a client and calling Health.
 func (m *ConnectionManager) TestConnection(id int) error {
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AIConnections); err != nil {
+		return err
+	}
+	if err := operatorcontrols.From(m.db).Check(operatorcontrols.AI); err != nil {
+		return err
+	}
 	var providerType, model string
 	var apiKeyEncrypted, baseURL, providerConfig sql.NullString
 	err := m.db.QueryRow(
@@ -650,6 +795,7 @@ func (m *ConnectionManager) TestConnection(id int) error {
 	}
 
 	client := NewProviderClient(ConnectionConfig{
+		Controls:       operatorcontrols.From(m.db),
 		ProviderType:   ProviderType(providerType),
 		Model:          model,
 		APIKey:         apiKey,
@@ -660,7 +806,9 @@ func (m *ConnectionManager) TestConnection(id int) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return client.Health(ctx)
+	// A connection test is its own conversation, not a continuation of any user
+	// session, so it gets a dedicated id for the provider's session header.
+	return client.Health(WithSessionID(ctx, NewSessionID("ws-connection-test")))
 }
 
 // PromptConnection runs a one-shot chat completion against an enabled
@@ -692,6 +840,10 @@ func (m *ConnectionManager) PromptConnection(ctx context.Context, connectionID i
 		slog.Int("prompt_chars", len(prompt)),
 	)
 	log.Info("llm test prompt: sending to provider")
+
+	// Isolate the probe from real conversations so provider-side routing and
+	// caching never attribute a test to a user's session.
+	ctx = WithSessionID(ctx, NewSessionID("ws-connection-test"))
 
 	start := time.Now()
 	resp, err := rc.client.Complete(ctx, CompletionRequest{
@@ -773,6 +925,9 @@ func (m *ConnectionManager) ResolveForFeature(featureKey string) (Client, error)
 //   - Mode == Default (or no entry) → uses override if > 0, else the default
 //     enabled connection.
 func (m *ConnectionManager) ResolveForFeatureWithOverride(featureKey string, userOverrideConnectionID int) (Client, error) {
+	if err := m.checkOperatorFeature(featureKey); err != nil {
+		return nil, err
+	}
 	cfg, err := LoadAIFeaturesConfig(m.db)
 	if err != nil {
 		return nil, err
@@ -784,11 +939,42 @@ func (m *ConnectionManager) ResolveForFeatureWithOverride(featureKey string, use
 	return m.Resolve(decision.connectionID)
 }
 
+// ResolveForFeatureWithIdentity applies the same per-feature policy as
+// ResolveForFeatureWithOverride and returns the descriptor for the connection
+// that policy selected. Both must stay on decideFeatureResolution: a chat that
+// reports the wrong model because it re-derived the policy is worse than one
+// that reports nothing.
+func (m *ConnectionManager) ResolveForFeatureWithIdentity(featureKey string, userOverrideConnectionID int) (Client, ConnectionDescriptor, error) {
+	if err := m.checkOperatorFeature(featureKey); err != nil {
+		return nil, ConnectionDescriptor{}, err
+	}
+	cfg, err := LoadAIFeaturesConfig(m.db)
+	if err != nil {
+		return nil, ConnectionDescriptor{}, err
+	}
+	decision := decideFeatureResolution(cfg[featureKey], userOverrideConnectionID)
+	if decision.disabled {
+		return nil, ConnectionDescriptor{}, ErrFeatureDisabled
+	}
+	return m.ResolveWithIdentity(decision.connectionID)
+}
+
 // featureResolution is the outcome of applying the feature policy: either the
 // feature is disabled, or we know which connection_id to pass to Resolve.
 type featureResolution struct {
 	disabled     bool
 	connectionID int // 0 means "use the default enabled connection"
+}
+
+func (m *ConnectionManager) checkOperatorFeature(feature string) error {
+	controls := operatorcontrols.From(m.db)
+	if err := controls.Check(operatorcontrols.AI); err != nil {
+		return err
+	}
+	if policy := controls.AI(); policy != nil && slices.Contains(policy.DeniedFeatures, feature) {
+		return &operatorcontrols.DeniedError{Capability: operatorcontrols.AI}
+	}
+	return nil
 }
 
 // decideFeatureResolution is the pure policy function. Extracted so the rules

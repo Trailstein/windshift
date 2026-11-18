@@ -1,21 +1,21 @@
 <script>
-  import {
-    ArrowLeft,
-    Calendar,
-    ChevronRight,
-    FileText,
-    Info,
-    List,
-    MessageSquare,
-    Tag,
-  } from '@lucide/svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Info from '@lucide/svelte/icons/info';
+  import List from '@lucide/svelte/icons/list';
+  import MessageSquare from '@lucide/svelte/icons/message-square';
+  import Paperclip from '@lucide/svelte/icons/paperclip';
+  import Tag from '@lucide/svelte/icons/tag';
+  import Users from '@lucide/svelte/icons/users';
   import StateDisplay from '../components/StateDisplay.svelte';
   import Badge from '../components/Badge.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
   import Textarea from '../components/Textarea.svelte';
   import Button from '../components/Button.svelte';
   import PageHeader from '../layout/PageHeader.svelte';
-  import SafeMarkdown from '../components/SafeMarkdown.svelte';
+  import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import { portalRequestsStore } from '../stores/portalActivity.svelte.js';
   import { iconMap } from '../stores/portalPresentation.js';
   import { formatDateSimple, formatDateTimeLocale } from '../utils/dateFormatter.js';
@@ -68,7 +68,7 @@
               </h1>
               {#if request.description}
                 <div class="text-base mt-4 leading-relaxed max-w-3xl" style="color: var(--ds-text-subtle);">
-                  <SafeMarkdown html={request.description_html} source={request.description} />
+                  <LazyMilkdownEditor content={request.description} readonly={true} showToolbar={false} />
                 </div>
               {/if}
             </div>
@@ -101,7 +101,7 @@
           {:else}
             <div class="space-y-3 mb-7">
               {#each portalRequestsStore.comments as comment}
-                <article class="request-comment">
+                <article class="request-comment" data-testid="portal-request-comment">
                   <div class="request-comment-avatar" aria-hidden="true">
                     {(comment.author_name || '?').slice(0, 1).toUpperCase()}
                   </div>
@@ -115,7 +115,7 @@
                       </time>
                     </div>
                     <div class="text-sm leading-relaxed" style="color: var(--ds-text);">
-                      <SafeMarkdown html={comment.content_html} source={comment.content} compact={true} />
+                      <LazyMilkdownEditor content={comment.content} readonly={true} showToolbar={false} compact={true} />
                     </div>
                   </div>
                 </article>
@@ -126,6 +126,31 @@
                 </div>
               {/each}
             </div>
+
+            {#if portalRequestsStore.attachments.length > 0}
+              <div class="request-attachments mb-7" data-testid="portal-request-attachments">
+                <h3 class="text-sm font-medium mb-2" style="color: var(--ds-text);">Attachments</h3>
+                <ul class="space-y-1.5">
+                  {#each portalRequestsStore.attachments as attachment (attachment.id)}
+                    <li>
+                      <a
+                        href={portalRequestsStore.attachmentUrl(attachment.id)}
+                        class="inline-flex items-center gap-2 text-sm hover:underline"
+                        style="color: var(--ds-text-link);"
+                        download={attachment.original_filename}
+                        data-testid="portal-request-attachment"
+                      >
+                        <Paperclip class="w-3.5 h-3.5" aria-hidden="true" />
+                        {attachment.original_filename}
+                        <span class="text-xs" style="color: var(--ds-text-subtle);">
+                          ({Math.max(1, Math.round(attachment.file_size / 1024))} KB)
+                        </span>
+                      </a>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
 
             <div class="request-comment-form">
               <label class="block text-sm font-medium mb-2" style="color: var(--ds-text);" for="portal-request-comment">
@@ -138,10 +163,32 @@
                 placeholder="Write an update or question…"
                 rows={3}
               />
-              <div class="flex justify-end mt-3">
+              <div class="flex items-center justify-between mt-3">
+                <label
+                  class="inline-flex items-center gap-1.5 text-sm cursor-pointer hover:underline"
+                  style="color: var(--ds-text-link);"
+                  for="portal-request-attachment-input"
+                  data-testid="portal-request-attach-button"
+                >
+                  <Paperclip class="w-4 h-4" aria-hidden="true" />
+                  {portalRequestsStore.uploadingAttachment ? 'Uploading…' : 'Attach file'}
+                </label>
+                <input
+                  id="portal-request-attachment-input"
+                  type="file"
+                  class="hidden"
+                  disabled={portalRequestsStore.uploadingAttachment}
+                  onchange={(event) => {
+                    const input = event.currentTarget;
+                    const file = input.files?.[0];
+                    if (file) portalRequestsStore.addAttachment(file);
+                    input.value = '';
+                  }}
+                />
                 <!-- shortcut-guard-exempt: portal comments are an explicit, form-scoped submit action. -->
                 <Button
                   variant="primary"
+                  dataTestid="portal-request-comment-submit"
                   onclick={() => portalRequestsStore.addComment()}
                   disabled={!portalRequestsStore.newComment.trim() || portalRequestsStore.addingComment}
                   loading={portalRequestsStore.addingComment}
@@ -250,9 +297,9 @@
                   </span>
                   <StatusBadge status={{ label: request.status, categoryColor: request.status_category_color }} />
                 </div>
-                <h2 class="font-semibold" style="color: var(--ds-text);">{request.title}</h2>
+                <h2 class="font-semibold" dir="auto" style="color: var(--ds-text);">{request.title}</h2>
                 {#if request.description}
-                  <p class="text-sm mt-1 line-clamp-2" style="color: var(--ds-text-subtle);">
+                  <p class="text-sm mt-1 line-clamp-2" dir="auto" style="color: var(--ds-text-subtle);">
                     {request.description}
                   </p>
                 {/if}
@@ -263,6 +310,11 @@
                   {/if}
                   {#if request.request_type_name}
                     <span class="flex items-center gap-1"><Tag class="w-3.5 h-3.5" />{request.request_type_name}</span>
+                  {/if}
+                  {#if request.shared}
+                    <span class="flex items-center gap-1" data-testid="portal-request-shared">
+                      <Users class="w-3.5 h-3.5" />Shared with your organisation
+                    </span>
                   {/if}
                 </div>
               </div>

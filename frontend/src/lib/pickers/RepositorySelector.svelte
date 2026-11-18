@@ -1,15 +1,22 @@
 <script>
+  const dialogId = $props.id();
   import { onMount } from 'svelte';
   import Spinner from '../components/Spinner.svelte';
+  import { setOAuthReturnURL } from '../utils/oauthReturn.js';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { useDebounce } from 'runed';
-  import { api } from '../api.js';
+  import { useDebouncedAction } from '../composables/useDebouncedAction.svelte.js';
+  import { workspaceSCM } from '../api/scm.js';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
   import DialogFooter from '../dialogs/DialogFooter.svelte';
-  import { X, Search, Check, GitBranch, Lock, Globe } from '@lucide/svelte';
+  import X from '@lucide/svelte/icons/x';
+  import Search from '@lucide/svelte/icons/search';
+  import Check from '@lucide/svelte/icons/check';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
+  import Lock from '@lucide/svelte/icons/lock';
+  import Globe from '@lucide/svelte/icons/globe';
   import { t } from '../stores/i18n.svelte.js';
 
   let { workspaceId, connection, onclose, onlinked } = $props();
@@ -47,7 +54,7 @@
       const params = { page, per_page: perPage };
       const query = searchQuery.trim();
       if (query) params.search = query;
-      const result = await api.workspaceSCM.getAvailableRepos(workspaceId, connection.id, params);
+      const result = await workspaceSCM.getAvailableRepos(workspaceId, connection.id, params);
 
       if (result.error) {
         error = result.error;
@@ -79,7 +86,7 @@
   // Debounced re-fetch on search input so each keystroke doesn't hit the SCM
   // API — the query goes to the provider (page 1) rather than only filtering
   // whatever pages happen to be loaded already.
-  const debouncedSearch = useDebounce(() => loadRepositories(true), 350);
+  const debouncedSearch = useDebouncedAction(() => loadRepositories(true), 350);
 
   function toggleRepo(repo) {
     if (repo.is_linked) return; // Already linked, can't select
@@ -103,7 +110,7 @@
       for (const repoId of selectedRepos) {
         const repo = repositories.find(r => r.id === repoId);
         if (repo) {
-          await api.workspaceSCM.linkRepo(workspaceId, connection.id, {
+          await workspaceSCM.linkRepo(workspaceId, connection.id, {
             repository_external_id: repo.id,
             repository_name: repo.full_name,
             repository_url: repo.url,
@@ -123,8 +130,8 @@
   }
 
   function startOAuthConnect() {
-    sessionStorage.setItem('scm_oauth_return', window.location.href);
-    api.workspaceSCM.startOAuth(workspaceId, connection.id).then(result => {
+    setOAuthReturnURL();
+    workspaceSCM.startOAuth(workspaceId, connection.id).then(result => {
       if (result?.auth_url) {
         window.location.href = result.auth_url;
       }
@@ -158,7 +165,7 @@
 
 <!-- Modal Backdrop -->
 <!-- shortcut-guard-exempt: picker confirms via its explicit footer button; no submit shortcut owned -->
-<ModalBackdrop show={true} onclose={close} ariaLabelledBy="repo-selector-title">
+<ModalBackdrop show={true} onclose={close} ariaLabelledBy="{dialogId}-title">
   <div
     class="w-full max-w-2xl max-h-[80vh] flex flex-col rounded-lg shadow-xl border overflow-hidden"
     style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);"
@@ -166,7 +173,7 @@
     <!-- Header -->
     <div class="flex items-center justify-between px-6 py-4 border-b" style="border-color: var(--ds-border);">
       <div>
-        <h2 id="repo-selector-title" class="text-lg font-semibold" style="color: var(--ds-text);">
+        <h2 id="{dialogId}-title" class="text-lg font-semibold" style="color: var(--ds-text);">
           {t('pickers.linkRepositories')}
         </h2>
         <p class="text-sm" style="color: var(--ds-text-subtle);">

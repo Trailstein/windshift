@@ -19,6 +19,9 @@ export default {
     aiChat: 'ИИ-чат',
     terminal: 'Терминал',
     admin: 'Администрирование',
+    delegatedAdmin: 'Делегированное администрирование',
+    delegatedAdminSubtitle: 'Управляйте назначенными вам областями',
+    delegatedAdminUnauthorized: 'У вас нет доступа к областям делегированного администрирования.',
     notifications: 'Уведомления',
     profile: 'Профиль',
     expand: 'Развернуть',
@@ -34,6 +37,8 @@ export default {
     loading: 'Загрузка…',
     retry: 'Повторить',
     knowledgeBase: 'База знаний',
+    scrollDownForMore: 'Прокрутите вниз, чтобы увидеть больше',
+    scrollUpForMore: 'Прокрутите вверх, чтобы увидеть больше',
   },
 
   commandPalette: {
@@ -320,6 +325,8 @@ export default {
   },
 
   workspaceDashboard: {
+    loadError: 'Не удалось загрузить этот обзор.',
+    chartError: 'Не удалось загрузить значения графика. Повторите попытку для получения полных данных.',
     overview: 'Обзор', overviewDescription: 'Основные показатели и статистика', progress: 'Ход работы', progressDescription: 'Графики и сроки', homepage: 'Главная', loading: 'Загрузка данных рабочего пространства…', noSectionsHint: 'Нажмите «Изменить», чтобы добавить раздел на главную страницу пространства',
     customize: 'Настроить', doneEditing: 'Завершить редактирование', editModeHint: 'В режиме редактирования можно добавлять, переименовывать, перемещать и удалять разделы и виджеты', weekOf: 'Неделя с {date}',
     widgets: {
@@ -327,6 +334,7 @@ export default {
       completionChart: { name: 'Завершённые элементы', description: 'Сколько элементов завершено за последние четыре недели' },
       createdChart: { name: 'Созданные элементы', description: 'Сколько элементов создано за последние семь дней' },
       milestoneProgress: { name: 'Ход этапов', description: 'Текущие этапы и степень их выполнения' },
+      storyPointsByAssignee: { name: 'Стори-поинты по исполнителям', description: 'Открытые стори-поинты, назначенные на каждого исполнителя' },
       recentItems: { name: 'Недавние элементы', description: 'Недавно обновлённые элементы этого пространства' },
       myTasks: { name: 'Мои задачи', description: 'Назначенные вам элементы' },
       savedSearch: { name: 'Сохранённый поиск', description: 'Рабочие элементы из сохранённой коллекции' },
@@ -334,6 +342,8 @@ export default {
       upcomingDeadlines: { name: 'Ближайшие сроки', description: 'Элементы с приближающимся сроком' },
       iterationTimeline: { name: 'График итераций', description: 'Текущие и ближайшие итерации' },
       testCoverage: { name: 'Покрытие тестами', description: 'Требования, связанные с тест-кейсами' },
+      supportMetrics: { name: 'Метрики поддержки', description: 'Бэклог, первый ответ, решение и соблюдение SLA для клиентских заявок' },
+      zammadSupportOverview: { name: 'Обзор поддержки Zammad', description: 'Статус связанных заявок всего пространства и наблюдаемые изменения' },
     },
     customization: {
       widgets: 'Виджеты', builtIn: 'Основные виджеты', builtInDescription: 'Основные показатели и графики пространства',
@@ -407,7 +417,23 @@ export default {
     dismissOnboarding: 'Закрыть вводный экран',
     getStartedMember: 'Доступные вам рабочие пространства',
     selectWorkspace: 'Выберите рабочее пространство, чтобы начать',
+    browseAllWorkspaces: 'Показать все рабочие пространства ({count})',
     noWorkspacesAvailable:
       'Доступных рабочих пространств пока нет. Обратитесь к администратору, чтобы получить доступ.',
+  },
+  navConfig: {
+    configureTitle: 'Настроить навигацию',
+    scopeWorkspace: 'Воркспейс по умолчанию — {name}',
+    scopeCollection: 'Коллекция — {name}',
+    collectionScopeHelp:
+      'Эти переключатели переопределяют настройки воркспейса для этой коллекции. Инструменты и тесты следуют настройке воркспейса.',
+    inheritedBadge: 'Следует настройкам воркспейса — переключите представление, чтобы переопределить.',
+    resetToInherited: 'Сбросить к настройкам воркспейса',
+    alwaysVisible: 'Всегда видимо',
+    adminOnlyHint: 'Видно администраторам воркспейса',
+    moduleHint: 'Появляется, когда включён модуль тестирования и у читателя есть доступ к тестам.',
+    defaultViewHint: 'Представление по умолчанию — нельзя отключить',
+    saveError: 'Не удалось сохранить настройки навигации: {error}',
+    loadError: 'Не удалось загрузить настройки навигации: {error}',
   },
 };

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"windshift/internal/auth"
+	"windshift/internal/markdown"
 	"windshift/internal/middleware"
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -29,6 +30,9 @@ type PortalUserBootstrapResponse struct {
 	Customer      map[string]any                  `json:"customer,omitempty"`
 	MyRequests    []services.PortalRequestSummary `json:"my_requests"`
 	MyApprovals   []*models.ApprovalRequest       `json:"my_approvals"`
+	// RequestSharing is the organisation's portal sharing mode (WI-1139):
+	// disabled, requester_choice, or automatic. Empty for internal users.
+	RequestSharing string `json:"request_sharing,omitempty"`
 }
 
 // GetBootstrap returns a branded sign-in shell to anonymous or unauthorized
@@ -56,7 +60,7 @@ func (h *PortalHandler) GetBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	portal, err := h.loadPortalData(ctx, channel, config)
+	portal, err := h.loadPortalData(ctx, r, channel, config)
 	if errors.Is(err, repository.ErrNotFound) {
 		respondNotFound(w, r, "workspace")
 		return
@@ -67,11 +71,18 @@ func (h *PortalHandler) GetBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.Portal = portal
+	if config.PortalPresentation == "compact" {
+		respondJSONOK(w, response)
+		return
+	}
 	vc := h.getPortalVisibilityContext(ctx, r, channel.ID)
 	var wait sync.WaitGroup
 	wait.Add(2)
 	go func() {
 		defer wait.Done()
+		if !config.PortalModuleEnabled("forms") {
+			return
+		}
 		requestTypes, err := h.loadPortalRequestTypes(ctx, channel.ID, vc)
 		if err != nil {
 			slog.Warn("portal bootstrap: request types unavailable", "channel_id", channel.ID, "error", err)
@@ -81,7 +92,10 @@ func (h *PortalHandler) GetBootstrap(w http.ResponseWriter, r *http.Request) {
 	}()
 	go func() {
 		defer wait.Done()
-		assetReports, err := h.loadPortalAssetReports(channel, config, vc)
+		if !config.PortalModuleEnabled("asset-reports") {
+			return
+		}
+		assetReports, err := h.loadPortalAssetReports(ctx, channel, config, vc)
 		if err != nil {
 			slog.Warn("portal bootstrap: asset reports unavailable", "channel_id", channel.ID, "error", err)
 			return
@@ -111,7 +125,7 @@ func (h *PortalHandler) GetUserBootstrap(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	ctx, cancel, channel, _, ok := h.resolvePortalBySlug(w, r)
+	ctx, cancel, channel, config, ok := h.resolvePortalBySlug(w, r)
 	if !ok {
 		return
 	}
@@ -122,12 +136,19 @@ func (h *PortalHandler) GetUserBootstrap(w http.ResponseWriter, r *http.Request)
 		respondInternalError(w, r, err)
 		return
 	}
+	if config.PortalPresentation == "compact" {
+		respondJSONOK(w, response)
+		return
+	}
 
 	var wait sync.WaitGroup
 	wait.Add(2)
 	go func() {
 		defer wait.Done()
-		requests, err := h.loadMyPortalRequests(ctx, r, channel.ID)
+		if !config.PortalModuleEnabled("requests") {
+			return
+		}
+		requests, err := h.loadMyPortalRequests(ctx, r, channel.ID, config)
 		if err != nil {
 			slog.Warn("portal user bootstrap: requests unavailable", "channel_id", channel.ID, "error", err)
 			return
@@ -136,7 +157,7 @@ func (h *PortalHandler) GetUserBootstrap(w http.ResponseWriter, r *http.Request)
 	}()
 	go func() {
 		defer wait.Done()
-		if h.approvalService == nil {
+		if h.approvalService == nil || !config.PortalModuleEnabled("approvals") {
 			return
 		}
 		actor, err := h.portalApprovalActorFromRequest(r)
@@ -190,10 +211,16 @@ func (h *PortalHandler) portalAuthSnapshot(ctx context.Context, r *http.Request)
 		"passkey_count":               info.PasskeyCount,
 		"dismissed_passkey_prompt_at": info.DismissedPasskeyPromptAt,
 	}
+	sharing, err := h.portalService.PortalCustomerOrgRequestSharing(ctx, portalSession.Customer.ID)
+	if err != nil {
+		slog.Warn("portal user bootstrap: request sharing unavailable", "portal_customer_id", portalSession.Customer.ID, "error", err)
+	} else {
+		response.RequestSharing = sharing.RequestSharing
+	}
 	return response, nil
 }
 
-func (h *PortalHandler) loadMyPortalRequests(ctx context.Context, r *http.Request, channelID int) ([]services.PortalRequestSummary, error) {
+func (h *PortalHandler) loadMyPortalRequests(ctx context.Context, r *http.Request, channelID int, config models.ChannelConfig) ([]services.PortalRequestSummary, error) {
 	internalUserID, portalCustomerID := h.getAuthFromContext(r)
 	var (
 		requests []services.PortalRequestSummary
@@ -207,8 +234,21 @@ func (h *PortalHandler) loadMyPortalRequests(ctx context.Context, r *http.Reques
 	default:
 		return nil, errPortalApprovalActorUnauthorized
 	}
+	if err != nil {
+		return nil, err
+	}
+
+	// The list feeds the request detail when a customer opens a row, so its
+	// descriptions must carry the same page-link and mention rewriting as
+	// GetRequestDetail; otherwise an unpublished page anchor or an internal
+	// user id leaks through the list path.
+	resolver := h.portalKBPageLinkResolver(config)
+	for i := range requests {
+		requests[i].Description = h.portalRawMarkdown(requests[i].Description, config)
+		requests[i].DescriptionHTML = markdown.RewritePageLinks(requests[i].DescriptionHTML, resolver)
+	}
 	if requests == nil {
 		requests = []services.PortalRequestSummary{}
 	}
-	return requests, err
+	return requests, nil
 }

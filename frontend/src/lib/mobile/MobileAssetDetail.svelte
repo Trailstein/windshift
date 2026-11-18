@@ -1,5 +1,6 @@
 <script>
-  import { ExternalLink, Loader } from '@lucide/svelte';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+import Loader from '@lucide/svelte/icons/loader';
   import { navigate } from '../router.js';
   import { t } from '../stores/i18n.svelte.js';
   import Lozenge from '../components/Lozenge.svelte';

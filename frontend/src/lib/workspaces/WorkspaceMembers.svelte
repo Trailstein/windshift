@@ -1,7 +1,11 @@
 <script>
+  import FormField from '../components/FormField.svelte';
   import { onMount } from 'svelte';
-  import { api } from '../api.js';
-  import { UserPlus, Trash2, Shield, Users } from '@lucide/svelte';
+  import { workspaceRoles } from '../api/workspaces.js';
+  import UserPlus from '@lucide/svelte/icons/user-plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Shield from '@lucide/svelte/icons/shield';
+  import Users from '@lucide/svelte/icons/users';
   import Button from '../components/Button.svelte';
   import Modal from '../dialogs/Modal.svelte';
   import UserPicker from '../pickers/UserPicker.svelte';
@@ -84,9 +88,9 @@
     error = null;
     try {
       const [membersData, groupsData, rolesData] = await Promise.all([
-        api.workspaceRoles.getWorkspaceAssignments(workspaceIdNum),
-        api.workspaceRoles.getWorkspaceGroupAssignments(workspaceIdNum),
-        api.workspaceRoles.getAll()
+        workspaceRoles.getWorkspaceAssignments(workspaceIdNum),
+        workspaceRoles.getWorkspaceGroupAssignments(workspaceIdNum),
+        workspaceRoles.getAll()
       ]);
       members = membersData || [];
       groupAssignments = groupsData || [];
@@ -109,7 +113,7 @@
 
     try {
       adding = true;
-      await api.workspaceRoles.assignToUser({
+      await workspaceRoles.assignToUser({
         user_id: userId,
         workspace_id: workspaceIdNum,
         role_id: roleId
@@ -144,7 +148,7 @@
 
     try {
       const workspaceIdNum = Number(workspaceId);
-      await api.workspaceRoles.revokeFromUser(member.user_id, workspaceIdNum, role.role_id);
+      await workspaceRoles.revokeFromUser(member.user_id, workspaceIdNum, role.role_id);
 
       // Reload data
       await loadData();
@@ -164,7 +168,7 @@
 
     try {
       addingGroup = true;
-      await api.workspaceRoles.assignToGroup({
+      await workspaceRoles.assignToGroup({
         group_id: groupId,
         workspace_id: workspaceIdNum,
         role_id: roleId
@@ -196,7 +200,7 @@
 
     try {
       const workspaceIdNum = Number(workspaceId);
-      await api.workspaceRoles.revokeFromGroup(group.group_id, workspaceIdNum, role.role_id);
+      await workspaceRoles.revokeFromGroup(group.group_id, workspaceIdNum, role.role_id);
       await loadData();
     } catch (err) {
       console.error('Failed to remove group role:', err);
@@ -557,8 +561,10 @@
 
     <div class="space-y-4">
       <div>
+        <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-2">{t('workspaceMembers.user')}</Label>
         <UserPicker bind:value={selectedUserId} placeholder={t('workspaceMembers.selectUser')} />
+        </FormField>
       </div>
 
       <div>
@@ -613,8 +619,10 @@
 
     <div class="space-y-4">
       <div>
+        <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-2">{t('workspaceMembers.group')}</Label>
         <GroupPicker bind:value={selectedGroupId} placeholder={t('workspaceMembers.selectGroup')} />
+        </FormField>
       </div>
 
       <div>

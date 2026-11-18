@@ -1,6 +1,7 @@
 import { get, writable } from 'svelte/store';
-import { api } from '../api.js';
+import { notifications as notificationsApi } from '../api/notifications.js';
 import { navigate } from '../router.js';
+import { toExternal } from '../runtime/contextPath.js';
 import { itemIdFromActionUrl } from '../utils/actionUrl.js';
 import {
   canRunBackgroundSync,
@@ -10,8 +11,7 @@ import {
 import { formatDateSimple } from '../utils/dateFormatter.js';
 import { isTauri } from '../utils/isTauri.js';
 import { serverNow } from '../utils/serverClock.js';
-import { activityStore } from './activityStore.svelte.js';
-import { addToast } from './toasts.svelte.js';
+import { addToast, surfaceError } from './toasts.svelte.js';
 
 // Notification store
 export const notifications = writable([]);
@@ -21,20 +21,24 @@ export const notifications = writable([]);
 // comments, and toasting every comment would be noisy.
 const TOASTABLE_TYPES = new Set(['mention', 'assignment']);
 
-const ACTIVE_POLL_MS = 30_000;
-const IDLE_POLL_MS = 5 * 60_000;
 const NOTIFICATION_PAGE_SIZE = 100;
 
 // Load notifications from API
 let loadPromise = null;
 let pollerGeneration = 0;
+// The poller opens the stream before requesting the first snapshot, so that
+// snapshot already covers everything up to the subscription. Track that
+// ordering so the first healthy connection does not reconcile a second time.
+let streamOpened = false;
+let initialLoadIssuedAfterStreamOpen = false;
+let streamEverConnected = false;
 
 async function loadNotificationPages(generation) {
   const allNotifications = [];
   let offset = 0;
 
   while (true) {
-    const page = await api.notifications.getAll({ limit: NOTIFICATION_PAGE_SIZE, offset });
+    const page = await notificationsApi.getAll({ limit: NOTIFICATION_PAGE_SIZE, offset });
     if (generation !== pollerGeneration) return [];
     if (!page || !Array.isArray(page)) {
       if (offset === 0) return [];
@@ -55,7 +59,7 @@ function loadNotifications() {
   // Keep component tests and optional consumers resilient when they provide a
   // partial API mock. Importing this module never starts authenticated work;
   // startNotificationPoller owns the first load after auth is established.
-  if (typeof api?.notifications?.getAll !== 'function') {
+  if (typeof notificationsApi?.getAll !== 'function') {
     notifications.set([]);
     return Promise.resolve([]);
   }
@@ -93,7 +97,7 @@ export const notificationActions = {
   // Mark notification as read
   markAsRead: async (id) => {
     try {
-      await api.notifications.markAsRead(id);
+      await notificationsApi.markAsRead(id);
       notifications.update((items) =>
         items.map((item) => (item.id === id ? { ...item, read: true } : item))
       );
@@ -102,15 +106,24 @@ export const notificationActions = {
     }
   },
 
-  // Dismiss notification (remove from list - local only for now)
-  dismiss: (id) => {
-    notifications.update((items) => items.filter((item) => item.id !== id));
+  // Dismiss a notification. Removes it from the server-backed inbox so it does
+  // not reappear on the next reconcile or still trigger the email digest.
+  dismiss: async (id) => {
+    try {
+      await notificationsApi.dismiss(id);
+      // An older inbox request may have started before the delete. Let it
+      // settle first so its response cannot restore the dismissed notification.
+      if (loadPromise) await loadPromise;
+      notifications.update((items) => items.filter((item) => item.id !== id));
+    } catch (error) {
+      surfaceError(error, { context: 'dismiss notification' });
+    }
   },
 
   // Delete every notification from the server-backed inbox.
   clearAll: async () => {
     try {
-      await api.notifications.clearAll();
+      await notificationsApi.clearAll();
       // An older inbox request may have started before the delete. Let it
       // settle first so its response cannot restore deleted notifications.
       if (loadPromise) await loadPromise;
@@ -124,7 +137,7 @@ export const notificationActions = {
   // Mark all as read
   markAllAsRead: async () => {
     try {
-      await api.notifications.markAllAsRead();
+      await notificationsApi.markAllAsRead();
       notifications.update((items) =>
         items.map((item) => (item.read ? item : { ...item, read: true }))
       );
@@ -139,7 +152,7 @@ export const notificationActions = {
   // auto-timer so passive viewing doesn't silently snooze the email digest.
   markAllAsSeen: async () => {
     try {
-      await api.notifications.markAllAsSeen();
+      await notificationsApi.markAllAsSeen();
       const now = new Date().toISOString();
       notifications.update((items) =>
         items.map((item) => (item.seen_at ? item : { ...item, seen_at: now }))
@@ -159,7 +172,7 @@ export const notificationActions = {
 
     const itemIdString = String(itemId);
     try {
-      await api.notifications.markItemAsRead(itemId);
+      await notificationsApi.markItemAsRead(itemId);
       // If the initial inbox request was already in flight, let it settle before
       // applying the local patch so an older response cannot restore unread.
       if (loadPromise) await loadPromise;
@@ -171,7 +184,10 @@ export const notificationActions = {
         )
       );
     } catch (error) {
-      console.error('Failed to mark item notifications as read:', error);
+      // Navigating away aborts the in-flight request — expected control flow.
+      if (!isExpectedBackgroundSyncError(error)) {
+        console.error('Failed to mark item notifications as read:', error);
+      }
     }
   },
 
@@ -184,7 +200,7 @@ export const notificationActions = {
         ...notification,
       };
 
-      const createdNotification = await api.notifications.create(newNotification);
+      const createdNotification = await notificationsApi.create(newNotification);
       // Convert response to match our format
       const processedNotification = {
         ...createdNotification,
@@ -265,7 +281,11 @@ function _toastFor(n) {
 }
 
 function _dispatchNew(items) {
-  for (const n of items) {
+  // Add oldest first: addToast prepends, so the newest notification must be
+  // added last to land on top of the stack. Iterating newest-first would bury
+  // the newest toast under the older ones (and past the visible stack).
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const n = items[i];
     if (n.read || _seenIds.has(n.id)) continue;
     _seenIds.add(n.id);
     _emitNew(n);
@@ -273,62 +293,87 @@ function _dispatchNew(items) {
   }
 }
 
-// --- Global poller ---
+// --- Global notification stream ---
 let _pollerStarted = false;
-let _pollTimer = null;
 let _stopReconnectListener = null;
 
-function _scheduleNextPoll() {
-  if (!_pollerStarted) return;
-  clearTimeout(_pollTimer);
-  const delay = activityStore.isIdle ? IDLE_POLL_MS : ACTIVE_POLL_MS;
-  _pollTimer = setTimeout(_tick, delay);
+// --- User-scoped invalidation stream (WI-1625) ---
+let _eventSource = null;
+let _streamReconcileTimer = null;
+
+function _scheduleStreamReconcile() {
+  if (_streamReconcileTimer) return;
+  _streamReconcileTimer = setTimeout(() => {
+    _streamReconcileTimer = null;
+    const generation = pollerGeneration;
+    const reconcile = () => {
+      loadNotifications()
+        .then(() => {
+          if (!_pollerStarted || generation !== pollerGeneration) return;
+          _dispatchNew(get(notifications));
+        })
+        .catch((err) => console.warn('notification stream: reconcile failed', err));
+    };
+    // A change that arrives while the initial snapshot is in flight would
+    // otherwise share that stale snapshot and be dropped. Wait for it to seed
+    // the seen set, then fetch again so the new notification is surfaced.
+    if (!_seeded && loadPromise) {
+      loadPromise.finally(() => {
+        if (generation === pollerGeneration) reconcile();
+      });
+      return;
+    }
+    reconcile();
+  }, 250);
 }
 
-async function _tick() {
-  if (!canRunBackgroundSync()) {
-    _scheduleNextPoll();
-    return;
-  }
+function _startNotificationStream() {
+  if (typeof EventSource === 'undefined' || _eventSource) return;
+  const source = new EventSource(toExternal('/api/notifications/events'));
+  _eventSource = source;
+  streamOpened = true;
+  const markConnected = () => {
+    const firstConnection = !streamEverConnected;
+    streamEverConnected = true;
+    // The first snapshot was requested after this stream opened, so it already
+    // reflects every invalidation the stream would replay. Reconcile only on a
+    // reconnect (or when the snapshot predates the stream).
+    if (firstConnection && initialLoadIssuedAfterStreamOpen) return;
+    _scheduleStreamReconcile();
+  };
+  source.addEventListener('connected', markConnected);
+  source.addEventListener('changed', _scheduleStreamReconcile);
+}
 
-  const generation = pollerGeneration;
-  try {
-    await loadNotifications();
-    if (!_pollerStarted || generation !== pollerGeneration) return;
-    _dispatchNew(get(notifications));
-  } catch (err) {
-    console.warn('notification poller: tick failed', err);
-  } finally {
-    if (_pollerStarted && generation === pollerGeneration) _scheduleNextPoll();
+function _stopNotificationStream() {
+  if (_streamReconcileTimer) {
+    clearTimeout(_streamReconcileTimer);
+    _streamReconcileTimer = null;
+  }
+  if (_eventSource) {
+    _eventSource.close();
+    _eventSource = null;
   }
 }
 
 function _loadInitialNotifications(generation) {
+  initialLoadIssuedAfterStreamOpen = streamOpened;
   loadNotifications().then(() => {
     if (!_pollerStarted || generation !== pollerGeneration) return;
     if (!_seeded) {
       for (const n of get(notifications)) _seenIds.add(n.id);
       _seeded = true;
     }
-    _scheduleNextPoll();
   });
 }
 
-function _resumeNotificationPolling() {
+function _resumeNotificationStream() {
   if (!_pollerStarted) return;
-  clearTimeout(_pollTimer);
-  _pollTimer = null;
-
-  if (!canRunBackgroundSync()) {
-    _scheduleNextPoll();
-    return;
-  }
-
   if (!_seeded) {
     _loadInitialNotifications(pollerGeneration);
     return;
   }
-  void _tick();
+  _scheduleStreamReconcile();
 }
 
 /**
@@ -342,13 +387,14 @@ export function startNotificationPoller() {
   const generation = ++pollerGeneration;
 
   _stopReconnectListener = onBackgroundSyncAvailable(() => {
-    _resumeNotificationPolling();
+    _resumeNotificationStream();
   });
 
-  if (!canRunBackgroundSync()) {
-    _scheduleNextPoll();
-    return;
-  }
+  _startNotificationStream();
+
+  // Defer the first snapshot while the tab is hidden or offline; the background
+  // sync listener loads it when the tab returns.
+  if (!canRunBackgroundSync()) return;
   _loadInitialNotifications(generation);
 }
 
@@ -356,11 +402,13 @@ export function startNotificationPoller() {
 export function stopNotificationPoller() {
   _pollerStarted = false;
   pollerGeneration += 1;
-  clearTimeout(_pollTimer);
-  _pollTimer = null;
+  _stopNotificationStream();
   _stopReconnectListener?.();
   _stopReconnectListener = null;
   loadPromise = null;
+  streamOpened = false;
+  initialLoadIssuedAfterStreamOpen = false;
+  streamEverConnected = false;
   _seeded = false;
   _seenIds.clear();
   notifications.set([]);

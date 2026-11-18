@@ -1,7 +1,10 @@
 package models
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,6 +35,7 @@ type Workspace struct {
 	CreatedAt               time.Time `json:"created_at"`
 	UpdatedAt               time.Time `json:"updated_at"`
 	// Joined fields for API responses
+	IsRestricted          bool   `json:"is_restricted,omitempty"` // Explicit Viewer-role assignments gate this workspace to assigned users only
 	TimeProjectName       string `json:"time_project_name,omitempty"`
 	OwnerName             string `json:"owner_name,omitempty"` // Name of workspace owner for API responses
 	ConfigurationSetID    *int64 `json:"configuration_set_id,omitempty"`
@@ -165,6 +169,9 @@ type Milestone struct {
 	Position    int       `json:"position"`               // Manual sort order (drag-and-drop), scoped per (is_global, workspace_id, category_id)
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// LastActivityAt is the time of the newest milestone Activity entry; nil
+	// until the first activity.
+	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
 	// Joined fields for API responses
 	CategoryName  string             `json:"category_name,omitempty"`
 	CategoryColor string             `json:"category_color,omitempty"`
@@ -315,6 +322,194 @@ func (p IterationPatch) Apply(existing Iteration) Iteration {
 	return existing
 }
 
+// BoardViewIDs lists the collection-scoped views that view visibility
+// settings can toggle, in navigation order.
+var BoardViewIDs = []string{"backlog", "board", "list", "tree", "map", "roadmap"}
+
+// WorkspaceNavItemIDs lists every navigable workspace entry that view
+// visibility settings can toggle at the workspace scope: the
+// collection-scoped BoardViewIDs plus the workspace-only tools entries (the
+// ids used by the frontend navigation registry). Test-management entries are
+// deliberately absent — they are core navigation for testing workspaces — as
+// are overview, look-and-feel, and settings: overview is the disabled-view
+// redirect fallback and the others are admin affordances, not workspace
+// feature surfaces.
+var WorkspaceNavItemIDs = append(slices.Clone(BoardViewIDs),
+	"queue", "agents", "iterations", "milestones", "analytics", "actions", "pages",
+)
+
+// DefaultWorkspaceNavItemIDs is the workspace-scope nav set a workspace gets
+// when it has no explicit enabled-views override. It is WorkspaceNavItemIDs
+// without the support queue: the queue is opt-in and enabled by the helpdesk
+// pack. A workspace admin can still toggle any id, queue included.
+var DefaultWorkspaceNavItemIDs = slices.DeleteFunc(slices.Clone(WorkspaceNavItemIDs), func(id string) bool {
+	return id == "queue"
+})
+
+// IsWorkspaceNavID reports whether id is a workspace-scope nav item.
+func IsWorkspaceNavID(id string) bool {
+	return slices.Contains(WorkspaceNavItemIDs, id)
+}
+
+// IsCollectionViewID reports whether id is one of the collection-scoped
+// views, the only ids a per-collection override may toggle.
+func IsCollectionViewID(id string) bool {
+	return slices.Contains(BoardViewIDs, id)
+}
+
+// ViewSettings holds view-scoped settings for a board configuration scope.
+// New settings are added as keys of this object instead of new columns.
+type ViewSettings struct {
+	// EnabledViews limits which nav entries are visible and reachable. A
+	// workspace-scope override may contain any WorkspaceNavItemIDs entry; a
+	// collection-scope override only the collection-scoped views. nil means
+	// inherit: all nav items for a workspace scope, the workspace's
+	// effective set for a collection scope. A pointer to a nil slice resets
+	// an override to the inherited default.
+	EnabledViews *[]string `json:"enabled_views,omitempty"`
+	// MilestoneSwimlanes stores the board's milestone-swimlane preferences in
+	// the same board-options JSON. It is independent of the enabled-views
+	// override/inherit state.
+	MilestoneSwimlanes *MilestoneSwimlaneConfig `json:"milestone_swimlanes,omitempty"`
+	// CompletedVisibility selects how much completed work a board fetches:
+	// "all", "last_day", "last_week", "limit", or "none". nil inherits; an
+	// explicit empty string keeps the legacy
+	// show_rightmost_column_last_50 / completed_item_retention_days behavior.
+	CompletedVisibility *string `json:"completed_visibility,omitempty"`
+	// CompletedLimit caps how many completed items a board fetches when
+	// CompletedVisibility is "limit". nil uses DefaultCompletedLimit.
+	CompletedLimit *int `json:"completed_limit,omitempty"`
+}
+
+// CompletedVisibilityValues are the accepted completed-work presets. The empty
+// string is the legacy behavior and is only valid as an explicit reset.
+var CompletedVisibilityValues = []string{"", "all", "last_day", "last_week", "limit", "none"}
+
+// Bounds for an explicit completed-item cap. The upper bound matches the API's
+// maximum page size so a "limit" board fetches its completed work in one read.
+const (
+	DefaultCompletedLimit = 100
+	MinCompletedLimit     = 1
+	MaxCompletedLimit     = 1000
+)
+
+// IsCompletedVisibility reports whether value is an accepted preset.
+func IsCompletedVisibility(value string) bool {
+	return slices.Contains(CompletedVisibilityValues, value)
+}
+
+// UnmarshalJSON rejects unknown keys and distinguishes an omitted
+// enabled_views (inherit, nil pointer) from an explicit null (reset to the
+// default, pointer to a nil slice).
+func (v *ViewSettings) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	for key := range fields {
+		if key != "enabled_views" && key != "milestone_swimlanes" && key != "completed_visibility" && key != "completed_limit" {
+			return fmt.Errorf("view_settings: unknown key %q", key)
+		}
+	}
+	v.EnabledViews = nil
+	if raw, ok := fields["enabled_views"]; ok {
+		var views []string
+		if string(raw) != "null" {
+			if err := json.Unmarshal(raw, &views); err != nil {
+				return err
+			}
+		}
+		v.EnabledViews = &views
+	}
+	v.MilestoneSwimlanes = nil
+	if raw, ok := fields["milestone_swimlanes"]; ok && string(raw) != "null" {
+		var milestoneSwimlanes MilestoneSwimlaneConfig
+		if err := json.Unmarshal(raw, &milestoneSwimlanes); err != nil {
+			return err
+		}
+		v.MilestoneSwimlanes = &milestoneSwimlanes
+	}
+	v.CompletedVisibility = nil
+	if raw, ok := fields["completed_visibility"]; ok {
+		visibility := ""
+		if string(raw) != "null" {
+			if err := json.Unmarshal(raw, &visibility); err != nil {
+				return err
+			}
+		}
+		v.CompletedVisibility = &visibility
+	}
+	v.CompletedLimit = nil
+	if raw, ok := fields["completed_limit"]; ok && string(raw) != "null" {
+		var limit int
+		if err := json.Unmarshal(raw, &limit); err != nil {
+			return err
+		}
+		v.CompletedLimit = &limit
+	}
+	return nil
+}
+
+// MarshalJSON writes the inherit state as {} and the reset state as an
+// explicit null so both round-trip without ambiguity. Milestone-swimlane
+// preferences ride along in either state.
+func (v ViewSettings) MarshalJSON() ([]byte, error) {
+	fields := map[string]json.RawMessage{}
+	if v.EnabledViews != nil {
+		if len(*v.EnabledViews) == 0 {
+			fields["enabled_views"] = json.RawMessage("null")
+		} else {
+			encoded, err := json.Marshal(*v.EnabledViews)
+			if err != nil {
+				return nil, err
+			}
+			fields["enabled_views"] = encoded
+		}
+	}
+	if v.MilestoneSwimlanes != nil {
+		encoded, err := json.Marshal(v.MilestoneSwimlanes)
+		if err != nil {
+			return nil, err
+		}
+		fields["milestone_swimlanes"] = encoded
+	}
+	if v.CompletedVisibility != nil {
+		encoded, err := json.Marshal(*v.CompletedVisibility)
+		if err != nil {
+			return nil, err
+		}
+		fields["completed_visibility"] = encoded
+	}
+	if v.CompletedLimit != nil {
+		encoded, err := json.Marshal(*v.CompletedLimit)
+		if err != nil {
+			return nil, err
+		}
+		fields["completed_limit"] = encoded
+	}
+	return json.Marshal(fields)
+}
+
+// HasEnabledViewsOverride reports whether the settings carry an explicit
+// enabled-views override (as opposed to inheriting the default).
+func (v *ViewSettings) HasEnabledViewsOverride() bool {
+	return v != nil && v.EnabledViews != nil && len(*v.EnabledViews) > 0
+}
+
+// EnabledViewSet returns the enabled views as a set, or nil when the settings
+// do not carry an override.
+func (v *ViewSettings) EnabledViewSet() map[string]struct{} {
+	if v == nil || v.EnabledViews == nil {
+		return nil
+	}
+	set := make(map[string]struct{}, len(*v.EnabledViews))
+	for _, id := range *v.EnabledViews {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
 // BoardConfiguration represents a board layout configuration for a collection
 type BoardConfiguration struct {
 	ID                         int            `json:"id"`
@@ -326,10 +521,26 @@ type BoardConfiguration struct {
 	RoadmapConfig              *RoadmapConfig `json:"roadmap_config,omitempty"`
 	ShowRightmostColumnLast50  bool           `json:"show_rightmost_column_last_50"`
 	CompletedItemRetentionDays *int           `json:"completed_item_retention_days,omitempty"`
+	ViewSettings               *ViewSettings  `json:"view_settings,omitempty"`
 	CreatedAt                  time.Time      `json:"created_at"`
 	UpdatedAt                  time.Time      `json:"updated_at"`
 	// Joined fields
 	Columns []BoardColumn `json:"columns,omitempty"`
+	// ViewSettingsInherited reports that ViewSettings was resolved from the
+	// workspace default rather than this collection's own row. Only set on
+	// collection-scoped reads.
+	ViewSettingsInherited bool `json:"view_settings_inherited,omitempty"`
+}
+
+// MilestoneSwimlaneConfig controls which milestone lanes a board renders.
+// GlobalMilestoneIDs pins specific global milestones so their (possibly empty)
+// lanes stay available as drop targets; ShowCompleted keeps completed milestone
+// lanes visible; ShowOpenFromCompleted collects open items still assigned to a
+// completed or canceled milestone into a dedicated rescue lane.
+type MilestoneSwimlaneConfig struct {
+	GlobalMilestoneIDs    []int `json:"global_milestone_ids,omitempty"`
+	ShowCompleted         bool  `json:"show_completed"`
+	ShowOpenFromCompleted bool  `json:"show_open_from_completed"`
 }
 
 // RoadmapConfig represents the configuration for a roadmap view
@@ -378,6 +589,7 @@ type BoardConfigurationRequest struct {
 	RoadmapConfig              *RoadmapConfig       `json:"roadmap_config,omitempty"`
 	ShowRightmostColumnLast50  bool                 `json:"show_rightmost_column_last_50"`
 	CompletedItemRetentionDays *int                 `json:"completed_item_retention_days"`
+	ViewSettings               *ViewSettings        `json:"view_settings,omitempty"`
 }
 
 // BoardColumnRequest represents the payload for a column in the board configuration

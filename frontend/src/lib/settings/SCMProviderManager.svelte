@@ -1,13 +1,18 @@
 <script>
   import { onMount } from 'svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { api } from '../api.js';
+  import { scmProviders } from '../api/scm.js';
+  import { post } from '../api/core.js';
   import { t } from '../stores/i18n.svelte.js';
-  import {
-    GitBranch, Plus, Edit, Trash2, RefreshCw,
-    TestTube, CheckCircle, XCircle
-  } from '@lucide/svelte';
-  import { IconBrandGithub as Github } from '@tabler/icons-svelte-runes';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Edit from '@lucide/svelte/icons/edit';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import TestTube from '@lucide/svelte/icons/test-tube';
+  import CheckCircle from '@lucide/svelte/icons/check-circle';
+  import XCircle from '@lucide/svelte/icons/x-circle';
+  import Github from '@tabler/icons-svelte-runes/icons/brand-github';
   import Button from '../components/Button.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import Modal from '../dialogs/Modal.svelte';
@@ -114,6 +119,13 @@
   }
 
   onMount(async () => {
+    // Surface OAuth callback errors redirected here by the backend
+    // (/admin/scm-providers?oauth=error&message=...), then clean the URL.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('oauth') === 'error') {
+      error = params.get('message') || t('settings.scmProviders.oauthCallbackError');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     await loadProviders();
   });
 
@@ -121,7 +133,7 @@
     try {
       loading = true;
       error = null;
-      const response = await api.scmProviders.getAll();
+      const response = await scmProviders.getAll();
       providers = response || [];
     } catch (err) {
       console.error('Failed to load SCM providers:', err);
@@ -246,16 +258,16 @@
     saving = true;
     try {
       if (editingProvider) {
-        await api.scmProviders.update(editingProvider.id, formData);
+        await scmProviders.update(editingProvider.id, formData);
         // Update workspace allowlist if restriction mode is restricted
         if (formData.workspace_restriction_mode === 'restricted') {
-          await api.scmProviders.updateAllowedWorkspaces(editingProvider.id, allowedWorkspaceIds);
+          await scmProviders.updateAllowedWorkspaces(editingProvider.id, allowedWorkspaceIds);
         }
       } else {
-        const newProvider = await api.scmProviders.create(formData);
+        const newProvider = await scmProviders.create(formData);
         // Set workspace allowlist if restriction mode is restricted
         if (formData.workspace_restriction_mode === 'restricted' && allowedWorkspaceIds.length > 0) {
-          await api.scmProviders.updateAllowedWorkspaces(newProvider.id, allowedWorkspaceIds);
+          await scmProviders.updateAllowedWorkspaces(newProvider.id, allowedWorkspaceIds);
         }
       }
       await loadProviders();
@@ -274,7 +286,7 @@
       return;
     }
     try {
-      const response = await api.scmProviders.getAllowedWorkspaces(providerId);
+      const response = await scmProviders.getAllowedWorkspaces(providerId);
       allowedWorkspaceIds = (response || []).map(w => w.workspace_id);
     } catch (err) {
       console.error('Failed to load allowed workspaces:', err);
@@ -292,7 +304,7 @@
     if (!ok) return;
 
     try {
-      await api.scmProviders.delete(provider.id);
+      await scmProviders.delete(provider.id);
       await loadProviders();
     } catch (err) {
       console.error('Failed to delete provider:', err);
@@ -304,7 +316,7 @@
     testLoading = true;
     testResult = null;
     try {
-      const result = await api.scmProviders.test(providerId || editingProvider?.id);
+      const result = await scmProviders.test(providerId || editingProvider?.id);
       testResult = result;
       // If testing from list (not modal), show result as toast
       if (providerId && !showEditModal) {
@@ -335,7 +347,7 @@
     discoveredInstallations = [];
 
     try {
-      const result = await api.post('/admin/scm-providers/github-app/discover-installations', {
+      const result = await post('/admin/scm-providers/github-app/discover-installations', {
         app_id: formData.github_app_id,
         private_key: formData.github_app_private_key
       });
@@ -399,7 +411,7 @@
   <!-- Header -->
   <PageHeader title={t('settings.scmProviders.title')} subtitle={t('settings.scmProviders.subtitle')} icon={GitBranch}>
     {#snippet actions()}
-      <Button variant="primary" onclick={openCreateModal} keyboardHint="A" hotkeyConfig={{ key: toHotkeyString('scmProviders', 'addProvider'), guard: () => !showCreateModal && !showEditModal }}>
+      <Button variant="primary" onclick={openCreateModal} keyboardHint="A" hotkeyConfig={{ key: toHotkeyString('scmProviders', 'addProvider'), guard: () => !showCreateModal && !showEditModal }} dataTestid="scm-provider-add">
         <Plus class="w-4 h-4 mr-2" />
         {t('settings.scmProviders.addProvider')}
       </Button>
@@ -433,7 +445,7 @@
     <Card shadow padding="none" class="divide-y">
       {#each providers as provider (provider.id)}
         {@const ProviderIcon = getProviderIcon(provider.provider_type)}
-        <div class="p-4 flex items-center justify-between" style="border-color: var(--ds-border);">
+        <div class="p-4 flex items-center justify-between" style="border-color: var(--ds-border);" data-testid={`scm-provider-row-${provider.id}`}>
           <div class="flex items-center space-x-4">
             <div class="flex-shrink-0">
               <ProviderIcon class="h-8 w-8" style="color: var(--ds-text-subtle);" />
@@ -482,14 +494,14 @@
           </div>
           <div class="flex items-center space-x-2">
             {#if provider.auth_method !== 'oauth'}
-              <Button variant="ghost" size="sm" onclick={() => testConnection(provider.id)} disabled={testLoading}>
+              <Button variant="ghost" size="sm" title={`${t('connections.testConnection')}: ${provider.name}`} onclick={() => testConnection(provider.id)} disabled={testLoading} dataTestid={`scm-provider-test-${provider.id}`}>
                 <TestTube class="w-4 h-4" />
               </Button>
             {/if}
-            <Button variant="ghost" size="sm" onclick={() => openEditModal(provider)}>
+            <Button variant="ghost" size="sm" title={`${t('common.edit')}: ${provider.name}`} onclick={() => openEditModal(provider)} dataTestid={`scm-provider-edit-${provider.id}`}>
               <Edit class="w-4 h-4" />
             </Button>
-            <Button variant="danger-ghost" size="sm" icon={Trash2} title={t('common.delete')} onclick={() => deleteProvider(provider)}></Button>
+            <Button variant="danger-ghost" size="sm" icon={Trash2} title={`${t('common.delete')}: ${provider.name}`} onclick={() => deleteProvider(provider)} dataTestid={`scm-provider-delete-${provider.id}`}></Button>
           </div>
         </div>
       {/each}
@@ -513,12 +525,14 @@
             bind:value={formData.slug}
             placeholder="github-main"
             disabled={!!editingProvider}
+            dataTestid="scm-provider-slug"
           />
         </FormField>
         <FormField label={t('settings.scmProviders.name')} error={formErrors.name}>
           <Input
             bind:value={formData.name}
             placeholder={t('settings.scmProviders.namePlaceholder')}
+            dataTestid="scm-provider-name"
           />
         </FormField>
       </div>
@@ -534,6 +548,8 @@
             getValue={(item) => item.value}
             getLabel={(item) => item.label}
             onSelect={(item) => handleProviderTypeChange(item.value)}
+            inputTestid="scm-provider-type"
+            optionTestid={(item) => `scm-provider-type-option-${item.value}`}
           />
         </div>
         <div>
@@ -544,6 +560,8 @@
             placeholder="Select auth method"
             getValue={(item) => item.value}
             getLabel={(item) => item.label}
+            inputTestid="scm-provider-auth"
+            optionTestid={(item) => `scm-provider-auth-option-${item.value}`}
           />
         </div>
       </div>
@@ -609,7 +627,7 @@
       <!-- Access Token Settings (stored internally as PAT for API compatibility) -->
       {#if formData.auth_method === 'pat'}
         <FormField label={t('settings.scmProviders.accessToken')} error={formErrors.personal_access_token} helper={getAccessTokenHelp()}>
-          <Input type="password" bind:value={formData.personal_access_token} />
+          <Input type="password" bind:value={formData.personal_access_token} dataTestid="scm-provider-token" />
         </FormField>
       {/if}
 
@@ -779,7 +797,7 @@
           <Button type="button" variant="secondary" onclick={closeModals}>
             {t('common.cancel')}
           </Button>
-          <Button type="submit" variant="primary" disabled={saving} keyboardHint="⏎">
+          <Button type="submit" variant="primary" disabled={saving} keyboardHint="⏎" dataTestid="scm-provider-submit">
             {#if saving}
               <Spinner size="sm" class="mr-2" />
             {/if}

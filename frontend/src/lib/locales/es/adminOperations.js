@@ -31,7 +31,7 @@ export default withEnglishAdminOperations({
   workspaceMembers: {
     invalidWorkspace: 'Espacio de trabajo no válido.', loadFailed: 'No se pudieron cargar los miembros del espacio de trabajo.', addMemberFailed: 'No se pudo añadir el miembro: {error}', addGroupFailed: 'No se pudo añadir el grupo: {error}',
     removeRoleTitle: '¿Quitar el rol {role} a {name}?', removeRoleMessage: 'Se eliminarán la asignación del rol y sus permisos.', removeRoleFailed: 'No se pudo quitar el rol: {error}',
-    summaryTitle: 'Resumen de acceso', summaryDescription: 'Muestra cómo se asignan los roles en este espacio. Un rol sin miembros ni grupos asignados está disponible para todos. Jerarquía de permisos: {viewer} → {editor} → {tester}.',
+    summaryTitle: 'Resumen de acceso', summaryDescription: 'Muestra cómo se asignan los roles en este espacio. Un rol sin miembros ni grupos asignados está disponible para todos. Asignar el rol {viewer} a alguien restringe el espacio para que solo los usuarios y grupos asignados puedan verlo. Jerarquía de permisos: {viewer} → {editor} → {tester}.',
     role: 'Rol', effectiveAccess: 'Acceso', assignments: 'Asignaciones', memberOrGroup: 'Miembro o grupo', rolesLabel: 'Roles', actions: 'Acciones',
     roles: {
       viewer: { name: 'Lector', description: 'Ver el contenido del espacio y participar en conversaciones' },
@@ -49,5 +49,9 @@ export default withEnglishAdminOperations({
     oauthClients: {
       title: 'Clientes OAuth', subtitle: 'Registra aplicaciones externas que autorizan usuarios de Windshift mediante OAuth 2.0 y PKCE y crean tokens de API por usuario.', empty: 'No hay clientes OAuth registrados', emptyDescription: 'Pulsa Registrar cliente para añadir una aplicación externa.', loadFailed: 'No se pudieron cargar los clientes OAuth', updated: 'Cliente OAuth actualizado', publicCreated: 'Cliente OAuth público creado', saveFailed: 'No se pudo guardar el cliente OAuth', rotateTitle: '¿Reemplazar el secreto de «{name}»?', rotateMessage: 'El secreto anterior dejará de funcionar de inmediato. Los tokens existentes seguirán hasta caducar; los intercambios futuros con el secreto anterior fallarán.', rotateFailed: 'No se pudo reemplazar el secreto', deleteMessage: 'Todos los tokens de acceso y actualización de este cliente se revocarán de inmediato. Los usuarios deberán volver a conectarse.', deleted: 'Cliente OAuth eliminado', deleteFailed: 'No se pudo eliminar el cliente OAuth', scopeHelp: 'Los tokens emitidos son tokens de API de Windshift por usuario. Heredan sus permisos, limitados a los ámbitos seleccionados.', redirectCount: 'URI de redirección: {count}', rotateSecret: 'Reemplazar secreto del cliente', editTitle: 'Editar cliente OAuth', registerTitle: 'Registrar cliente OAuth', confidential: 'Confidencial (servidor a servidor, con secreto)', public: 'Público (solo PKCE, sin secreto)', clientTypeHelp: 'Los clientes confidenciales guardan client_secret en el servidor. Los públicos deben usar PKCE en cada intercambio de tokens.', redirectHelp: 'Introduce una URI por línea. redirect_uri debe coincidir exactamente con una de ellas.', copySecretNow: 'Copia ahora este secreto', secretWarning: 'El secreto del cliente solo se muestra una vez. Windshift guarda únicamente su hash bcrypt; cópialo antes de cerrar. Si se pierde, reemplázalo.',
     },
+  },
+  systemCatalog: {
+    statuses: { open: 'Abierto', inProgress: 'En curso', done: 'Hecho' },
+    statusCategories: { toDo: 'Por hacer', inProgress: 'En curso', done: 'Hecho' },
   },
 });

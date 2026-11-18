@@ -15,6 +15,11 @@ type channelManagementCapability interface {
 
 type assetSetCapability interface {
 	HasAccessibleAssetSets(int) (bool, error)
+	ManagesAssetSets(int) (bool, error)
+}
+
+type boardManagementCapability interface {
+	OwnsBoardCollections(context.Context, int) (bool, error)
 }
 
 // ShellBootstrapHandler composes the capability snapshots needed by the
@@ -29,6 +34,7 @@ type ShellBootstrapHandler struct {
 	hub         *HubHandler
 	channels    channelManagementCapability
 	staleness   *WorkItemStalenessHandler
+	boards      boardManagementCapability
 }
 
 type ShellBootstrapResponse struct {
@@ -37,8 +43,11 @@ type ShellBootstrapResponse struct {
 	AttachmentStatus  *services.AttachmentStatus         `json:"attachment_status"`
 	AI                AIStatusResponse                   `json:"ai"`
 	HasAssetSets      bool                               `json:"has_asset_sets"`
+	ManagesAssetSets  bool                               `json:"manages_asset_sets"`
+	HasPortals        bool                               `json:"has_portals"`
 	HasActivePortals  bool                               `json:"has_active_portals"`
 	ManagesChannels   bool                               `json:"manages_channels"`
+	OwnsBoards        bool                               `json:"owns_boards"`
 	WorkItemStaleness services.WorkItemStalenessSettings `json:"work_item_staleness"`
 }
 
@@ -51,11 +60,16 @@ func NewShellBootstrapHandler(
 	hub *HubHandler,
 	channels channelManagementCapability,
 	staleness *WorkItemStalenessHandler,
+	boards ...boardManagementCapability,
 ) *ShellBootstrapHandler {
-	return &ShellBootstrapHandler{
+	h := &ShellBootstrapHandler{
 		features: features, setup: setup, attachments: attachments,
 		ai: ai, assets: assets, hub: hub, channels: channels, staleness: staleness,
 	}
+	if len(boards) > 0 {
+		h.boards = boards[0]
+	}
+	return h
 }
 
 func (h *ShellBootstrapHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +111,12 @@ func (h *ShellBootstrapHandler) Get(w http.ResponseWriter, r *http.Request) {
 		} else {
 			response.HasAssetSets = hasSets
 		}
+		managesSets, err := h.assets.ManagesAssetSets(user.ID)
+		if err != nil {
+			slog.Warn("shell bootstrap: asset management capability unavailable", "user_id", user.ID, "error", err)
+		} else {
+			response.ManagesAssetSets = managesSets
+		}
 	}
 	if h.hub != nil {
 		hasPortals, err := h.hub.HasActivePortals(r.Context())
@@ -104,6 +124,12 @@ func (h *ShellBootstrapHandler) Get(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("shell bootstrap: portal availability unavailable", "user_id", user.ID, "error", err)
 		} else {
 			response.HasActivePortals = hasPortals
+		}
+		anyPortals, err := h.hub.HasPortals(r.Context())
+		if err != nil {
+			slog.Warn("shell bootstrap: portal existence unavailable", "user_id", user.ID, "error", err)
+		} else {
+			response.HasPortals = anyPortals
 		}
 	}
 	if h.channels != nil {
@@ -123,5 +149,13 @@ func (h *ShellBootstrapHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if h.boards != nil {
+		owns, err := h.boards.OwnsBoardCollections(r.Context(), user.ID)
+		if err != nil {
+			slog.Warn("shell bootstrap: board management availability unavailable", "user_id", user.ID, "error", err)
+		} else {
+			response.OwnsBoards = owns
+		}
+	}
 	respondJSONOK(w, response)
 }

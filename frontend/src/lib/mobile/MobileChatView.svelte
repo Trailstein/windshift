@@ -1,11 +1,16 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { ChevronLeft, Send, Sparkles, Loader, Trash2 } from '@lucide/svelte';
-  import { chatStore } from '../stores/chatStore.svelte.js';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import Send from '@lucide/svelte/icons/send';
+  import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
+  import Loader from '@lucide/svelte/icons/loader';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import { chatStore, preprocessItemKeys } from '../stores/chatStore.svelte.js';
   import { buildChatContext } from '../features/chat/chatContext.js';
   import { currentRoute, navigate } from '../router.js';
-  import { renderMarkdown } from '../utils/render-markdown.js';
+  import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import Textarea from '../components/Textarea.svelte';
+  import { t } from '../stores/i18n.svelte.js';
 
   let text = $state('');
   let scrollEl = $state(null);
@@ -53,10 +58,10 @@
 
 <div class="chat">
 <header class="chat-header" data-testid="mobile-chat-header">
-  <button class="back" onclick={back} aria-label="Back" type="button"><ChevronLeft size={24} /></button>
-  <span class="title"><Sparkles size={17} /> Assistant</span>
+  <button class="back" onclick={back} aria-label={t('common.back')} type="button"><ChevronLeft size={24} /></button>
+  <span class="title"><IconMessageChatbot size={17} /> {t('mobile.chat.title')}</span>
   {#if messages.length > 0}
-    <button class="clear" onclick={() => chatStore.clearHistory()} aria-label="Clear conversation" type="button"><Trash2 size={18} /></button>
+    <button class="clear" onclick={() => chatStore.clearHistory()} aria-label={t('mobile.chat.clear')} type="button"><Trash2 size={18} /></button>
   {:else}
     <span class="spacer"></span>
   {/if}
@@ -65,9 +70,9 @@
 <div class="messages" bind:this={scrollEl} data-testid="mobile-chat-messages">
   {#if messages.length === 0}
     <div class="empty" data-testid="chat-empty">
-      <Sparkles size={28} />
-      <p>Ask about your work</p>
-      <span>The assistant can search items, summarize, and help you plan.</span>
+      <IconMessageChatbot size={28} />
+      <p>{t('mobile.chat.intro')}</p>
+      <span>{t('mobile.chat.help')}</span>
     </div>
   {:else}
     {#each messages as msg, i (i)}
@@ -77,10 +82,20 @@
         <div class="msg assistant" data-testid="chat-msg-assistant">
           {#if msg.error}
             <p class="err">{msg.error}</p>
+            {#if msg.errorDetail}
+              <p class="err-detail" data-testid="chat-provider-error">{msg.errorDetail}</p>
+            {/if}
           {:else}
-            <div class="html-content">{@html renderMarkdown(msg.content)}</div>
+            <div class="html-content">
+              <LazyMilkdownEditor
+                content={preprocessItemKeys(msg.content)}
+                readonly={true}
+                showToolbar={false}
+                compact={true}
+              />
+            </div>
             {#if msg.needsReview}
-              <p class="review">⚠ This answer may need review.</p>
+              <p class="review">⚠ {t('mobile.chat.review')}</p>
             {/if}
           {/if}
         </div>
@@ -88,7 +103,7 @@
     {/each}
   {/if}
   {#if loading}
-    <div class="msg assistant thinking" data-testid="chat-thinking"><Loader class="spin" size={16} /> Thinking…</div>
+    <div class="msg assistant thinking" data-testid="chat-thinking"><Loader class="spin" size={16} /> {t('mobile.chat.thinking')}</div>
   {/if}
 </div>
 
@@ -96,12 +111,12 @@
   <Textarea
     bind:value={text}
     onkeydown={onKeydown}
-    placeholder="Message the assistant…"
+    placeholder={t('mobile.chat.placeholder')}
     rows={1}
     data-testid="chat-input"
     class="mobile-chat-input"
   />
-  <button class="send" disabled={!text.trim() || loading || conversationLoading} data-testid="chat-send" aria-label="Send" type="submit">
+  <button class="send" disabled={!text.trim() || loading || conversationLoading} data-testid="chat-send" aria-label={t('mobile.chat.send')} type="submit">
     <Send size={18} />
   </button>
 </form>
@@ -137,6 +152,7 @@
   .assistant { align-self: flex-start; background-color: var(--ds-surface-raised); color: var(--ds-text); border: 1px solid var(--ds-border); border-bottom-left-radius: var(--radius-sm, 4px); }
   .assistant :global(.html-content) { font-size: 0.9375rem; }
   .err { margin: 0; color: var(--ds-text-danger, var(--ds-danger)); }
+  .err-detail { margin: 4px 0 0; font-size: 12px; word-break: break-word; color: var(--ds-text-subtle); }
   .review { margin: 0.4rem 0 0; font-size: 0.75rem; color: var(--ds-text-warning, var(--ds-text-subtle)); }
   .thinking { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--ds-text-subtle); }
   :global(.spin) { animation: spin 1s linear infinite; }

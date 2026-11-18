@@ -1,4 +1,5 @@
-import { api } from '../api.js';
+import { assets } from '../api/assets.js';
+import { getUsers } from '../api/users.js';
 
 const ASSET_CACHE_TTL_MS = 5 * 60_000;
 const MAX_ASSET_CACHE_ENTRIES = 2000;
@@ -18,6 +19,8 @@ class ReferenceDisplayCache {
   #pendingAssetLoads = [];
   #flushScheduled = false;
   #generation = 0;
+  #controller = new AbortController();
+  #assetControllers = new Set();
 
   async loadUsers() {
     if (this.users.length > 0) return this.users;
@@ -25,7 +28,7 @@ class ReferenceDisplayCache {
 
     const generation = this.#generation;
     this.usersLoading = true;
-    const request = Promise.resolve(api.getUsers())
+    const request = Promise.resolve(getUsers({ signal: this.#controller.signal }))
       .then((users) => {
         if (generation !== this.#generation) return [];
         this.users = users || [];
@@ -97,6 +100,7 @@ class ReferenceDisplayCache {
     }
 
     const controller = new AbortController();
+    this.#assetControllers.add(controller);
     const abortIfUnused = () => {
       if (requests.every((request) => request.signal?.aborted)) controller.abort();
     };
@@ -107,9 +111,10 @@ class ReferenceDisplayCache {
     try {
       const summaries = [];
       for (let start = 0; start < ids.length; start += ASSET_BATCH_SIZE) {
+        if (generation !== this.#generation) return;
         const chunk = ids.slice(start, start + ASSET_BATCH_SIZE);
         summaries.push(
-          ...((await api.assets.getSummaries(chunk, { signal: controller.signal })) || [])
+          ...((await assets.getSummaries(chunk, { signal: controller.signal })) || [])
         );
       }
 
@@ -129,6 +134,7 @@ class ReferenceDisplayCache {
         this.assets = next;
       }
     } finally {
+      this.#assetControllers.delete(controller);
       requests.forEach((request) => {
         request.signal?.removeEventListener('abort', abortIfUnused);
         request.resolve();
@@ -138,6 +144,10 @@ class ReferenceDisplayCache {
 
   reset() {
     this.#generation += 1;
+    this.#controller.abort();
+    this.#controller = new AbortController();
+    for (const controller of this.#assetControllers) controller.abort();
+    this.#assetControllers.clear();
     this.users = [];
     this.usersLoading = false;
     this.assets = new Map();

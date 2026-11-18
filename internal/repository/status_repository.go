@@ -36,7 +36,9 @@ func (r *StatusRepository) ListForWorkspaces(workspaceIDs []int) ([]models.Statu
 			         (SELECT id FROM workflows WHERE is_default = true ORDER BY id LIMIT 1)) AS workflow_id
 			FROM target_workspaces target
 			LEFT JOIN workspace_configuration_sets wcs ON wcs.workspace_id = target.id
-			LEFT JOIN configuration_sets cs ON cs.id = wcs.configuration_set_id
+			LEFT JOIN configuration_sets cs
+			  ON cs.id = COALESCE(wcs.configuration_set_id,
+			    (SELECT id FROM configuration_sets WHERE is_default = true ORDER BY id LIMIT 1))
 			LEFT JOIN configuration_set_item_types csit ON csit.configuration_set_id = cs.id
 		), available_statuses AS (
 			SELECT wt.from_status_id AS status_id FROM effective_workflows ew
@@ -89,7 +91,7 @@ func NewStatusRepository(db database.Database) *StatusRepository {
 }
 
 const statusJoinedSelect = `
-	SELECT s.id, COALESCE(s.builtin_key, ''), s.name, s.description, s.category_id, s.is_default, s.created_at, s.updated_at,
+	SELECT s.id, COALESCE(s.builtin_key, ''), s.name, COALESCE(s.description, ''), s.category_id, s.is_default, s.created_at, s.updated_at,
 	       sc.name as category_name, COALESCE(sc.builtin_key, ''), sc.color as category_color, sc.is_completed
 	FROM statuses s
 	JOIN status_categories sc ON s.category_id = sc.id`

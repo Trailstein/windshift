@@ -1,6 +1,14 @@
 import { getRequirementStarterContent } from './requirementStarterTemplates.js';
 
+/**
+ * The permission surface the requirement guards read. Structural so tests can
+ * pass a small fake instead of the full workspace-permissions store.
+ * @typedef {{ isSystemAdmin?: boolean, hasPermission: (workspaceId: number, permission: string) => boolean }} RequirementPermissionChecker
+ */
+
+/** @type {string} */
 export const DEFAULT_REQUIREMENT_TYPE = 'use_case';
+/** @type {string} */
 export const DEFAULT_REQUIREMENT_STATUS = 'draft';
 
 /** @param {string} type @param {(key: string) => string} t */
@@ -13,7 +21,7 @@ export function shouldConfirmTemplateReplace(content, contentTouched) {
   return Boolean(content?.trim() && contentTouched);
 }
 
-/** @param {import('../../stores/workspacePermissions.svelte.js').workspacePermissions} workspacePermissions @param {number} workspaceId */
+/** @param {RequirementPermissionChecker} workspacePermissions @param {number} workspaceId */
 export function canCreateRequirement(workspacePermissions, workspaceId) {
   return (
     workspacePermissions.isSystemAdmin ||
@@ -23,7 +31,7 @@ export function canCreateRequirement(workspacePermissions, workspaceId) {
   );
 }
 
-/** @param {import('../../stores/workspacePermissions.svelte.js').workspacePermissions} workspacePermissions @param {number} workspaceId */
+/** @param {RequirementPermissionChecker} workspacePermissions @param {number} workspaceId */
 export function canEditRequirement(workspacePermissions, workspaceId) {
   return (
     workspacePermissions.isSystemAdmin ||
@@ -34,7 +42,7 @@ export function canEditRequirement(workspacePermissions, workspaceId) {
 }
 
 /**
- * @param {import('../../stores/workspacePermissions.svelte.js').workspacePermissions} workspacePermissions
+ * @param {RequirementPermissionChecker} workspacePermissions
  * @param {Array<{ id: number }>} workspaces
  */
 export function canCreateRequirementInAnyWorkspace(workspacePermissions, workspaces) {
@@ -44,8 +52,9 @@ export function canCreateRequirementInAnyWorkspace(workspacePermissions, workspa
 
 /**
  * Default owner for a new requirement: the creator when they can be assigned.
- * @param {number | null | undefined} currentUserId
- * @param {Array<{ id: number }>} assignableUsers
+ * @param {number | string | null} currentUserId
+ * @param {Array<{ id: number | string }>} assignableUsers
+ * @returns {number | string | null}
  */
 export function defaultRequirementOwnerId(currentUserId, assignableUsers) {
   if (!currentUserId) return null;

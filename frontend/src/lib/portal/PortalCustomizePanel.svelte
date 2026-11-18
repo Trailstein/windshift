@@ -1,12 +1,24 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
+  import Lozenge from '../components/Lozenge.svelte';
   import { draggable } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
-  import {
-    Palette, Navigation, X, TextCursorInput, BookOpen, Check,
-    Plus, Trash2, Edit, MoreHorizontal, GripVertical,
-    Package, Shield, Table2, Edit3, Info
-  } from '@lucide/svelte';
+  import Palette from '@lucide/svelte/icons/palette';
+  import Navigation from '@lucide/svelte/icons/navigation';
+  import X from '@lucide/svelte/icons/x';
+  import TextCursorInput from '@lucide/svelte/icons/text-cursor-input';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Check from '@lucide/svelte/icons/check';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Edit from '@lucide/svelte/icons/edit';
+  import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
+  import GripVertical from '@lucide/svelte/icons/grip-vertical';
+  import Package from '@lucide/svelte/icons/package';
+  import Shield from '@lucide/svelte/icons/shield';
+  import Table2 from '@lucide/svelte/icons/table-2';
+  import Edit3 from '@lucide/svelte/icons/edit-3';
+  import Info from '@lucide/svelte/icons/info';
   import Tooltip from '../components/Tooltip.svelte';
   import DropdownMenu from '../layout/DropdownMenu.svelte';
   import RequestTypeVisibilityModal from '../dialogs/RequestTypeVisibilityModal.svelte';
@@ -22,14 +34,18 @@
   } from '../stores/portal.svelte.js';
   import { gradients, iconMap } from '../stores/portalPresentation.js';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
-  import { api } from '../api.js';
+  import { pages } from '../api/pages.js';
+  import { assetReports, requestTypes } from '../api/channels.js';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { portalAuthStore } from '../stores/portalAuth.svelte.js';
-  import { authStore } from '../stores';
+  import { authStore } from '../stores/auth.svelte.js';
   import { loadPermissionProfile } from '../stores/permissionProfile.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { surfaceError } from '../stores/toasts.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
   import DescriptionText from '../components/DescriptionText.svelte';
   import RequestTypeFieldsBuilder from '../dialogs/RequestTypeFieldsBuilder.svelte';
+  import PagePicker from '../pickers/PagePicker.svelte';
 
   let {
     onOpenRequestTypeModal = () => {},
@@ -58,13 +74,12 @@
   // Knowledge-base workspace-pages wiring state (see the knowledge-base
   // customize section). Workspaces and page titles load lazily when the
   // section opens; the wiring itself lives in the portal store so both
-  // persistence paths serialize identically.
+  // persistence paths serialize identically. Start pages are picked through
+  // the searchable PagePicker, so no page tree is held here.
   let kbWorkspaceId = $state('');
   let kbScope = $state('entire');
-  let kbRootPageId = $state('');
+  let kbRootPageId = $state(null);
   let kbWorkspaces = $state([]);
-  let kbPages = $state([]);
-  let kbPagesLoading = $state(false);
   let kbPageTitles = $state({});
   // Workspace administration rights of the current manager, resolved from
   // their permission profile. Null until loaded; the customize panel lives in
@@ -90,7 +105,7 @@
 
   async function loadKbWorkspaces() {
     try {
-      kbWorkspaces = (await api.workspaces.getAll()) ?? [];
+      kbWorkspaces = (await workspacesStore.load()) ?? [];
     } catch (err) {
       console.error('Failed to load workspaces for knowledge base wiring:', err);
       kbWorkspaces = [];
@@ -105,9 +120,9 @@
       const profile = await loadPermissionProfile(userId);
       kbIsSystemAdmin = profile.has_system_admin === true;
       const adminIds = new Set();
-      for (const wp of profile.workspace_permissions || []) {
-        if (wp.permission?.permission_key === 'workspace.admin') {
-          adminIds.add(Number(wp.workspace_id));
+      for (const [wsId, keys] of Object.entries(profile.workspace_permissions || {})) {
+        if (keys.includes('workspace.admin')) {
+          adminIds.add(Number(wsId));
         }
       }
       kbAdminWorkspaceIds = adminIds;
@@ -117,42 +132,27 @@
     }
   }
 
-  async function loadKbPages(workspaceId) {
-    kbPagesLoading = true;
-    try {
-      const response = await api.pages.getAll(workspaceId);
-      kbPages = Array.isArray(response) ? response : (response?.items ?? []);
-    } catch (err) {
-      console.error('Failed to load pages for knowledge base wiring:', err);
-      kbPages = [];
-    } finally {
-      kbPagesLoading = false;
-    }
-  }
-
   async function loadKbPageTitles() {
     const sources = portalStore.knowledgeBasePageSources || [];
-    const workspaceIds = [...new Set(sources.map((s) => s.workspace_id))];
-    for (const workspaceId of workspaceIds) {
-      if (kbPageTitles[workspaceId]) continue;
-      try {
-        const pages = await api.pages.getAll(workspaceId);
-        const rows = Array.isArray(pages) ? pages : (pages?.items ?? []);
-        const titles = { ...kbPageTitles };
-        for (const page of rows) titles[page.id] = page.title;
-        titles[`ws:${workspaceId}`] = true;
-        kbPageTitles = titles;
-      } catch (err) {
-        console.error('Failed to load page titles for knowledge base wiring:', err);
+    const workspaceIds = [...new Set(sources.map((s) => s.workspace_id))]
+      .filter((id) => kbPageTitles[`ws:${id}`] !== true);
+    if (workspaceIds.length === 0) return;
+    try {
+      const rows = await pages.getTitles(workspaceIds);
+      const titles = { ...kbPageTitles };
+      for (const row of Array.isArray(rows) ? rows : []) {
+        titles[row.page_id] = row.title;
       }
+      for (const workspaceId of workspaceIds) titles[`ws:${workspaceId}`] = true;
+      kbPageTitles = titles;
+    } catch (err) {
+      console.error('Failed to load page titles for knowledge base wiring:', err);
     }
   }
 
   function onKbWorkspaceChange() {
-    kbRootPageId = '';
+    kbRootPageId = null;
     kbScope = 'entire';
-    kbPages = [];
-    if (kbWorkspaceId) void loadKbPages(Number(kbWorkspaceId));
   }
 
   function addKbPageSource() {
@@ -160,13 +160,12 @@
     if (!workspaceId) return;
     const source =
       kbScope === 'subtree' && kbRootPageId
-        ? { workspace_id: workspaceId, root_page_id: Number(kbRootPageId) }
+        ? { workspace_id: workspaceId, root_page_id: kbRootPageId }
         : { workspace_id: workspaceId };
     portalStore.addKnowledgeBasePageSource(source);
     kbWorkspaceId = '';
     kbScope = 'entire';
-    kbRootPageId = '';
-    kbPages = [];
+    kbRootPageId = null;
   }
 
   function kbSourceLabel(source) {
@@ -244,10 +243,10 @@
     if (!confirmed) return;
 
     try {
-      await api.assetReports.delete(portalStore.portalData?.channel_id, id);
+      await assetReports.delete(portalStore.portalData?.channel_id, id);
       await portalCatalogStore.loadAssetReports();
     } catch (err) {
-      console.error('Failed to delete asset report:', err);
+      surfaceError(err, { context: 'deleteAssetReport' });
     }
   }
 
@@ -264,10 +263,10 @@
     if (!confirmed) return;
 
     try {
-      await api.requestTypes.delete(portalStore.portalData?.channel_id, id);
+      await requestTypes.delete(portalStore.portalData?.channel_id, id);
       await portalCatalogStore.loadRequestTypes();
     } catch (err) {
-      console.error('Failed to delete request type:', err);
+      surfaceError(err, { context: 'deleteRequestType' });
     }
   }
 
@@ -371,7 +370,8 @@
   });
 </script>
 
-<!-- Customization Panel Overlay (hide when editing request types so sections are visible) -->
+<!-- Customization Panel Overlay (hidden while the request-types or
+     asset-reports section is active so section drop zones stay reachable) -->
 
 <!-- Shared card fragments for the request-type and asset-report lists. -->
 {#snippet cardIconBadge(color, Icon)}
@@ -382,8 +382,8 @@
   </div>
 {/snippet}
 
-{#snippet dragHandle()}
-  <div class="cursor-grab active:cursor-grabbing pt-1" style="color: {portalStore.isDarkMode ? '#64748b' : '#9ca3af'};" data-drag-handle>
+{#snippet dragHandle(testId)}
+  <div class="cursor-grab active:cursor-grabbing pt-1" style="color: {portalStore.isDarkMode ? '#64748b' : '#9ca3af'};" data-drag-handle data-testid={testId}>
     <GripVertical class="w-4 h-4" />
   </div>
 {/snippet}
@@ -407,14 +407,7 @@
   </div>
 {/snippet}
 
-<ModalBackdrop
-  show={portalStore.showCustomizePanel && portalStore.activeSection !== 'request-types'}
-  opacity={0.3}
-  blur={0}
-  align="none"
-  onclose={() => portalStore.showCustomizePanel = false}
-/>
-
+{#snippet customizationPanel()}
 <!-- Customization Panel - Slides from Left.
      In edit mode, leave room for Portal's edit bar above the fixed panels.
      The full-bleed shadow is only applied when the inline fields builder
@@ -495,6 +488,7 @@
         {#snippet children()}
           <button
             onclick={() => portalStore.activeSection = 'asset-reports'}
+            data-testid="portal-customize-asset-reports-section"
             class="w-10 h-10 rounded flex items-center justify-center cursor-pointer transition-all mb-1"
             style="background-color: {portalStore.activeSection === 'asset-reports' ? 'var(--ds-background-neutral)' : 'transparent'};"
           >
@@ -575,6 +569,7 @@
             {gradients}
             selectedIndex={portalStore.selectedGradient}
             hasBackgroundImage={portalStore.hasBackgroundImage}
+            isDarkMode={portalStore.isDarkMode}
             onSelect={(index) => portalStore.selectGradient(index)}
             columns={6}
             size={25}
@@ -623,6 +618,7 @@
             {#each portalCatalogStore.requestTypes as requestType}
               {@const hasNoFields = requestType.field_count === 0}
               {@const isExpanded = expandedRequestTypeForFields?.id === requestType.id}
+              {@const isSystemRequestType = requestType.kind === 'email'}
               {@const RequestTypeIcon = iconMap[requestType.icon] || Package}
               <div
                 class="p-3 rounded border transition-all"
@@ -642,12 +638,17 @@
                   {@render cardIconBadge(requestType.color, RequestTypeIcon)}
 
                   <!-- Drag Handle -->
-                  {@render dragHandle()}
+                  {@render dragHandle('portal-request-type-drag-handle')}
 
                   <!-- Content -->
                   <div class="flex-1 min-w-0">
-                    <div class="font-medium text-sm mb-1" style="color: {portalStore.isDarkMode ? '#e2e8f0' : '#111827'};">
-                      {requestType.name}
+                    <div class="font-medium text-sm mb-1 flex items-center gap-2" style="color: {portalStore.isDarkMode ? '#e2e8f0' : '#111827'};">
+                      <span>{requestType.name}</span>
+                      {#if isSystemRequestType}
+                        <Lozenge color="gray" dataTestid="request-type-system-badge-{requestType.id}">
+                          {t('portal.customize.systemRequestType')}
+                        </Lozenge>
+                      {/if}
                     </div>
                     {#if requestType.description}
                       <div class="text-xs mb-2" style="color: {portalStore.isDarkMode ? '#94a3b8' : '#6b7280'};">
@@ -661,22 +662,30 @@
                           <div>{requestType.workspace_name}{#if requestType.workspace_key}&nbsp;({requestType.workspace_key}){/if}</div>
                         {/if}
                       </div>
-                      <button
-                        onclick={() => expandedRequestTypeForFields = isExpanded ? null : requestType}
-                        class="text-xs hover:underline text-right"
-                        style="color: {hasNoFields ? '#f59e0b' : 'var(--ds-text-link)'};"
-                      >
-                        {#if hasNoFields}
-                          <div class="font-medium">{t('portal.customize.addFields')}</div>
-                        {:else}
-                          <div>{t('portal.customize.fields')} ({requestType.field_count})</div>
-                        {/if}
-                      </button>
+                      {#if isSystemRequestType}
+                        <div class="text-xs" style="color: {portalStore.isDarkMode ? '#94a3b8' : '#6b7280'};">
+                          {t('portal.customize.systemRequestTypeHelp')}
+                        </div>
+                      {:else}
+                        <button
+                          onclick={() => expandedRequestTypeForFields = isExpanded ? null : requestType}
+                          class="text-xs hover:underline text-right"
+                          style="color: {hasNoFields ? '#f59e0b' : 'var(--ds-text-link)'};"
+                        >
+                          {#if hasNoFields}
+                            <div class="font-medium">{t('portal.customize.addFields')}</div>
+                          {:else}
+                            <div>{t('portal.customize.fields')} ({requestType.field_count})</div>
+                          {/if}
+                        </button>
+                      {/if}
                     </div>
                   </div>
 
-                  <!-- Visibility Button -->
-                  {@render visibilityShield(hasVisibilityRestrictions(requestType), () => openVisibilityModal(requestType))}
+                  <!-- Visibility Button (system rows are internal, never public) -->
+                  {#if !isSystemRequestType}
+                    {@render visibilityShield(hasVisibilityRestrictions(requestType), () => openVisibilityModal(requestType))}
+                  {/if}
 
                   <!-- Actions Dropdown -->
                   <div class="flex-shrink-0">
@@ -686,21 +695,31 @@
                       triggerStyle="color: {portalStore.isDarkMode ? '#94a3b8' : '#6b7280'};"
                       showChevron={false}
                       iconOnly={true}
+                      triggerTestid="request-type-actions-{requestType.id}"
+                      triggerLabel={requestType.name}
                       placement="bottom-end"
-                      items={[
-                        {
-                          title: t('common.edit'),
-                          icon: Edit,
-                          onClick: () => onOpenRequestTypeModal('edit', requestType)
-                        },
-                        { type: 'divider' },
-                        {
-                          title: t('common.delete'),
-                          icon: Trash2,
-                          color: 'var(--ds-text-danger)',
-                          onClick: () => deleteRequestType(requestType.id)
-                        }
-                      ]}
+                      items={isSystemRequestType
+                        ? [
+                            {
+                              title: t('common.edit'),
+                              icon: Edit,
+                              onClick: () => onOpenRequestTypeModal('edit', requestType)
+                            }
+                          ]
+                        : [
+                            {
+                              title: t('common.edit'),
+                              icon: Edit,
+                              onClick: () => onOpenRequestTypeModal('edit', requestType)
+                            },
+                            { type: 'divider' },
+                            {
+                              title: t('common.delete'),
+                              icon: Trash2,
+                              color: 'var(--ds-text-danger)',
+                              onClick: () => deleteRequestType(requestType.id)
+                            }
+                          ]}
                     />
                   </div>
                 </div>
@@ -747,13 +766,14 @@
                 style="background-color: {portalStore.isDarkMode ? '#334155' : '#f9fafb'}; border-color: {portalStore.isDarkMode ? '#475569' : '#e5e7eb'};"
                 data-asset-report-card
                 data-asset-report-id={report.id}
+                data-testid="portal-customize-asset-report-card"
               >
                 <div class="flex items-start gap-3">
                   <!-- Icon Preview -->
                   {@render cardIconBadge(report.color, ReportIcon)}
 
                   <!-- Drag Handle -->
-                  {@render dragHandle()}
+                  {@render dragHandle('portal-asset-report-drag-handle')}
 
                   <!-- Content -->
                   <div class="flex-1 min-w-0">
@@ -1004,22 +1024,14 @@
                     <label for="kb-add-page" class="block text-xs font-medium mb-1" style="color: var(--ds-text);">
                       {t('portal.customize.workspacePagesPickPage')}
                     </label>
-                    {#if kbPagesLoading}
-                      <p class="text-xs" style="color: var(--ds-text-subtle);">{t('common.loading')}</p>
-                    {:else}
-                      <select
-                        id="kb-add-page"
-                        class="w-full text-xs rounded p-2"
-                        style="background-color: var(--ds-surface-raised); color: var(--ds-text); border-color: var(--ds-border);"
-                        bind:value={kbRootPageId}
-                        data-testid="kb-add-page"
-                      >
-                        <option value="">{t('portal.customize.workspacePagesPickPagePlaceholder')}</option>
-                        {#each kbPages as page}
-                          <option value={String(page.id)}>{'\u00a0'.repeat(page.depth * 2)}{page.title}</option>
-                        {/each}
-                      </select>
-                    {/if}
+                    <PagePicker
+                      id="kb-add-page"
+                      workspaceId={Number(kbWorkspaceId)}
+                      bind:value={kbRootPageId}
+                      placeholder={t('portal.customize.workspacePagesPickPagePlaceholder')}
+                      inputTestid="kb-add-page"
+                      optionTestid={(opt) => `kb-add-page-option-${opt.item?.id}`}
+                    />
                   </div>
                 {/if}
                 <button
@@ -1066,6 +1078,17 @@
       onclose={() => expandedRequestTypeForFields = null}
     />
   </div>
+{/if}
+{/snippet}
+
+{#if portalStore.showCustomizePanel && portalStore.activeSection !== 'request-types' && portalStore.activeSection !== 'asset-reports'}
+  <ModalBackdrop show={true} opacity={0.3} blur={0} align="none"
+    ariaLabel={t('portal.customize.heroGradient')}
+    onclose={() => portalStore.showCustomizePanel = false}>
+    {@render customizationPanel()}
+  </ModalBackdrop>
+{:else}
+  {@render customizationPanel()}
 {/if}
 
 <!-- Request Type Visibility Modal -->

@@ -1,8 +1,12 @@
 <script>
+  import { createOwnedPopup } from '../../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
   import { createPopover, melt } from '@melt-ui/svelte';
-  import { IconPlus, IconCheck, IconX } from '@tabler/icons-svelte-runes';
+  import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
+  import IconCheck from '@tabler/icons-svelte-runes/icons/check';
+  import IconX from '@tabler/icons-svelte-runes/icons/x';
   import { tick } from 'svelte';
-  import { api } from '../../api.js';
+  import { pageLabels } from '../../api/pages.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import Input from '../../components/Input.svelte';
@@ -38,6 +42,8 @@
     forceVisible: true,
     positioning: { strategy: 'fixed', placement: 'bottom-start', fitViewport: true },
     portal: 'body',
+    disableFocusTrap: ownedPopup.withinModal,
+    closeFocus: ownedPopup.withinModal ? null : undefined,
   });
 
   // Lazy-load labels on first open so the trigger button doesn't fire a
@@ -68,7 +74,7 @@
   async function load() {
     loading = true;
     try {
-      const resp = await api.pageLabels.list(workspaceId);
+      const resp = await pageLabels.list(workspaceId);
       labels = resp || [];
       loadedOnce = true;
     } catch (err) {
@@ -99,7 +105,7 @@
     if (!name) return;
     creating = true;
     try {
-      const created = await api.pageLabels.create(workspaceId, { name, color: createColor });
+      const created = await pageLabels.create(workspaceId, { name, color: createColor });
       labels = [...labels, created].sort((a, b) => a.name.localeCompare(b.name));
       search = '';
       createColor = '#3B82F6';
@@ -152,7 +158,7 @@
 </button>
 
 {#if $open}
-  <div use:melt={$content} class="popover" data-testid="page-label-picker">
+  <div use:melt={$content} use:ownedPopup={{ close: () => { $open = false; } }} class="popover" data-testid="page-label-picker">
     <div class="search-row">
       <Input
         bind:inputRef={searchInputEl}

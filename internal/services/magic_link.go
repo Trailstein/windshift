@@ -8,19 +8,25 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
 	"windshift/internal/database"
 	"windshift/internal/emailutil"
+	"windshift/internal/i18n"
+	"windshift/internal/models"
 	"windshift/internal/repository"
 )
 
 var (
-	ErrMagicLinkExpired          = errors.New("magic link has expired")
-	ErrMagicLinkInvalid          = errors.New("magic link is invalid")
-	ErrMagicLinkAlreadyUsed      = errors.New("magic link has already been used")
-	ErrMagicLinkChannelMismatch  = errors.New("magic link issued for a different portal")
+	ErrMagicLinkExpired         = errors.New("magic link has expired")
+	ErrMagicLinkInvalid         = errors.New("magic link is invalid")
+	ErrMagicLinkAlreadyUsed     = errors.New("magic link has already been used")
+	ErrMagicLinkChannelMismatch = errors.New("magic link issued for a different portal")
+	// ErrPortalCustomerDeactivated refuses link issuance for a deactivated
+	// customer; the session layer refuses them anyway (WI-1554).
+	ErrPortalCustomerDeactivated = errors.New("portal customer deactivated")
 	ErrPortalCustomerNotFound    = errors.New("portal customer not found")
 	ErrMagicLinkGenerationFailed = errors.New("failed to generate magic link token")
 )
@@ -79,6 +85,18 @@ func (s *MagicLinkService) GenerateApprovalMagicLink(portalCustomerID int, chann
 }
 
 func (s *MagicLinkService) generateMagicLink(portalCustomerID int, channelID *int, expiry time.Duration) (string, error) {
+	// Deactivated customers get no link — the auth paths all refuse them
+	// (WI-1554), so issuing a token would only invite a confusing dead end.
+	// Callers treat this like any other failure (generic success for sign-in
+	// requests, so enumeration is not aided).
+	var deactivatedAt sql.NullTime
+	if err := s.db.QueryRow(`SELECT deactivated_at FROM portal_customers WHERE id = ?`, portalCustomerID).Scan(&deactivatedAt); err != nil {
+		return "", fmt.Errorf("failed to load portal customer state: %w", err)
+	}
+	if deactivatedAt.Valid {
+		return "", ErrPortalCustomerDeactivated
+	}
+
 	tokenBytes := make([]byte, MagicLinkTokenLength)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrMagicLinkGenerationFailed, err)
@@ -102,20 +120,56 @@ func (s *MagicLinkService) generateMagicLink(portalCustomerID int, channelID *in
 	return token, nil
 }
 
-// SendMagicLinkEmail sends the magic link email to the portal customer.
-// The token is placed in the URL fragment (#) so it is not transmitted in
-// HTTP Referer headers, query-string logs, or any third-party request
-// initiated by the verify page. The token is already URL-safe
-// (base64.URLEncoding), so no further escaping is needed.
-func (s *MagicLinkService) SendMagicLinkEmail(email, name, token, portalSlug string) error {
+// SendMagicLinkEmail sends the magic link email to the portal customer in the
+// supplied locale. The token is placed in the URL fragment (#) so it is not
+// transmitted in HTTP Referer headers, query-string logs, or any third-party
+// request initiated by the verify page. The token is already URL-safe
+// (base64.URLEncoding), so no further escaping is needed. An optional `next`
+// destination (a same-portal path already validated by the caller) rides
+// alongside the token so the customer resumes the page that sent them to
+// sign in instead of landing on the portal home.
+func (s *MagicLinkService) SendMagicLinkEmail(email, name, token, portalSlug, next, locale string) error {
 	if name == "" {
 		name = "there"
 	}
-	url := fmt.Sprintf("%s/portal/%s/verify#token=%s", s.baseURL, portalSlug, token)
-	return s.smtpSender.SendTransactional(email, emailutil.TemplateMagicLink, struct {
+	locale = i18n.Normalize(locale)
+	magicURL := fmt.Sprintf("%s/portal/%s/verify#token=%s", s.baseURL, portalSlug, token)
+	if next != "" {
+		magicURL += "&next=" + escapeFragmentValue(next)
+	}
+	return s.smtpSender.SendTransactional(email, locale, emailutil.TemplateMagicLink, struct {
 		FirstName    string
 		MagicLinkURL string
-	}{name, url})
+		ExpiresIn    string
+	}{name, magicURL, i18n.HumanizeDuration(locale, MagicLinkExpiry)})
+}
+
+// PortalNextPath validates an optional post-sign-in destination supplied with
+// a magic-link request. Only paths inside the requesting portal are accepted,
+// so a crafted request cannot turn the emailed link into an open redirect.
+// Invalid or over-long values are dropped rather than rejected, keeping the
+// sign-in request response uniform.
+func PortalNextPath(raw, portalSlug string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return ""
+	}
+	prefix := "/portal/" + portalSlug
+	if raw != prefix && !strings.HasPrefix(raw, prefix+"/") && !strings.HasPrefix(raw, prefix+"?") {
+		return ""
+	}
+	return raw
+}
+
+// escapeFragmentValue percent-encodes a value embedded in the verify URL
+// fragment. QueryEscape handles the `&` and `?` separators; its `+` encoding
+// for spaces is rewritten to %20 because the frontend decodes the fragment
+// with decodeURIComponent, which does not treat `+` as a space.
+func escapeFragmentValue(value string) string {
+	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
 }
 
 // SendApprovalRequestEmail sends an "approval requested" email to a portal
@@ -129,13 +183,25 @@ func (s *MagicLinkService) SendApprovalRequestEmail(email, name, token, portalSl
 	if name == "" {
 		name = "there"
 	}
+	locale := s.customerLocale(email)
 	approvalURL := fmt.Sprintf("%s/portal/%s/verify#token=%s&next=/portal/%s/approvals/%d", s.baseURL, portalSlug, token, portalSlug, requestID)
-	return s.smtpSender.SendTransactional(email, emailutil.TemplateApprovalRequested, struct {
+	return s.smtpSender.SendTransactional(email, locale, emailutil.TemplateApprovalRequested, struct {
 		FirstName   string
 		ItemKey     string
 		ItemTitle   string
 		ApprovalURL string
-	}{name, itemKey, itemTitle, approvalURL})
+		ExpiresIn   string
+	}{name, itemKey, itemTitle, approvalURL, i18n.HumanizeDuration(locale, ApprovalMagicLinkExpiry)})
+}
+
+// customerLocale resolves the recipient portal customer's stored language,
+// falling back to the default when unset or when no customer row exists.
+func (s *MagicLinkService) customerLocale(email string) string {
+	language, err := repository.NewPortalCustomerRepository(s.db).LanguageByEmail(context.Background(), email)
+	if err != nil || language == "" {
+		return i18n.Default
+	}
+	return i18n.Normalize(language)
 }
 
 // ValidateMagicLink validates a magic link token presented at a specific
@@ -237,7 +303,21 @@ func (s *MagicLinkService) FindOrCreatePortalCustomer(email, name string, channe
 	}
 
 	repo := repository.NewPortalCustomerRepository(s.db)
-	customerID, created, err := repo.FindOrCreateByEmail(context.Background(), name, email)
+	access := repository.NewCustomerAccessRepository(s.db)
+	policy, err := access.Policy(context.Background(), "portal", channelID)
+	if err != nil {
+		return 0, err
+	}
+	if policy.Mode == "organisations" {
+		id, err := repo.FindIDByEmail(email)
+		if err != nil {
+			return 0, repository.ErrCustomerAccessDenied
+		}
+		if err := access.PortalLoginAllowed(context.Background(), id, channelID); err != nil {
+			return 0, err
+		}
+	}
+	customerID, created, err := repo.FindOrCreateByEmail(context.Background(), name, email, models.CustomerCreatedViaMagicLink)
 	if err != nil {
 		return 0, err
 	}
@@ -249,6 +329,21 @@ func (s *MagicLinkService) FindOrCreatePortalCustomer(email, name string, channe
 		slog.Info("portal customer created", slog.String("component", "magic_link"), slog.Int("portal_customer_id", customerID), slog.String("email", email))
 	}
 	return customerID, nil
+}
+
+// SendBoardMagicLinkEmail keeps board sign-in tokens out of server URLs and referrers.
+func (s *MagicLinkService) SendBoardMagicLinkEmail(email, name, token, slug, locale string) error {
+	if s.smtpSender == nil {
+		return errors.New("email delivery is not configured")
+	}
+	if name == "" {
+		name = "there"
+	}
+	return s.smtpSender.SendTransactional(email, i18n.Normalize(locale), emailutil.TemplateMagicLink, struct {
+		FirstName    string
+		MagicLinkURL string
+		ExpiresIn    string
+	}{name, fmt.Sprintf("%s/board/%s#customer_token=%s", s.baseURL, slug, token), i18n.HumanizeDuration(locale, MagicLinkExpiry)})
 }
 
 // GetPortalCustomerByEmail finds a portal customer by email
@@ -271,5 +366,5 @@ func (s *MagicLinkService) CleanupExpiredMagicLinks() error {
 	if err != nil {
 		return fmt.Errorf("failed to cleanup expired magic links: %w", err)
 	}
-	return nil
+	return repository.NewCustomerAccessRepository(s.db).CleanupExpired(context.Background(), time.Now())
 }

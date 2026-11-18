@@ -2,8 +2,18 @@
   import { onMount } from 'svelte';
   import Spinner from '../components/Spinner.svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { Shield, Calendar, Image as ImageIcon, Terminal, Key, Users, UserCog, AlertTriangle, ChevronDown, ChevronUp } from '@lucide/svelte';
-  import { agentSecurity, getSecuritySettings, updateSecuritySettings, authPolicy } from '../api.js';
+  import Shield from '@lucide/svelte/icons/shield';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import ImageIcon from '@lucide/svelte/icons/image';
+  import Terminal from '@lucide/svelte/icons/terminal';
+  import Key from '@lucide/svelte/icons/key';
+  import Users from '@lucide/svelte/icons/users';
+  import UserCog from '@lucide/svelte/icons/user-cog';
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import { agentSecurity } from '../api/agentSecurity.js';
+  import { authPolicy, getSecuritySettings, updateSecuritySettings } from '../api/admin.js';
   import AgentSecurityAllowlistEditor from './AgentSecurityAllowlistEditor.svelte';
   import Toggle from '../components/Toggle.svelte';
   import Input from '../components/Input.svelte';
@@ -15,6 +25,7 @@
   import { errorToast } from '../stores/toasts.svelte.js';
   import PageHeader from '../layout/PageHeader.svelte';
   import DescriptionText from '../components/DescriptionText.svelte';
+  import { capabilitiesStore } from '../stores/capabilities.svelte.js';
 
   let loading = $state(true);
   let saving = $state(false);
@@ -22,6 +33,7 @@
   let calendarFeedEnabled = $state(true);
   let pluginCliExecEnabled = $state(false);
   let allowExternalImages = $state(false);
+  let publicBoardsEnabled = $state(true);
   let allowUserManagedAgents = $state(false);
   let maxAgentsPerUser = $state(5);
   let workspaceManagedAgents = $state(true);
@@ -48,6 +60,7 @@
   });
   let authPolicyStats = $state(null);
   let affectedUsers = $state([]);
+  let affectedUsersCount = $state(0);
   let showAffectedUsers = $state(false);
   let loadingPolicy = $state(false);
   let savingPolicy = $state(false);
@@ -115,6 +128,7 @@
       calendarFeedEnabled = settings.calendar_feed_enabled ?? true;
       pluginCliExecEnabled = settings.plugin_cli_exec_enabled ?? false;
       allowExternalImages = settings.allow_external_images ?? false;
+      publicBoardsEnabled = settings.public_boards_enabled ?? true;
       allowUserManagedAgents = settings.allow_user_managed_agents ?? false;
       maxAgentsPerUser = settings.max_agents_per_user ?? 5;
       workspaceManagedAgents = settings.workspace_managed_agents ?? true;
@@ -138,9 +152,12 @@
       authPolicyConfig = config;
       authPolicyStats = stats;
 
-      // Load affected users if not password policy
+      // Load affected users if not password policy (bounded page; the
+      // response carries the full total separately)
       if (config.policy !== 'password') {
-        affectedUsers = await authPolicy.getAffected();
+        const page = await authPolicy.getAffected();
+        affectedUsers = page.users;
+        affectedUsersCount = page.total_count;
       }
     } catch (err) {
       console.error('Failed to load auth policy:', err);
@@ -156,6 +173,7 @@
         calendar_feed_enabled: calendarFeedEnabled,
         plugin_cli_exec_enabled: pluginCliExecEnabled,
         allow_external_images: allowExternalImages,
+        public_boards_enabled: publicBoardsEnabled,
         allow_user_managed_agents: allowUserManagedAgents,
         max_agents_per_user: maxAgentsPerUser,
         workspace_managed_agents: workspaceManagedAgents,
@@ -204,6 +222,11 @@
     if (!(await saveSettings())) {
       allowExternalImages = !newValue;
     }
+  }
+
+  async function handlePublicBoardsToggle(newValue) {
+    publicBoardsEnabled = newValue;
+    if (!(await saveSettings())) publicBoardsEnabled = !newValue;
   }
 
   async function handleUserManagedAgentsToggle(newValue) {
@@ -273,6 +296,12 @@
     <StateDisplay type="loading" />
   {:else}
     <!-- Calendar Feed Settings -->
+    <Panel padding="spacious">
+      <h2 class="mb-3 font-semibold">Public boards</h2>
+      <Toggle id="security-public-boards-enabled" dataTestid="security-public-boards-enabled" bind:checked={publicBoardsEnabled} disabled={saving} onchange={handlePublicBoardsToggle} label="Allow external board publications" />
+      <DescriptionText>Pausing retains publication settings and URLs. Re-enabling resumes boards that have not been disabled or revoked.</DescriptionText>
+      {#if !publicBoardsEnabled}<AlertBox variant="warning" message="External board access is paused on this instance." />{/if}
+    </Panel>
     <Panel padding="spacious">
       <div class="flex items-start gap-4">
         <div class="p-2 rounded-lg" style="background-color: var(--ds-background-neutral);">
@@ -358,7 +387,8 @@
               </div>
               <Toggle
                 bind:checked={pluginCliExecEnabled}
-                disabled={saving}
+                disabled={saving || !capabilitiesStore.operatorAllows('plugin_exec')}
+                dataTestid="security-plugin-execution-toggle"
                 onchange={handleCliExecToggle}
               />
             </div>
@@ -367,6 +397,9 @@
               <div class="mt-3">
                 <AlertBox variant="error" message={t('settings.security.pluginExecutionWarning')} />
               </div>
+            {/if}
+            {#if !capabilitiesStore.operatorAllows('plugin_exec')}
+              <AlertBox variant="info" message={t('operatorControls.restricted', 'This capability is managed by the instance operator.')} />
             {/if}
           </div>
         </div>
@@ -419,6 +452,7 @@
                 bind:checked={allowUserManagedAgents}
                 disabled={saving}
                 onchange={handleUserManagedAgentsToggle}
+                dataTestid="user-managed-agents-toggle"
               />
             </div>
 
@@ -580,7 +614,7 @@
                   style="color: var(--ds-text);"
                 >
                   <AlertTriangle class="w-4 h-4" style="color: var(--ds-icon-warning);" />
-                  {t('securitySettings.affectedUsers', { count: affectedUsers.length })}
+                  {t('securitySettings.affectedUsers', { count: affectedUsersCount })}
                   {#if showAffectedUsers}
                     <ChevronUp class="w-4 h-4" />
                   {:else}

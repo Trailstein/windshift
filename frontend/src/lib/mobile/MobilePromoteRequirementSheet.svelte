@@ -1,6 +1,8 @@
 <script>
-  import { Loader } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import Loader from '@lucide/svelte/icons/loader';
+import { pages } from '../api/pages.js';
+import { requirements } from '../api/requirements.js';
+import { getAssignableUsers } from '../api/users.js';
   import NativeSelect from '../components/NativeSelect.svelte';
   import MobileSheet from './MobileSheet.svelte';
   import MobileOptionSheet from './MobileOptionSheet.svelte';
@@ -27,6 +29,7 @@
   let saving = $state(false);
   let error = $state('');
   let pageContent = $state('');
+  let pageTitle = $state('');
   let pageLoading = $state(false);
   let insertTemplate = $state(true);
   let loadSeq = 0;
@@ -49,13 +52,14 @@
     pageLoading = true;
     error = '';
     try {
-      const page = await api.pages.getPage(workspaceId, pageId);
+      const page = await pages.getPage(workspaceId, pageId);
       if (seq !== loadSeq) return;
       pageContent = page?.content ?? '';
+      pageTitle = page?.title ?? '';
       insertTemplate = !pageContent.trim();
     } catch (err) {
       if (seq !== loadSeq) return;
-      console.error('Failed to load page for promote:', err);
+      error = err?.message || t('requirements.loadError');
       pageContent = '';
       insertTemplate = true;
     } finally {
@@ -66,7 +70,7 @@
   async function loadAssignableUsers() {
     assignableLoading = true;
     try {
-      assignableUsers = (await api.getAssignableUsers(workspaceId)) ?? [];
+      assignableUsers = (await getAssignableUsers(workspaceId)) ?? [];
     } catch {
       assignableUsers = [];
     } finally {
@@ -100,10 +104,10 @@
       if (pageIsEmpty && insertTemplate) {
         const template = applyStarterTemplate(requirementType, t);
         if (template) {
-          await api.pages.updatePage(workspaceId, pageId, { content: template });
+          await pages.updatePage(workspaceId, pageId, { title: pageTitle, content: template });
         }
       }
-      const promoted = await api.requirements.promote(workspaceId, pageId, {
+      const promoted = await requirements.promote(workspaceId, pageId, {
         requirement_type: requirementType,
         status,
         owner_id: ownerId,

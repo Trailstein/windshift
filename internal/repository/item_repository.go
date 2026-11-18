@@ -43,7 +43,7 @@ func (r *ItemRepository) GetDetailPanelAvailability(workspaceID, itemID int) (sc
 const itemBaseColumns = `id, workspace_id, workspace_item_number, item_type_id, title, description, status_id,
        priority_id, due_date, start_date, end_date, is_task, iteration_id, project_id, inherit_project,
        time_project_id, assignee_id, creator_id, creator_portal_customer_id, custom_field_values, parent_id, related_work_item_id,
-       story_points, estimate_minutes, frac_index, created_at, updated_at`
+       story_points, estimate_minutes, frac_index, created_at, updated_at, channel_id`
 
 func scanItemBase(scanner interface {
 	Scan(dest ...any) error
@@ -56,12 +56,13 @@ func scanItemBase(scanner interface {
 	var storyPoints sql.NullFloat64
 	var estimateMinutes sql.NullInt64
 	var fracIndex sql.NullString
+	var channelID sql.NullInt64
 
 	err := scanner.Scan(
 		&item.ID, &item.WorkspaceID, &item.WorkspaceItemNumber, &itemTypeID, &item.Title, &item.Description,
 		&statusID, &priorityID, &dueDate, &startDate, &endDate, &item.IsTask, &iterationID,
 		&projectID, &item.InheritProject, &timeProjectID, &assigneeID, &creatorID, &creatorPortalCustomerID, &customFieldValuesJSON, &parentID,
-		&relatedWorkItemID, &storyPoints, &estimateMinutes, &fracIndex, &item.CreatedAt, &item.UpdatedAt,
+		&relatedWorkItemID, &storyPoints, &estimateMinutes, &fracIndex, &item.CreatedAt, &item.UpdatedAt, &channelID,
 	)
 	if err != nil {
 		return nil, err
@@ -78,6 +79,7 @@ func scanItemBase(scanner interface {
 	assignNullableInt(&item.CreatorID, creatorID)
 	assignNullableInt(&item.CreatorPortalCustomerID, creatorPortalCustomerID)
 	assignNullableInt(&item.RelatedWorkItemID, relatedWorkItemID)
+	assignNullableInt(&item.ChannelID, channelID)
 	assignNullableTime(&item.DueDate, dueDate)
 	assignNullableTime(&item.StartDate, startDate)
 	assignNullableTime(&item.EndDate, endDate)
@@ -124,6 +126,21 @@ func (r *ItemRepository) FindByIDContext(ctx context.Context, id int) (*models.I
 		return nil, mapItemErr(err, "find item")
 	}
 	return item, nil
+}
+
+// MergedIntoItemID returns the canonical item this one was merged into, or nil
+// when it is not a merged duplicate. Merged duplicates are read-only redirects
+// (WI-1528), so writes must consult this before mutating an item.
+func (r *ItemRepository) MergedIntoItemID(ctx context.Context, id int) (*int, error) {
+	var mergedInto *int
+	err := r.db.QueryRowContext(ctx, `SELECT merged_into_item_id FROM items WHERE id = ?`, id).Scan(&mergedInto)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load merge state for item %d: %w", id, err)
+	}
+	return mergedInto, nil
 }
 
 // ItemCaptureSnapshot is the stable item projection used by the Jira capture
@@ -222,6 +239,41 @@ func (r *ItemRepository) FindByIDsForUpdateContext(ctx context.Context, tx datab
 	return items, nil
 }
 
+// FindByIDsInWorkspace resolves the requested item ids that exist in the
+// given workspace, preserving the requested id order. Ids belonging to other
+// workspaces are silently dropped so batch reads stay workspace-scoped.
+func (r *ItemRepository) FindByIDsInWorkspace(ctx context.Context, workspaceID int, ids []int) ([]*models.Item, error) {
+	if len(ids) == 0 {
+		return []*models.Item{}, nil
+	}
+	placeholders, args := inPlaceholders(ids)
+	args = append([]any{workspaceID}, args...)
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+itemBaseColumns+` FROM items WHERE workspace_id = ? AND id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("find items in workspace: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	byID := make(map[int]*models.Item, len(ids))
+	for rows.Next() {
+		item, scanErr := scanItemBase(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan item: %w", scanErr)
+		}
+		byID[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate items: %w", err)
+	}
+	out := make([]*models.Item, 0, len(ids))
+	for _, id := range ids {
+		if item, ok := byID[id]; ok {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
 // LockWorkspaceItemsTx prevents new foreign-key references from being added to
 // the workspace's current items while a destructive workspace operation runs.
 // The caller must lock the workspace row first so concurrent item creation is
@@ -284,12 +336,17 @@ const itemDetailsSelectBody = `
 	       creator.first_name || ' ' || creator.last_name as creator_name, creator.email as creator_email,
 	       pri.name as priority_name, COALESCE(pri.builtin_key, '') as priority_builtin_key, pri.icon as priority_icon, pri.color as priority_color,
 	       s.name as status_name, COALESCE(s.builtin_key, '') as status_builtin_key,
-	       it.name as item_type_name, COALESCE(it.builtin_key, '') as item_type_builtin_key,
+	       it.name as item_type_name, COALESCE(it.builtin_key, '') as item_type_builtin_key, COALESCE(it.icon, '') as item_type_icon, COALESCE(it.color, '') as item_type_color,
 	       i.related_work_item_id,
 	       rw.title as related_work_item_title,
 	       rw_ws.key as related_work_item_workspace_key,
 	       rw.workspace_id as related_work_item_workspace_id,
-	       rw.workspace_item_number as related_work_item_number
+	       rw.workspace_item_number as related_work_item_number,
+	       i.team_id, i.incident_id,
+	       t.name as team_name, t.color as team_color, t.avatar_url as team_avatar,
+	       pcc.name as creator_portal_customer_name, pcc.email as creator_portal_customer_email,
+	       pcc.customer_organisation_id as creator_customer_organisation_id,
+	       co.name as creator_customer_organisation_name
 	FROM items i
 	JOIN workspaces w ON i.workspace_id = w.id
 	LEFT JOIN iterations iter ON i.iteration_id = iter.id
@@ -302,7 +359,10 @@ const itemDetailsSelectBody = `
 	LEFT JOIN statuses s ON i.status_id = s.id
 	LEFT JOIN item_types it ON i.item_type_id = it.id
 	LEFT JOIN items rw ON i.related_work_item_id = rw.id
-	LEFT JOIN workspaces rw_ws ON rw.workspace_id = rw_ws.id`
+	LEFT JOIN workspaces rw_ws ON rw.workspace_id = rw_ws.id
+	LEFT JOIN teams t ON i.team_id = t.id
+	LEFT JOIN portal_customers pcc ON i.creator_portal_customer_id = pcc.id
+	LEFT JOIN customer_organisations co ON pcc.customer_organisation_id = co.id`
 
 // scanItemDetailsRow scans the shared projection. Milestones are attached by
 // the caller to avoid a per-row query.
@@ -320,11 +380,16 @@ func scanItemDetailsRow(scanner rowScanner) (models.Item, bool, error) {
 	var assigneeName, assigneeEmail, assigneeAvatar, creatorName, creatorEmail sql.NullString
 	var priorityName, priorityBuiltinKey, priorityIcon, priorityColor sql.NullString
 	var statusName, statusBuiltinKey sql.NullString
-	var itemTypeName, itemTypeBuiltinKey sql.NullString
+	var itemTypeName, itemTypeBuiltinKey, itemTypeIcon, itemTypeColor sql.NullString
 	var relatedWorkItemID sql.NullInt64
 	var relatedWorkItemTitle, relatedWorkItemWorkspaceKey sql.NullString
 	var relatedWorkItemWorkspaceID, relatedWorkItemNumber sql.NullInt64
 	var creatorPortalCustomerID, channelID, requestTypeID sql.NullInt64
+	var teamID, incidentID sql.NullInt64
+	var teamName, teamColor, teamAvatar sql.NullString
+	var creatorPortalCustomerName, creatorPortalCustomerEmail sql.NullString
+	var creatorCustomerOrganisationID sql.NullInt64
+	var creatorCustomerOrganisationName sql.NullString
 
 	var storyPoints sql.NullFloat64
 	var estimateMinutes sql.NullInt64
@@ -341,12 +406,21 @@ func scanItemDetailsRow(scanner rowScanner) (models.Item, bool, error) {
 		&assigneeName, &assigneeEmail, &assigneeAvatar, &creatorName, &creatorEmail,
 		&priorityName, &priorityBuiltinKey, &priorityIcon, &priorityColor,
 		&statusName, &statusBuiltinKey,
-		&itemTypeName, &itemTypeBuiltinKey,
+		&itemTypeName, &itemTypeBuiltinKey, &itemTypeIcon, &itemTypeColor,
 		&relatedWorkItemID,
 		&relatedWorkItemTitle,
 		&relatedWorkItemWorkspaceKey,
 		&relatedWorkItemWorkspaceID,
 		&relatedWorkItemNumber,
+		&teamID,
+		&incidentID,
+		&teamName,
+		&teamColor,
+		&teamAvatar,
+		&creatorPortalCustomerName,
+		&creatorPortalCustomerEmail,
+		&creatorCustomerOrganisationID,
+		&creatorCustomerOrganisationName,
 	)
 	if err != nil {
 		return models.Item{}, false, err
@@ -365,6 +439,8 @@ func scanItemDetailsRow(scanner rowScanner) (models.Item, bool, error) {
 	assignNullableInt(&item.CreatorPortalCustomerID, creatorPortalCustomerID)
 	assignNullableInt(&item.ChannelID, channelID)
 	assignNullableInt(&item.RequestTypeID, requestTypeID)
+	assignNullableInt(&item.TeamID, teamID)
+	assignNullableInt(&item.IncidentID, incidentID)
 
 	assignNullableTime(&item.DueDate, dueDate)
 	assignNullableTime(&item.StartDate, startDate)
@@ -390,6 +466,15 @@ func scanItemDetailsRow(scanner rowScanner) (models.Item, bool, error) {
 	assignNullableString(&item.StatusBuiltinKey, statusBuiltinKey)
 	assignNullableString(&item.ItemTypeName, itemTypeName)
 	assignNullableString(&item.ItemTypeBuiltinKey, itemTypeBuiltinKey)
+	assignNullableString(&item.ItemTypeIcon, itemTypeIcon)
+	assignNullableString(&item.ItemTypeColor, itemTypeColor)
+	assignNullableString(&item.TeamName, teamName)
+	assignNullableString(&item.TeamColor, teamColor)
+	assignNullableString(&item.TeamAvatarURL, teamAvatar)
+	assignNullableString(&item.CreatorPortalCustomerName, creatorPortalCustomerName)
+	assignNullableString(&item.CreatorPortalCustomerEmail, creatorPortalCustomerEmail)
+	assignNullableInt(&item.CreatorCustomerOrganisationID, creatorCustomerOrganisationID)
+	assignNullableString(&item.CreatorCustomerOrganisationName, creatorCustomerOrganisationName)
 
 	assignNullableInt(&item.RelatedWorkItemID, relatedWorkItemID)
 	assignNullableString(&item.RelatedWorkItemTitle, relatedWorkItemTitle)
@@ -448,6 +533,95 @@ func (r *ItemRepository) GetWorkspaceIDCtx(ctx context.Context, itemID int) (int
 	return workspaceID, nil
 }
 
+// GetWorkspaceIDs resolves the owning workspace of many items in one query.
+// Items that do not exist are absent from the returned map, so callers can
+// treat a missing entry as "not found".
+func (r *ItemRepository) GetWorkspaceIDs(itemIDs []int) (map[int]int, error) {
+	return r.GetWorkspaceIDsContext(context.Background(), itemIDs)
+}
+
+// GetWorkspaceIDsContext resolves item ownership before mutation authorization.
+func (r *ItemRepository) GetWorkspaceIDsContext(ctx context.Context, itemIDs []int) (map[int]int, error) {
+	resolved := make(map[int]int, len(itemIDs))
+	if len(itemIDs) == 0 {
+		return resolved, nil
+	}
+
+	clause, args := inPlaceholders(itemIDs)
+	rows, err := r.db.QueryContext(ctx, "SELECT id, workspace_id FROM items WHERE id IN ("+clause+")", args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query item workspace ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var itemID, workspaceID int
+		if err := rows.Scan(&itemID, &workspaceID); err != nil {
+			return nil, fmt.Errorf("failed to scan item workspace id: %w", err)
+		}
+		resolved[itemID] = workspaceID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate item workspace ids: %w", err)
+	}
+	return resolved, nil
+}
+
+// ChildItemSummary is the projection used by item briefings. It carries
+// descriptions but not attachments, so a parent briefing can include children
+// without pulling in attachment data.
+type ChildItemSummary struct {
+	ID           int
+	ItemKey      string
+	Title        string
+	StatusName   string
+	AssigneeName string
+	ItemTypeName string
+	Description  string
+}
+
+// ListChildBriefings returns the direct children of parentID in the same
+// workspace, ordered by board position, capped at limit. It does not recurse.
+func (r *ItemRepository) ListChildBriefings(workspaceID, parentID, limit int) ([]ChildItemSummary, error) {
+	if limit <= 0 {
+		return []ChildItemSummary{}, nil
+	}
+	rows, err := r.db.Query(`
+		SELECT i.id,
+		       w.key || '-' || CAST(i.workspace_item_number AS TEXT) as item_key,
+		       i.title,
+		       COALESCE(s.name, '') as status_name,
+		       COALESCE(NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), ''), '') as assignee_name,
+		       COALESCE(it.name, '') as item_type_name,
+		       COALESCE(i.description, '') as description
+		FROM items i
+		JOIN workspaces w ON i.workspace_id = w.id
+		LEFT JOIN statuses s ON i.status_id = s.id
+		LEFT JOIN users u ON i.assignee_id = u.id
+		LEFT JOIN item_types it ON i.item_type_id = it.id
+		WHERE i.workspace_id = ? AND i.parent_id = ?
+		ORDER BY i.frac_index, i.workspace_item_number
+		LIMIT ?
+	`, workspaceID, parentID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list child briefings: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ChildItemSummary, 0)
+	for rows.Next() {
+		var child ChildItemSummary
+		if err := rows.Scan(&child.ID, &child.ItemKey, &child.Title, &child.StatusName, &child.AssigneeName, &child.ItemTypeName, &child.Description); err != nil {
+			return nil, fmt.Errorf("scan child briefing: %w", err)
+		}
+		out = append(out, child)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate child briefings: %w", err)
+	}
+	return out, nil
+}
+
 func (r *ItemRepository) ListChildTitles(parentID int) ([]string, error) {
 	rows, err := r.db.Query(`SELECT title FROM items WHERE parent_id = ?`, parentID)
 	if err != nil {
@@ -491,61 +665,6 @@ func (r *ItemRepository) GetTitles(itemIDs []int) (map[int]string, error) {
 			return nil, fmt.Errorf("scan title: %w", err)
 		}
 		out[id] = title
-	}
-	return out, rows.Err()
-}
-
-// ItemRefByCustomField identifies an item referencing an asset in custom fields.
-type ItemRefByCustomField struct {
-	ID          int
-	Title       string
-	WorkspaceID int
-}
-
-// ListItemsReferencingAssetInCustomField scans scalar, object, and array asset
-// references for a field key. Callers provide stringified values.
-func (r *ItemRepository) ListItemsReferencingAssetInCustomField(fieldKey, assetIDStr string) ([]ItemRefByCustomField, error) {
-	var query string
-	if r.db.GetDriverName() == "postgres" {
-		directExpr := fmt.Sprintf("i.custom_field_values->>'%s'", fieldKey)
-		nestedExpr := fmt.Sprintf("i.custom_field_values->'%s'->>'id'", fieldKey)
-		arrayExpr := fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM jsonb_array_elements(CASE
-				WHEN jsonb_typeof(i.custom_field_values->'%s') = 'array' THEN i.custom_field_values->'%s'
-				ELSE '[]'::jsonb
-			END) AS elem
-			WHERE elem #>> '{}' = ? OR elem->>'id' = ?
-		)`, fieldKey, fieldKey)
-		query = fmt.Sprintf(`
-			SELECT i.id, i.title, i.workspace_id
-			FROM items i
-			WHERE (%s = ? OR %s = ? OR %s)
-		`, directExpr, nestedExpr, arrayExpr)
-	} else {
-		directExpr := fmt.Sprintf(`NULLIF(i.custom_field_values,'') ->> '$."%s"'`, fieldKey)    //nolint:gocritic // SQL JSON path, not Go quoting
-		nestedExpr := fmt.Sprintf(`NULLIF(i.custom_field_values,'') ->> '$."%s".id'`, fieldKey) //nolint:gocritic // SQL JSON path, not Go quoting
-		arrayExpr := fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM json_each(NULLIF(i.custom_field_values,'') -> '$."%s"') AS elem
-			WHERE CAST(elem.value AS TEXT) = ? OR elem.value ->> '$.id' = ?
-		)`, fieldKey) //nolint:gocritic // SQL JSON path, not Go quoting
-		query = fmt.Sprintf(`
-			SELECT i.id, i.title, i.workspace_id
-			FROM items i
-			WHERE (%s = ? OR %s = ? OR %s)
-		`, directExpr, nestedExpr, arrayExpr)
-	}
-	rows, err := r.db.Query(query, assetIDStr, assetIDStr, assetIDStr, assetIDStr)
-	if err != nil {
-		return nil, fmt.Errorf("list items referencing asset in custom field: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []ItemRefByCustomField
-	for rows.Next() {
-		var ref ItemRefByCustomField
-		if err := rows.Scan(&ref.ID, &ref.Title, &ref.WorkspaceID); err != nil {
-			return nil, fmt.Errorf("scan item ref: %w", err)
-		}
-		out = append(out, ref)
 	}
 	return out, rows.Err()
 }
@@ -649,37 +768,159 @@ var itemRemapColumns = map[string]bool{
 }
 
 // RemapFieldForWorkspacesTx remaps one allowlisted reference column in a
-// transaction and optionally restricts by item type.
+// transaction and optionally restricts by item type. The remap lands in item
+// history attributed to the system (no acting user).
 func (r *ItemRepository) RemapFieldForWorkspacesTx(tx database.Tx, column string, fromID *int, toID int, itemTypeID *int, workspaceIDs []int, now time.Time) (int, error) {
+	return r.remapFieldForWorkspacesTx(tx, column, fromID, toID, itemTypeID, workspaceIDs, now, 0)
+}
+
+// RemapFieldForWorkspacesTxAsUser behaves like RemapFieldForWorkspacesTx but
+// attributes the item-history rows to the acting admin user.
+func (r *ItemRepository) RemapFieldForWorkspacesTxAsUser(tx database.Tx, column string, fromID *int, toID int, itemTypeID *int, workspaceIDs []int, now time.Time, actorUserID int) (int, error) {
+	return r.remapFieldForWorkspacesTx(tx, column, fromID, toID, itemTypeID, workspaceIDs, now, actorUserID)
+}
+
+func (r *ItemRepository) remapFieldForWorkspacesTx(tx database.Tx, column string, fromID *int, toID int, itemTypeID *int, workspaceIDs []int, now time.Time, actorUserID int) (int, error) {
+	itemIDs, err := r.captureRemapTargetsTx(tx, column, fromID, itemTypeID, workspaceIDs, false)
+	if err != nil {
+		return 0, err
+	}
+	return r.applyCapturedRemapTx(tx, column, fromID, toID, itemIDs, now, actorUserID)
+}
+
+type statusRemapTargets struct {
+	fromID  *int
+	toID    int
+	itemIDs []int
+}
+
+// StatusRemapPlan retains original item membership across type/status changes.
+type StatusRemapPlan struct {
+	targets []statusRemapTargets
+}
+
+func (r *ItemRepository) SnapshotStatusRemapsForWorkspacesTx(tx database.Tx, mappings []models.StatusMigrationMapping, workspaceIDs []int) (*StatusRemapPlan, error) {
+	plan := &StatusRemapPlan{}
+	for _, mapping := range mappings {
+		fromID := mapping.FromStatusID
+		if fromID != nil && *fromID == 0 {
+			fromID = nil
+		}
+		if fromID != nil && *fromID == mapping.ToStatusID {
+			continue
+		}
+		ids, err := r.captureRemapTargetsTx(tx, "status_id", fromID, mapping.ItemTypeID, workspaceIDs, true)
+		if err != nil {
+			return nil, err
+		}
+		plan.targets = append(plan.targets, statusRemapTargets{fromID: fromID, toID: mapping.ToStatusID, itemIDs: ids})
+	}
+	return plan, nil
+}
+
+func (r *ItemRepository) ApplyStatusRemapsTxAsUser(tx database.Tx, plan *StatusRemapPlan, now time.Time, actorUserID int) (int, error) {
+	count := 0
+	for _, target := range plan.targets {
+		rows, err := r.applyCapturedRemapTx(tx, "status_id", target.fromID, target.toID, target.itemIDs, now, actorUserID)
+		if err != nil {
+			return 0, err
+		}
+		count += rows
+	}
+	return count, nil
+}
+
+func (r *ItemRepository) captureRemapTargetsTx(tx database.Tx, column string, fromID, itemTypeID *int, workspaceIDs []int, exactItemType bool) ([]int, error) {
 	if !itemRemapColumns[column] {
-		return 0, fmt.Errorf("RemapFieldForWorkspacesTx: column %q is not in the allow-list", column)
+		return nil, fmt.Errorf("RemapFieldForWorkspacesTx: column %q is not in the allow-list", column)
 	}
 	if len(workspaceIDs) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	// The column name is validated against the fixed allow-list above, so the
 	// fmt.Sprintf cannot splice attacker-controlled input.
-	query := fmt.Sprintf("UPDATE items SET %s = ?, updated_at = ?", column)
-	args := []any{toID, now}
+	where := " WHERE " + column
+	args := []any{}
 	if fromID == nil {
-		query += fmt.Sprintf(" WHERE %s IS NULL", column)
+		where += " IS NULL"
 	} else {
-		query += fmt.Sprintf(" WHERE %s = ?", column)
+		where += " = ?"
 		args = append(args, *fromID)
 	}
 	if itemTypeID != nil {
-		query += " AND item_type_id = ?"
+		where += " AND item_type_id = ?"
 		args = append(args, *itemTypeID)
+	} else if exactItemType {
+		where += " AND item_type_id IS NULL"
 	}
 	ph, wsArgs := inPlaceholders(workspaceIDs)
-	query += " AND workspace_id IN (" + ph + ")"
+	where += " AND workspace_id IN (" + ph + ")"
 	args = append(args, wsArgs...)
 
-	res, err := tx.Exec(query, args...)
+	// Capture the affected items before the update so each one gets an
+	// item-history row; the remap is otherwise invisible to audit trails.
+	idRows, err := tx.Query("SELECT id FROM items"+where, args...)
 	if err != nil {
-		return 0, fmt.Errorf("remap %s: %w", column, err)
+		return nil, fmt.Errorf("list %s remap targets: %w", column, err)
 	}
-	rows, _ := res.RowsAffected()
+	var itemIDs []int
+	for idRows.Next() {
+		var id int
+		if err := idRows.Scan(&id); err != nil {
+			_ = idRows.Close()
+			return nil, fmt.Errorf("scan %s remap target: %w", column, err)
+		}
+		itemIDs = append(itemIDs, id)
+	}
+	if err := idRows.Err(); err != nil {
+		_ = idRows.Close()
+		return nil, fmt.Errorf("iterate %s remap targets: %w", column, err)
+	}
+	_ = idRows.Close()
+	return itemIDs, nil
+}
+
+func (r *ItemRepository) applyCapturedRemapTx(tx database.Tx, column string, fromID *int, toID int, itemIDs []int, now time.Time, actorUserID int) (int, error) {
+	if !itemRemapColumns[column] {
+		return 0, fmt.Errorf("remap column %q is not in the allow-list", column)
+	}
+	var rows int64
+	// Bound parameter counts for both SQLite and PostgreSQL.
+	for start := 0; start < len(itemIDs); start += 500 {
+		end := min(start+500, len(itemIDs))
+		ph, args := inPlaceholders(itemIDs[start:end])
+		updateArgs := append([]any{toID, now}, args...)
+		res, err := tx.Exec(fmt.Sprintf("UPDATE items SET %s = ?, updated_at = ? WHERE id IN (%s)", column, ph), updateArgs...)
+		if err != nil {
+			return 0, fmt.Errorf("remap %s: %w", column, err)
+		}
+		changed, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		rows += changed
+	}
+
+	// Record the remap per item, committed atomically with the update.
+	oldValue := ""
+	if fromID != nil {
+		oldValue = fmt.Sprintf("%d", *fromID)
+	}
+	for _, itemID := range itemIDs {
+		entry := HistoryEntry{
+			ItemID: itemID, FieldName: column,
+			OldValue: oldValue, NewValue: fmt.Sprintf("%d", toID), ChangedAt: now,
+		}
+		if actorUserID > 0 {
+			entry.ActorKind = HistoryActorUser
+			entry.UserID = actorUserID
+		} else {
+			entry.ActorKind = HistoryActorSystem
+		}
+		if err := r.RecordHistory(tx, entry); err != nil {
+			return 0, fmt.Errorf("record %s remap history: %w", column, err)
+		}
+	}
 	return int(rows), nil
 }
 
@@ -761,9 +1002,74 @@ func (r *ItemRepository) GetNextWorkspaceItemNumber(tx database.Tx, workspaceID 
 	return int(maxNumber + 1), nil
 }
 
-// Create inserts an item in a caller-owned transaction. Production creation
-// flows should use CreateWithRetry so rank and item-number conflicts restart
-// the full transaction.
+// IsWorkspaceItemNumberTaken reports whether a workspace item number is already
+// in use by an item or retired in item_key_reservations. Import paths use it to
+// honor a source key's number when it is free and fall back when it is not.
+func (r *ItemRepository) IsWorkspaceItemNumberTaken(tx database.Tx, workspaceID, number int) (bool, error) {
+	var conflicts int
+	if err := tx.QueryRow(`
+		SELECT COUNT(*) FROM (
+			SELECT 1 FROM items WHERE workspace_id = ? AND workspace_item_number = ?
+			UNION ALL
+			SELECT 1 FROM item_key_reservations WHERE workspace_id = ? AND workspace_item_number = ?
+		) AS conflicts
+	`, workspaceID, number, workspaceID, number).Scan(&conflicts); err != nil {
+		return false, fmt.Errorf("check workspace item number %d: %w", number, err)
+	}
+	return conflicts > 0, nil
+}
+
+// ReserveDeletedItemNumbers retires, per workspace, the highest item number
+// among the rows being removed. Deletion is a hard DELETE, so without a
+// reservation the MAX+1 allocator would reissue the workspace's top key after
+// its item is gone. Retiring a number below the workspace max is harmless, so
+// this needs no "was it the max?" read. movedBy and moved_item_id are
+// provenance only; the allocator never reads them.
+func (r *ItemRepository) ReserveDeletedItemNumbers(tx database.Tx, items []*models.Item, movedBy int) error {
+	type topNumber struct {
+		itemID int
+		number int
+	}
+	highest := make(map[int]topNumber)
+	for _, item := range items {
+		if item == nil || item.WorkspaceID == 0 || item.WorkspaceItemNumber <= 0 {
+			continue
+		}
+		current, ok := highest[item.WorkspaceID]
+		if !ok || item.WorkspaceItemNumber > current.number {
+			highest[item.WorkspaceID] = topNumber{itemID: item.ID, number: item.WorkspaceItemNumber}
+		}
+	}
+	if len(highest) == 0 {
+		return nil
+	}
+	now := time.Now()
+	for workspaceID, top := range highest {
+		var movedByArg, movedItemArg any
+		if movedBy > 0 {
+			movedByArg = movedBy
+		}
+		if top.itemID > 0 {
+			movedItemArg = top.itemID
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO item_key_reservations (
+				workspace_id, workspace_item_number, moved_item_id, moved_by, created_at
+			) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (workspace_id, workspace_item_number) DO NOTHING
+		`, workspaceID, top.number, movedItemArg, movedByArg, now); err != nil {
+			return fmt.Errorf("reserve deleted item key %d-%d: %w", workspaceID, top.number, err)
+		}
+	}
+	return nil
+}
+
+// Create inserts an item in a caller-owned transaction. It is the single
+// items-row insert: every creation path (services.CreateItem, workspace clone,
+// and the CreateWithRetry wrapper) goes through it, so all callers write the
+// same columns. WorkspaceItemNumber, FracIndex, and the timestamps are honored
+// when set (imports backdate rows; clone pins numbers and ranks) and defaulted
+// otherwise.
 func (r *ItemRepository) Create(tx database.Tx, item *models.Item) (int, error) {
 	if err := acquireGlobalRankMutationLock(tx, r.db.GetDriverName()); err != nil {
 		return 0, err
@@ -771,6 +1077,10 @@ func (r *ItemRepository) Create(tx database.Tx, item *models.Item) (int, error) 
 	customFieldValuesJSON, err := marshalCustomFields(item.CustomFieldValues)
 	if err != nil {
 		return 0, err
+	}
+	virtualFieldDataJSON, err := marshalCustomFields(item.VirtualFieldData)
+	if err != nil {
+		return 0, fmt.Errorf("failed to marshal virtual field data: %w", err)
 	}
 	fracIndex := item.FracIndex
 	if fracIndex == nil || *fracIndex == "" {
@@ -782,20 +1092,36 @@ func (r *ItemRepository) Create(tx database.Tx, item *models.Item) (int, error) 
 	}
 
 	now := time.Now()
+	createdAt := item.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := item.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = createdAt
+	}
+	lastActiveAt := item.LastActiveAt
+	if lastActiveAt.IsZero() {
+		lastActiveAt = updatedAt
+	}
+
 	var id int64
 	err = tx.QueryRow(`
 		INSERT INTO items (
-			workspace_id, workspace_item_number, item_type_id, title, description, status_id,
-			priority_id, due_date, start_date, end_date, is_task, iteration_id, project_id, inherit_project,
-			assignee_id, creator_id, custom_field_values, parent_id, related_work_item_id,
-			story_points, estimate_minutes, frac_index, created_at, updated_at, last_active_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+			workspace_id, workspace_item_number, item_type_id, title, description, status_id, priority_id, is_task,
+			iteration_id, project_id, inherit_project, time_project_id, assignee_id, team_id, reporter_id, creator_id, creator_portal_customer_id,
+			channel_id, request_type_id, intake_id, portal_org_shared, due_date, start_date, end_date, related_work_item_id,
+			story_points, estimate_minutes, custom_field_values, virtual_field_data, parent_id,
+			frac_index, created_at, updated_at, last_active_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
 	`,
 		item.WorkspaceID, item.WorkspaceItemNumber, item.ItemTypeID, item.Title, item.Description,
-		item.StatusID, item.PriorityID, item.DueDate, item.StartDate, item.EndDate, item.IsTask,
-		item.IterationID, item.ProjectID, item.InheritProject, item.AssigneeID, item.CreatorID,
-		customFieldValuesJSON, item.ParentID, item.RelatedWorkItemID,
-		item.StoryPoints, item.EstimateMinutes, fracIndex, now, now, now,
+		item.StatusID, item.PriorityID, item.IsTask, item.IterationID, item.ProjectID, item.InheritProject,
+		item.TimeProjectID, item.AssigneeID, item.TeamID, item.ReporterID, item.CreatorID, item.CreatorPortalCustomerID,
+		item.ChannelID, item.RequestTypeID, item.IntakeID, item.PortalOrgShared,
+		item.DueDate, item.StartDate, item.EndDate, item.RelatedWorkItemID,
+		item.StoryPoints, item.EstimateMinutes, customFieldValuesJSON, virtualFieldDataJSON, item.ParentID,
+		fracIndex, createdAt, updatedAt, lastActiveAt,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create item: %w", err)
@@ -815,13 +1141,13 @@ func (r *ItemRepository) Update(tx database.Tx, item *models.Item) error {
 		UPDATE items
 		SET workspace_id = ?, title = ?, description = ?, status_id = ?, priority_id = ?,
 		    due_date = ?, start_date = ?, end_date = ?, is_task = ?, iteration_id = ?, project_id = ?, inherit_project = ?,
-		    time_project_id = ?, assignee_id = ?, creator_id = ?, custom_field_values = ?, parent_id = ?,
+		    time_project_id = ?, assignee_id = ?, team_id = ?, creator_id = ?, custom_field_values = ?, parent_id = ?,
 		    related_work_item_id = ?, story_points = ?, estimate_minutes = ?, updated_at = ?, last_active_at = ?
 		WHERE id = ?
 	`,
 		item.WorkspaceID, item.Title, item.Description, item.StatusID, item.PriorityID,
 		item.DueDate, item.StartDate, item.EndDate, item.IsTask, item.IterationID, item.ProjectID, item.InheritProject,
-		item.TimeProjectID, item.AssigneeID, item.CreatorID, customFieldValuesJSON, item.ParentID,
+		item.TimeProjectID, item.AssigneeID, item.TeamID, item.CreatorID, customFieldValuesJSON, item.ParentID,
 		item.RelatedWorkItemID, item.StoryPoints, item.EstimateMinutes, now, now, item.ID,
 	)
 
@@ -837,7 +1163,7 @@ var allowedItemColumns = map[string]bool{
 	"title": true, "description": true, "status_id": true, "priority_id": true,
 	"due_date": true, "start_date": true, "end_date": true,
 	"iteration_id": true, "project_id": true, "inherit_project": true,
-	"assignee_id": true, "creator_id": true, "custom_field_values": true,
+	"assignee_id": true, "team_id": true, "creator_id": true, "custom_field_values": true,
 	"parent_id": true, "related_work_item_id": true, "item_type_id": true,
 	"frac_index": true, "is_task": true, "time_project_id": true,
 	"story_points": true, "estimate_minutes": true,
@@ -922,6 +1248,11 @@ func (r *ItemRepository) TouchChanged(exec execer, itemID int, now time.Time) er
 	return nil
 }
 
+// GetMilestoneIDs returns the IDs of the milestones attached to an item.
+func (r *ItemRepository) GetMilestoneIDs(itemID int) ([]int, error) {
+	return NewMilestoneAttachRepository(r.db).MilestoneIDsForItem(itemID)
+}
+
 // GetItemCustomFieldValue returns a decoded field value, or nil when absent.
 func (r *ItemRepository) GetItemCustomFieldValue(itemID, customFieldID int) (any, error) {
 	var raw sql.NullString
@@ -997,6 +1328,48 @@ func (r *ItemRepository) ClearWorklogItemReferences(tx database.Tx, itemID int) 
 	return nil
 }
 
+// AttachmentPathsForItemsTx returns the main file and thumbnail paths for the
+// item-scoped attachments of the given items. Item deletion uses it to remove
+// blobs before deleting the attachment rows.
+func (r *ItemRepository) AttachmentPathsForItemsTx(tx database.Tx, itemIDs []int) ([]string, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(itemIDs)), ",")
+	args := make([]any, 0, len(itemIDs))
+	for _, id := range itemIDs {
+		args = append(args, id)
+	}
+	rows, err := tx.Query(`
+		SELECT file_path, COALESCE(thumbnail_path, '')
+		FROM attachments
+		WHERE COALESCE(entity_type, 'item') = 'item'
+		  AND item_id IN (`+placeholders+`)
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query item attachment paths: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var paths []string
+	for rows.Next() {
+		var filePath, thumbnailPath string
+		if err := rows.Scan(&filePath, &thumbnailPath); err != nil {
+			return nil, fmt.Errorf("scan item attachment path: %w", err)
+		}
+		if filePath != "" {
+			paths = append(paths, filePath)
+		}
+		if thumbnailPath != "" {
+			paths = append(paths, thumbnailPath)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate item attachment paths: %w", err)
+	}
+	return paths, nil
+}
+
 func (r *ItemRepository) GetParentID(itemID int) (*int, error) {
 	var parentID sql.NullInt64
 	if err := r.scanItemColumn(itemID, "parent_id", "get parent id", &parentID); err != nil {
@@ -1005,34 +1378,19 @@ func (r *ItemRepository) GetParentID(itemID int) (*int, error) {
 	return nullIntPtr(parentID), nil
 }
 
-// GetParentIDAndHierarchyLevel returns the stored parent and hierarchy level.
-func (r *ItemRepository) GetParentIDAndHierarchyLevel(itemID int) (parentID, hierarchyLevel *int, err error) {
-	var parent, level sql.NullInt64
-	err = r.db.QueryRow(`
-		SELECT i.parent_id, it.hierarchy_level
-		FROM items i
-		LEFT JOIN item_types it ON i.item_type_id = it.id
-		WHERE i.id = ?
-	`, itemID).Scan(&parent, &level)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("get parent and hierarchy level: %w", err)
-	}
-	assignNullableInt(&parentID, parent)
-	assignNullableInt(&hierarchyLevel, level)
-	return parentID, hierarchyLevel, nil
-}
-
 // GetParentIDTx locks and reads the parent inside the supplied transaction.
 func (r *ItemRepository) GetParentIDTx(tx database.Tx, itemID int) (*int, error) {
+	return r.GetParentIDTxContext(context.Background(), tx, itemID)
+}
+
+// GetParentIDTxContext keeps hierarchy-lock waits within the request lifetime.
+func (r *ItemRepository) GetParentIDTxContext(ctx context.Context, tx database.Tx, itemID int) (*int, error) {
 	query := `SELECT parent_id FROM items WHERE id = ?`
 	if r.db.GetDriverName() == "postgres" {
 		query += " FOR UPDATE"
 	}
 	var parentID sql.NullInt64
-	if err := tx.QueryRow(query, itemID).Scan(&parentID); err != nil {
+	if err := tx.QueryRowContext(ctx, query, itemID).Scan(&parentID); err != nil {
 		return nil, mapItemErr(err, "get parent id")
 	}
 	return nullIntPtr(parentID), nil
@@ -1096,6 +1454,44 @@ func (r *ItemRepository) CountByField(column string, value any) (int, error) {
 		return 0, fmt.Errorf("failed to count items by %s: %w", column, err)
 	}
 	return count, nil
+}
+
+// CountByFieldIn counts items grouped by an allowlisted column across many
+// values in one query. Values with no matching items are absent from the
+// returned map.
+func (r *ItemRepository) CountByFieldIn(column string, values []int) (map[int]int, error) {
+	if !itemCountableColumns[column] {
+		return nil, fmt.Errorf("CountByFieldIn: column %q is not in the allow-list", column)
+	}
+	counts := make(map[int]int, len(values))
+	if len(values) == 0 {
+		return counts, nil
+	}
+
+	clause, args := inPlaceholders(values)
+	// The column name is validated against a fixed allow-list above, so the
+	// fmt.Sprintf here cannot splice attacker-controlled input.
+	query := fmt.Sprintf(
+		"SELECT %s, COUNT(*) FROM items WHERE %s IN (%s) GROUP BY %s",
+		column, column, clause, column,
+	)
+	rows, err := r.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count items by %s: %w", column, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var value, count int
+		if err := rows.Scan(&value, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan item count by %s: %w", column, err)
+		}
+		counts[value] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate item counts by %s: %w", column, err)
+	}
+	return counts, nil
 }
 
 // FindIDByKeyAndNumber resolves a case-insensitive KEY-NUMBER reference.
@@ -1263,7 +1659,8 @@ func (r *ItemRepository) SearchLinkableItems(query string, workspaceIDs, itemTyp
 			i.item_type_id,
 			COALESCE(it.name, '') AS item_type_name,
 			COALESCE(it.icon, '') AS item_type_icon,
-			COALESCE(it.color, '') AS item_type_color
+			COALESCE(it.color, '') AS item_type_color,
+			i.creator_portal_customer_id
 		FROM items i
 		LEFT JOIN workspaces w ON i.workspace_id = w.id
 		LEFT JOIN statuses s ON i.status_id = s.id
@@ -1284,13 +1681,14 @@ func (r *ItemRepository) SearchLinkableItems(query string, workspaceIDs, itemTyp
 	for rows.Next() {
 		var item models.LinkableItem
 		var description, workspaceName, workspaceKey, statusName, priorityName, itemTypeName, itemTypeIcon, itemTypeColor sql.NullString
-		var workspaceID, workspaceItemNumber, itemTypeID sql.NullInt64
+		var workspaceID, workspaceItemNumber, itemTypeID, creatorPortalCustomerID sql.NullInt64
 
 		if err := rows.Scan(
 			&item.ID, &item.Title, &description,
 			&workspaceID, &workspaceName, &workspaceKey, &workspaceItemNumber,
 			&statusName, &priorityName,
 			&itemTypeID, &itemTypeName, &itemTypeIcon, &itemTypeColor,
+			&creatorPortalCustomerID,
 		); err != nil {
 			return nil, err
 		}
@@ -1315,6 +1713,10 @@ func (r *ItemRepository) SearchLinkableItems(query string, workspaceIDs, itemTyp
 		item.ItemTypeName = itemTypeName.String
 		item.ItemTypeIcon = itemTypeIcon.String
 		item.ItemTypeColor = itemTypeColor.String
+		if creatorPortalCustomerID.Valid {
+			v := int(creatorPortalCustomerID.Int64)
+			item.CreatorPortalCustomerID = &v
+		}
 		item.Type = "item"
 		items = append(items, item)
 	}
@@ -1456,17 +1858,19 @@ func (r *ItemRepository) ResolveItemKeyReferencesInWorkspaces(keys []string, wor
 }
 
 type CandidateItem struct {
-	ID          int
-	ItemKey     string
-	Title       string
-	StatusName  string
-	Description string
+	ID                      int
+	ItemKey                 string
+	Title                   string
+	StatusName              string
+	Description             string
+	CreatorPortalCustomerID *int
 }
 
 func (r *ItemRepository) ListOpenCandidatesInWorkspace(workspaceID, excludeID, limit int) ([]CandidateItem, error) {
 	rows, err := r.db.Query(
 		`SELECT i.id, w.key || '-' || CAST(i.workspace_item_number AS TEXT) as item_key, i.title,
-		        COALESCE(s.name, '') as status_name, COALESCE(i.description, '') as description
+		        COALESCE(s.name, '') as status_name, COALESCE(i.description, '') as description,
+		        i.creator_portal_customer_id
 		 FROM items i
 		 JOIN workspaces w ON i.workspace_id = w.id
 		 LEFT JOIN statuses s ON i.status_id = s.id
@@ -1484,8 +1888,13 @@ func (r *ItemRepository) ListOpenCandidatesInWorkspace(workspaceID, excludeID, l
 	results := []CandidateItem{}
 	for rows.Next() {
 		var c CandidateItem
-		if err := rows.Scan(&c.ID, &c.ItemKey, &c.Title, &c.StatusName, &c.Description); err != nil {
+		var creatorPortalCustomerID sql.NullInt64
+		if err := rows.Scan(&c.ID, &c.ItemKey, &c.Title, &c.StatusName, &c.Description, &creatorPortalCustomerID); err != nil {
 			return nil, fmt.Errorf("scan candidate row: %w", err)
+		}
+		if creatorPortalCustomerID.Valid {
+			v := int(creatorPortalCustomerID.Int64)
+			c.CreatorPortalCustomerID = &v
 		}
 		results = append(results, c)
 	}
@@ -1717,17 +2126,30 @@ func (r *ItemRepository) ClearRelatedWorkItem(itemID int) error {
 }
 
 // GetHistoryWithApprovals returns item history plus approval decision events as a single chronological feed.
+// Portal-customer actors resolve to their customer name; system rows have no
+// user and display through the empty-name fallback the frontend applies.
 func (r *ItemRepository) GetHistoryWithApprovals(itemID int, includeAgentOwner bool) ([]models.ItemHistory, error) {
+	// The metered model/tokens/cost for an agent-written change are deliberately
+	// NOT joined here: aggregating llm_usage is not scoped to the item, so doing
+	// it inline would scan the whole metering table on every history load, which
+	// is a hot path. The response carries only agent_run_id; the client fetches
+	// that run's usage on demand from the indexed per-run endpoint.
 	query := `
 		SELECT
 			ih.id, ih.item_id, ih.user_id, ih.changed_at, ih.field_name, ih.old_value, ih.new_value,
-			COALESCE(u.first_name || ' ' || u.last_name, u.username, '') as user_name,
-			COALESCE(u.email, '') as user_email,
+			COALESCE(NULLIF(TRIM(u.first_name || ' ' || u.last_name), ''), u.username, '') AS user_name,
+			COALESCE(u.email, '') AS user_email,
 			COALESCE(u.is_agent, FALSE) AS is_agent,
-			COALESCE(NULLIF(TRIM(COALESCE(owner.first_name, '') || ' ' || COALESCE(owner.last_name, '')), ''), owner.username, '') AS agent_owner_name
+			COALESCE(NULLIF(TRIM(COALESCE(owner.first_name, '') || ' ' || COALESCE(owner.last_name, '')), ''), owner.username, '') AS agent_owner_name,
+			ih.actor_kind,
+			ih.actor_portal_customer_id,
+			COALESCE(NULLIF(TRIM(pc.name), ''), pc.email, '') AS portal_customer_name,
+			COALESCE(ih.source, '') AS source,
+			ih.agent_run_id
 		FROM item_history ih
 		LEFT JOIN users u ON ih.user_id = u.id
 		LEFT JOIN users owner ON owner.id = u.agent_owner_user_id
+		LEFT JOIN portal_customers pc ON ih.actor_portal_customer_id = pc.id
 		WHERE ih.item_id = ?
 		UNION ALL
 		SELECT
@@ -1738,14 +2160,20 @@ func (r *ItemRepository) GetHistoryWithApprovals(itemID int, includeAgentOwner b
 			'approval_' || d.decision AS field_name,
 			NULL AS old_value,
 			d.comment AS new_value,
-			COALESCE(u.first_name || ' ' || u.last_name, u.username, 'System') AS user_name,
+			COALESCE(NULLIF(TRIM(u.first_name || ' ' || u.last_name), ''), u.username, '') AS user_name,
 			COALESCE(u.email, '') AS user_email,
 			COALESCE(u.is_agent, FALSE) AS is_agent,
-			COALESCE(NULLIF(TRIM(COALESCE(owner.first_name, '') || ' ' || COALESCE(owner.last_name, '')), ''), owner.username, '') AS agent_owner_name
+			COALESCE(NULLIF(TRIM(COALESCE(owner.first_name, '') || ' ' || COALESCE(owner.last_name, '')), ''), owner.username, '') AS agent_owner_name,
+			CASE WHEN d.actor_portal_customer_id IS NOT NULL THEN 'portal_customer' ELSE 'user' END AS actor_kind,
+			d.actor_portal_customer_id,
+			COALESCE(NULLIF(TRIM(pc.name), ''), pc.email, '') AS portal_customer_name,
+			'' AS source,
+			NULL AS agent_run_id
 		FROM approval_decisions d
 		JOIN approval_requests ar ON ar.id = d.approval_request_id
 		LEFT JOIN users u ON u.id = d.actor_user_id
 		LEFT JOIN users owner ON owner.id = u.agent_owner_user_id
+		LEFT JOIN portal_customers pc ON d.actor_portal_customer_id = pc.id
 		WHERE ar.item_id = ?
 		ORDER BY changed_at DESC
 	`
@@ -1759,8 +2187,22 @@ func (r *ItemRepository) GetHistoryWithApprovals(itemID int, includeAgentOwner b
 	history := []models.ItemHistory{}
 	for rows.Next() {
 		var entry models.ItemHistory
-		if err := rows.Scan(&entry.ID, &entry.ItemID, &entry.UserID, &entry.ChangedAt, &entry.FieldName, &entry.OldValue, &entry.NewValue, &entry.UserName, &entry.UserEmail, &entry.IsAgent, &entry.AgentOwnerName); err != nil {
+		var userID, portalCustomerID, runID sql.NullInt64
+		var actorKind sql.NullString
+		if err := rows.Scan(&entry.ID, &entry.ItemID, &userID, &entry.ChangedAt, &entry.FieldName, &entry.OldValue, &entry.NewValue, &entry.UserName, &entry.UserEmail, &entry.IsAgent, &entry.AgentOwnerName, &actorKind, &portalCustomerID, &entry.PortalCustomerName, &entry.Source, &runID); err != nil {
 			return nil, err
+		}
+		if userID.Valid {
+			entry.UserID = int(userID.Int64)
+		}
+		entry.ActorKind = actorKind.String
+		if portalCustomerID.Valid {
+			id := int(portalCustomerID.Int64)
+			entry.PortalCustomerID = &id
+		}
+		if runID.Valid {
+			v := int(runID.Int64)
+			entry.AgentRunID = &v
 		}
 		if !includeAgentOwner {
 			entry.AgentOwnerName = ""

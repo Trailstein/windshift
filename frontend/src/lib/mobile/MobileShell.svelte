@@ -1,15 +1,19 @@
 <script>
   import { onMount } from 'svelte';
-  import { Plus } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
   import { currentRoute, navigate } from '../router.js';
   import { timerStore } from '../stores/timerStore.svelte.js';
-  import { authStore, workspacesStore, aiStore, homepageStore } from '../stores';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
+  import { aiStore } from '../stores/aiStore.svelte.js';
+  import { homepageStore } from '../stores/homepageStore.svelte.js';
+  import { authStore } from '../stores/auth.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { startNotificationPoller, stopNotificationPoller } from '../stores/notifications.js';
   import { resetAuthenticatedShellState } from '../services/authenticatedShellBootstrap.js';
   import { registerMobileServiceWorker } from './pushClient.js';
   import MobileNav from './MobileNav.svelte';
   import GlobalConfirmDialog from '../dialogs/GlobalConfirmDialog.svelte';
+  import TimeLogHost from '../features/time/TimeLogHost.svelte';
   import MyWorkView from './MyWorkView.svelte';
   import PersonalView from './PersonalView.svelte';
   import TimerView from './TimerView.svelte';
@@ -28,7 +32,9 @@
   import MobileCreatePage from './MobileCreatePage.svelte';
   import MobileCreateRequirementPage from './MobileCreateRequirementPage.svelte';
   import MobileItemEditPage from './MobileItemEditPage.svelte';
+  import MobileSettingsView from './MobileSettingsView.svelte';
   import ToastContainer from '../features/notifications/ToastContainer.svelte';
+  import { t } from '../stores/i18n.svelte.js';
 
   const view = $derived($currentRoute.view);
   const TAB_VIEWS = ['mobile-my-work', 'mobile-personal', 'mobile-timer', 'mobile-notifications'];
@@ -44,7 +50,8 @@
       view !== 'mobile-asset-detail' &&
       view !== 'mobile-create' &&
       view !== 'mobile-requirement-create' &&
-      view !== 'mobile-item-edit',
+      view !== 'mobile-item-edit' &&
+      view !== 'mobile-settings',
   );
   // The Personal tab creates personal tasks; every other tab uses the full
   // work-item form. Pages have no FAB; requirements use a dedicated create
@@ -66,12 +73,13 @@
     startNotificationPoller();
     registerMobileServiceWorker();
     // MainApp normally loads these; the mobile shell bypasses MainApp, so load
-    // them here (stores guard re-loads) for the create dialog's workspace list
-    // and the AI-chat availability gate.
+    // them here (stores guard re-loads) for the create dialog's workspace list,
+    // the AI-chat availability gate, and the permission-gated create/detail
+    // affordances.
     workspacesStore.load();
     aiStore.load();
     const userId = authStore.currentUser?.id;
-    if (userId) void workspacePermissions.loadPermissions(userId);
+    if (userId) workspacePermissions.loadPermissions(userId);
 
     return () => {
       stopNotificationPoller();
@@ -124,11 +132,13 @@
       <MobileCreateRequirementPage />
     {:else if view === 'mobile-item-edit'}
       <MobileItemEditPage />
+    {:else if view === 'mobile-settings'}
+      <MobileSettingsView />
     {/if}
   </main>
 
   {#if showFab}
-    <button class="fab" onclick={openCreate} data-testid="mobile-create-fab" aria-label="Create item" type="button">
+    <button class="fab" onclick={openCreate} data-testid="mobile-create-fab" aria-label={t('mobile.create.action')} type="button">
       <Plus size={26} />
     </button>
   {/if}
@@ -141,6 +151,10 @@
 <!-- Global confirm host (the mobile shell bypasses MainApp, which normally
      mounts this) so confirm() dialogs render on the mobile surface. -->
 <GlobalConfirmDialog />
+
+<!-- Shared time-logging host. The mobile shell bypasses MainAppOverlays, so the
+     same modal renders here; the two shells are mutually exclusive. -->
+<TimeLogHost />
 
 <!-- iOS "Add to Home Screen" instructions (opened from the user menu via the
      install helper's store; no-op until triggered). -->
@@ -165,6 +179,9 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    /* The phone surface never scrolls sideways: rows must clamp to the
+       viewport instead of widening the page. */
+    overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
     /* Clear the fixed bottom nav + iPhone home indicator. */
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4rem);

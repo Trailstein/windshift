@@ -1,12 +1,17 @@
 <script>
-  import { CheckSquare, Square, ChevronDown, X } from '@lucide/svelte';
+  import CheckSquare from '@lucide/svelte/icons/square-check';
+  import Square from '@lucide/svelte/icons/square';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import X from '@lucide/svelte/icons/x';
   import { BasePicker } from '.';
   import { getVisibleColor } from '../utils/colorUtils.js';
   import { formatDateShort } from '../utils/dateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { objectDisplayName } from '../utils/systemLabels.js';
 
   let {
     value = $bindable(null),
+    id = undefined,
     items = [],
     config = {},
     placeholder = '',
@@ -32,6 +37,9 @@
     noResultsSnippet = null,
     searchTestid = undefined,
     optionTestid = null,
+    // (value) => string | null. Labels the selected value when it is not in
+    // items yet (options may load lazily on open).
+    resolveMissingLabel = null,
     onOpen = null,
     onSelect = null,
     onCancel = null
@@ -40,13 +48,14 @@
   const finalConfig = $derived.by(() => {
     const defaults = {
       icon: null,
-      primary: { text: (item) => item.name || item.label || '' },
+      primary: { text: (item) => objectDisplayName(item) || item.label || '' },
       secondary: null,
       badges: [],
       metadata: [],
-      searchFields: ['name', 'label'],
+      searchFields: ['display_name', 'name', 'label'],
+      groupBy: null,
       getValue: (item) => item.id,
-      getLabel: (item) => item.name || item.label || ''
+      getLabel: (item) => objectDisplayName(item) || item.label || ''
     };
     return { ...defaults, ...config };
   });
@@ -54,6 +63,7 @@
 
 <!-- Always forward a children snippet to BasePicker -->
 <BasePicker
+  {id}
   bind:value
   bind:values
   {items}
@@ -70,6 +80,7 @@
   {maxSelections}
   class={className}
   searchFields={finalConfig.searchFields}
+  groupBy={finalConfig.groupBy}
   getValue={finalConfig.getValue}
   getLabel={finalConfig.getLabel}
   serverSearch={!!onSearchChange}
@@ -102,11 +113,16 @@
         <div class="flex items-center gap-2 flex-1 min-w-0 {multiSelect ? 'flex-wrap' : ''}">
           {#if multiSelect}
             {#if values.length > 0}
-              {#each values as val}
+              {#each values as val (val)}
                 {@const selItem = items.find(i => finalConfig.getValue(i) === val)}
+                {@const missingLabel = selItem ? '' : (resolveMissingLabel?.(val) || '')}
                 {#if selItem}
                   <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs" style="background-color: var(--ds-background-selected); color: var(--ds-text);">
                     <span class="truncate max-w-[120px]">{finalConfig.getLabel(selItem)}</span>
+                  </span>
+                {:else if missingLabel}
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs" style="background-color: var(--ds-background-selected); color: var(--ds-text);">
+                    <span class="truncate max-w-[120px]">{missingLabel}</span>
                   </span>
                 {/if}
               {/each}
@@ -115,6 +131,7 @@
             {/if}
           {:else}
             {@const selItem = items.find(i => finalConfig.getValue(i) === value)}
+            {@const missingLabel = selItem || !showSelectedInTrigger ? '' : (resolveMissingLabel?.(value) || '')}
             {#if selItem && showSelectedInTrigger}
               {#if finalConfig.icon?.type === 'color-dot'}
                 {@const color = finalConfig.icon.source(selItem)}
@@ -126,6 +143,8 @@
                 {/if}
               {/if}
               <span class="truncate">{finalConfig.getLabel(selItem)}</span>
+            {:else if missingLabel}
+              <span class="truncate">{missingLabel}</span>
             {:else}
               <span style="color: var(--ds-text-subtle);">{placeholder || t('pickers.select')}</span>
             {/if}

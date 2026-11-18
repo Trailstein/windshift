@@ -1,20 +1,30 @@
 <script>
   import { onMount } from 'svelte';
   import StateDisplay from '../../components/StateDisplay.svelte';
-  import { api } from '../../api.js';
+  import { actions } from '../../api/actions.js';
   import { t } from '../../stores/i18n.svelte.js';
   import DataTable from '../../components/DataTable.svelte';
   import Button from '../../components/Button.svelte';
+  import BackButton from '../../components/BackButton.svelte';
   import ExecutionTraceModal from './ExecutionTraceModal.svelte';
-  import { ArrowLeft, CheckCircle, XCircle, Clock, SkipForward, Eye } from '@lucide/svelte';
+  import CheckCircle from '@lucide/svelte/icons/check-circle';
+  import XCircle from '@lucide/svelte/icons/x-circle';
+  import Clock from '@lucide/svelte/icons/clock';
+  import SkipForward from '@lucide/svelte/icons/skip-forward';
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import Eye from '@lucide/svelte/icons/eye';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
+  import { actionLogElapsedMs, formatElapsedMs } from '../../utils/timeUtils.js';
 
   let { workspaceId, action, onBack } = $props();
 
   function getTriggerTypeLabel(triggerType) {
     const labels = {
       'status_transition': t('actions.trigger.statusTransition'),
+      'status_loop': t('actions.trigger.statusLoop'),
       'item_created': t('actions.trigger.itemCreated'),
+      'sla_breached': t('actions.trigger.slaBreached'),
+      'sla_warning': t('actions.trigger.slaWarning'),
       'item_updated': t('actions.trigger.itemUpdated'),
       'item_linked': t('actions.trigger.itemLinked')
     };
@@ -49,7 +59,7 @@
   async function loadLogs() {
     loading = true;
     try {
-      logs = await api.actions.getLogs(workspaceId, action.id) || [];
+      logs = await actions.getLogs(workspaceId, action.id) || [];
     } catch (err) {
       console.error('Failed to load logs:', err);
       logs = [];
@@ -59,10 +69,8 @@
   }
 
   function formatDuration(log) {
-    if (!log.started_at || !log.completed_at) return '-';
-    const ms = new Date(log.completed_at).getTime() - new Date(log.started_at).getTime();
-    if (ms < 1000) return `${ms}ms`;
-    return `${(ms / 1000).toFixed(2)}s`;
+    const ms = actionLogElapsedMs(log);
+    return ms == null ? '-' : formatElapsedMs(ms, 2);
   }
 
   function formatDate(dateStr) {
@@ -74,7 +82,7 @@
 <div class="action-logs h-full flex flex-col" data-testid="action-logs">
   <!-- Header with back button -->
   <div class="flex items-center gap-4 p-4 border-b header">
-    <Button variant="ghost" icon={ArrowLeft} onclick={onBack} />
+    <BackButton onclick={onBack} tooltip={t('common.back')} class="p-1" />
     <div class="flex-1">
       <h1 class="text-xl font-medium title">{t('actions.logs.title')}</h1>
       <p class="text-sm subtitle">{action.name}</p>
@@ -111,6 +119,9 @@
             {:else if item.status === 'skipped'}
               <SkipForward class="w-4 h-4 text-ds-icon-subtle" />
               <span class="text-ds-text-subtle">{t('actions.logs.skipped')}</span>
+            {:else if item.status === 'reconciliation_required'}
+              <AlertTriangle class="w-4 h-4 text-ds-icon-warning" />
+              <span class="text-ds-text-warning">{t('actions.logs.reconciliationRequired')}</span>
             {:else}
               <span class="capitalize status-text">{item.status}</span>
             {/if}

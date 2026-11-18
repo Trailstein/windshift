@@ -1,7 +1,6 @@
 <script>
-  import { onMount } from 'svelte';
-  import { api } from '../../api.js';
-  import { HelpCircle } from '@lucide/svelte';
+  import { useActionEditorContext } from './shared/actionEditorContext.js';
+  import PlaceholderFieldLabel from './PlaceholderFieldLabel.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { actionFlowStore } from '../../stores/actionFlowStore.svelte.js';
   import Select from '../../components/Select.svelte';
@@ -9,7 +8,6 @@
   import Textarea from '../../components/Textarea.svelte';
   import FieldMappingsEditor from './shared/FieldMappingsEditor.svelte';
   import {
-    useAssetTypeFields,
     applyAssetTypeChange,
     applyMappingsChange,
   } from './shared/assetConfigHelpers.svelte.js';
@@ -20,62 +18,15 @@
     showPlaceholderModal = $bindable(false),
   } = $props();
 
-  // Data state
-  let assetSets = $state([]);
-  let assetTypes = $state([]);
-  let categories = $state([]);
-  let statuses = $state([]);
-  let loading = $state(true);
-  let assetSetLoadToken = 0;
-
-  const assetTypeFields = useAssetTypeFields(
-    () => selectedNode?.data?.config?.asset_type_id
-  );
-
-  // Load asset sets on mount
-  onMount(async () => {
-    try {
-      assetSets = await api.assetSets.getAll() || [];
-    } catch (error) {
-      console.error('Failed to load asset sets:', error);
-    } finally {
-      loading = false;
-    }
-  });
-
-  // When asset set changes, load types, categories, and statuses
-  $effect(() => {
-    const setId = selectedNode?.data?.config?.asset_set_id;
-    if (setId) {
-      loadAssetSetData(setId);
-    } else {
-      assetSetLoadToken += 1;
-      assetTypes = [];
-      categories = [];
-      statuses = [];
-    }
-  });
-
-  async function loadAssetSetData(setId) {
-    const token = ++assetSetLoadToken;
-    try {
-      const [typesResult, categoriesResult, statusesResult] = await Promise.all([
-        api.assetTypes.getAll(setId),
-        api.assetCategories.getAll(setId),
-        api.assetStatuses.getAll(setId)
-      ]);
-      if (token !== assetSetLoadToken) return;
-      assetTypes = typesResult || [];
-      categories = categoriesResult || [];
-      statuses = statusesResult || [];
-    } catch (error) {
-      if (token !== assetSetLoadToken) return;
-      console.error('Failed to load asset set data:', error);
-      assetTypes = [];
-      categories = [];
-      statuses = [];
-    }
-  }
+  const editor = useActionEditorContext();
+  let editorData = $derived(editor.getEditorData());
+  let scope = $derived(editorData.assetDestinations?.[String(selectedNode.data?.config?.asset_set_id)]);
+  let assetSets = $derived(editorData.assetSets?.items || []);
+  let assetTypes = $derived(scope?.types?.items || []);
+  let categories = $derived(scope?.categories?.items || []);
+  let statuses = $derived(scope?.statuses?.items || []);
+  let loading = $derived(editorData.assetSets?.state === 'loading');
+  let targetFields = $derived(editorData.assetFieldsByType?.[`${selectedNode.data?.config?.asset_set_id}:${selectedNode.data?.config?.asset_type_id}`]?.items || []);
 
   function handleAssetSetChange(e) {
     const value = parseInt(e.target.value) || 0;
@@ -160,17 +111,12 @@
     <div class="pt-2 border-t" style="border-color: var(--ds-border);">
       <!-- Title -->
       <div class="mb-3">
-        <div class="flex items-center gap-1 mb-1">
-          <label for="asset-title" class="block text-xs font-medium">{t('actions.config.assetTitle')}</label>
-          <span class="text-ds-text-danger text-xs">*</span>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="asset-title"
+          label={t('actions.config.assetTitle')}
+          required
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         <Input
           id="asset-title"
           type="text"
@@ -184,16 +130,11 @@
 
       <!-- Description -->
       <div class="mb-3">
-        <div class="flex items-center gap-1 mb-1">
-          <label for="asset-description" class="block text-xs font-medium">{t('actions.config.assetDescription')}</label>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="asset-description"
+          label={t('actions.config.assetDescription')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         <Textarea
           id="asset-description"
           rows={2}
@@ -205,16 +146,11 @@
 
       <!-- Asset Tag -->
       <div class="mb-3">
-        <div class="flex items-center gap-1 mb-1">
-          <label for="asset-tag" class="block text-xs font-medium">{t('actions.config.assetTagLabel')}</label>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="asset-tag"
+          label={t('actions.config.assetTagLabel')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         <Input
           id="asset-tag"
           type="text"
@@ -251,7 +187,8 @@
     <!-- Step 4: Field mappings -->
     <FieldMappingsEditor
       mappings={selectedNode.data?.config?.field_mappings || []}
-      targetFields={assetTypeFields.fields}
+      {targetFields}
+      sourceFields={editorData.customFields?.items || []}
       bind:showPlaceholderModal
       onchange={handleMappingsChange}
     />

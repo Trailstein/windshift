@@ -1,30 +1,54 @@
 <script>
-  import { onMount } from 'svelte';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { t } from '../../stores/i18n.svelte.js';
-  import { api } from '../../api.js';
-  import { resolveScreenId } from '../../utils/screenResolution.js';
+  import { items as itemsApi } from '../../api/items.js';
+  import { collections } from '../../api/collections.js';
+  import { linkTypes as linkTypesApi, screens } from '../../api/configuration.js';
+  import { createDependencyLoader } from './dependencyLoader.svelte.js';
   import { navigate } from '../../router.js';
-  import { collectionStore, reloadCollection, refreshCollectionItem } from '../../stores/collectionContext.js';
-  import { indexCollectionHierarchy } from './collectionHierarchy.js';
+  import {
+    collectionStore,
+    reloadCollection,
+    refreshCollectionItem,
+    scheduleCollectionReconciliation,
+  } from '../../stores/collectionContext.js';
+  import { useCollectionHierarchy } from '../../composables/useCollectionHierarchy.svelte.js';
+  import CollectionLevelFilter from './CollectionLevelFilter.svelte';
   import { useGradientStyles, loadWorkspaceGradient } from '../../stores/workspaceGradient.svelte.js';
-  import { workspaceDataStore } from '../../stores/index.js';
+  import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
+  import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import ViewHeader from '../../layout/ViewHeader.svelte';
   import StaticViewBackground from '../../layout/StaticViewBackground.svelte';
   import SubFilterBar from './SubFilterBar.svelte';
   import Select from '../../components/Select.svelte';
   import Toggle from '../../components/Toggle.svelte';
-  import ItemDetail from '../items/ItemDetail.svelte';
   import RoadmapItemPreview from './RoadmapItemPreview.svelte';
+  import CollectionHierarchyLoadMore from './CollectionHierarchyLoadMore.svelte';
+  import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
   import { buildHierarchyDatePatches, projectHierarchyDates } from './roadmapHierarchyDates.js';
   import { boardColumnsForSave } from '../../utils/workItemListColumns.js';
-  import { Settings, ChevronLeft, ChevronRight, Diamond, ChevronDown, CalendarClock, RotateCcw } from '@lucide/svelte';
+  import Settings from '@lucide/svelte/icons/settings';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Diamond from '@lucide/svelte/icons/diamond';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import CalendarClock from '@lucide/svelte/icons/calendar-clock';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { getVisibleColor } from '../../utils/colorUtils.js';
+  import { formatDateWithOptions } from '../../utils/dateFormatter.js';
+  import { calendarDate as toCalendarDate, calendarMonthStart, calendarMonthPosition, calendarDateAtPosition, civilDays } from './roadmapCalendar.js';
+  import { getAppLocale } from '../../stores/appLocale.svelte.js';
+  import { resolveCalendar } from '../../stores/calendar.svelte.js';
+  import { startOfPreferredWeek } from '../../stores/calendar.svelte.js';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
+  import ItemKey from '../../components/ItemKey.svelte';
   import { SYSTEM_FIELDS } from '../../stores/fieldConfig.js';
   import Button from '../../components/Button.svelte';
-  import LazyRender from '../../components/LazyRender.svelte';
+  import StateDisplay from '../../components/StateDisplay.svelte';
+  import VirtualRows from '../../components/VirtualRows.svelte';
+  import { useRoadmapVirtualRows } from './useRoadmapVirtualRows.svelte';
+  import { collectionItemRowKey } from './collectionVirtualRows';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { useEventListener, useResizeObserver } from 'runed';
 
@@ -49,7 +73,21 @@
 
   // State
   let loading = $state(true);
+  let entryError = $state(false);
+  let entryRetry = $state(0);
+  let entryController = new AbortController();
+  let settingsState = $state('idle');
   let currentCollectionName = $state('Default');
+
+  // Level-scoped base page plus lazily loaded subtrees.
+  const hierarchy = useCollectionHierarchy({
+    getWorkspaceId: () => workspaceId ?? null,
+    getCollectionId: () => collectionId ?? null,
+    getMaxDepth: () => 0,
+    getSubFilterQL: () => collectionStore.effectiveSubFilterQL,
+  });
+  let allItemsSorted = $derived(hierarchy.allItems);
+  let hierarchyIndex = $derived(hierarchy.hierarchyIndex);
 
   // Settings panel toggle
   let settingsOpen = $state(false);
@@ -110,7 +148,7 @@
     hierarchyDatesLoaded = false;
     hierarchyDatesError = '';
     try {
-      const result = await api.items.getRoadmapHierarchyDates(rootIds);
+      const result = await itemsApi.getRoadmapHierarchyDates(rootIds);
       if (generation !== hierarchyLoadGeneration) return;
       if (result?.truncated) {
         hierarchyDateItems = [];
@@ -134,13 +172,13 @@
   $effect(() => {
     const enabled = hierarchyMode !== 'off' && hierarchyFieldsReady && !collectionStore.loading;
     const roots = enabled
-      ? collectionStore.items
+      ? allItemsSorted
           .filter((item) => item?.id != null)
           .map((item) => item.id)
       : [];
     // Include visible dates so an external item refresh reloads the full projection.
     const signature = enabled
-      ? collectionStore.items
+      ? allItemsSorted
           .map((item) => `${item.id}:${item.parent_id ?? ''}:${item.start_date ?? ''}:${item.end_date ?? ''}`)
           .join('|')
       : '';
@@ -165,13 +203,15 @@
   // Drag state (bar move/resize)
   let dragInfo = $state(null);
 
-  // Item detail modal
-  let showItemModal = $state(false);
-  let selectedItemId = $state(null);
-
-  // Links/dependencies
-  let itemLinks = $state({});
-  const ROADMAP_LINK_CHUNK = 100;
+  // Links/dependencies. The roadmap projects outgoing links only.
+  const roadmapDependencyLoader = createDependencyLoader();
+  let itemLinks = $derived.by(() => {
+    const map = {};
+    for (const [id, entry] of Object.entries(roadmapDependencyLoader.entries)) {
+      if (entry.outgoing?.length) map[id] = entry.outgoing;
+    }
+    return map;
+  });
 
   // Timeline computation
   let containerWidth = $state(1200);
@@ -185,15 +225,36 @@
   let isResizingPanel = $state(false);
   let resizeStartX = $state(0);
   let resizeStartWidth = $state(0);
-  let expandedItems = $state(new Set());
   let schedulePreview = $state(null);
   let schedulingItemIds = $state(new Set());
   let treeScrollContainer = $state(null);
   let timelineScrollContainer = $state(null);
+  let timelineListElement = $state(null);
+  let timelineScrollTop = $state(0);
+  let timelineBodyHeight = $state(0);
+  let horizontalScrollbarHeight = $state(0);
+  const roadmapVirtual = useRoadmapVirtualRows({
+    getItems: () => treeData,
+    getRoot: () => timelineScrollContainer,
+    getList: () => timelineListElement,
+    getIdentity: () => `roadmap:${workspaceId ?? ''}:${collectionId ?? ''}:${collectionStore.effectiveSubFilterQL}:${collectionStore.hierarchyLevel ?? ''}`,
+  });
+  $effect(() => {
+    const id = dragInfo?.itemId;
+    if (!id) return;
+    const item = treeData.find((row) => row.id === id);
+    if (!item) { dragInfo = null; return; }
+    return roadmapVirtual.controller.acquirePin(collectionItemRowKey(item), 'date-edit');
+  });
 
   // Drag listeners (attached only while their respective drag state is active)
   useEventListener(() => (dragInfo ? window : null), 'pointermove', onDragMove);
   useEventListener(() => (dragInfo ? window : null), 'pointerup', onDragEnd);
+  useEventListener(() => (dragInfo ? window : null), 'pointercancel', () => { dragInfo = null; });
+  useEventListener(() => (dragInfo ? window : null), 'blur', () => { dragInfo = null; });
+  useEventListener(() => (dragInfo ? window : null), 'keydown', (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); dragInfo = null; }
+  });
   useEventListener(() => (isResizingPanel ? window : null), 'pointermove', onPanelResizeMove);
   useEventListener(() => (isResizingPanel ? window : null), 'pointerup', onPanelResizeEnd);
 
@@ -242,21 +303,20 @@
   // Snap granularity in days: week/month zoom → 1 day, quarter zoom → 7 days
   let snapDays = $derived(zoom === 'quarter' ? 7 : 1);
 
+  function calendarDate(date) { return toCalendarDate(date, resolveCalendar(getAppLocale())); }
+  function monthStart(date, offset = 0) { return calendarMonthStart(date, resolveCalendar(getAppLocale()), offset); }
+
   // Reference date (start of visible range)
   let referenceDate = $derived.by(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const d = new Date(today);
     if (zoom === 'quarter') {
-      d.setDate(1);
-      d.setMonth(d.getMonth() + scrollOffset);
-      return d;
+      return monthStart(d, scrollOffset);
     }
     d.setDate(d.getDate() + scrollOffset * zoomConfig.columnDays);
     if (zoom === 'week' || zoom === 'month') {
-      const day = d.getDay();
-      const diff = day === 0 ? -6 : 1 - day;
-      d.setDate(d.getDate() + diff);
+      return startOfPreferredWeek(d, getAppLocale());
     }
     return d;
   });
@@ -267,7 +327,7 @@
     let prependCount = 0;
 
     if (!collectionStore.loading && roadmapConfig.start_field_id) {
-      for (const item of collectionStore.items) {
+      for (const item of allItemsSorted) {
         const { start: startVal, end: endVal } = getEffectiveDateRange(item);
         if (startVal) {
           const pos = dateToColPos(parseRoadmapDate(startVal));
@@ -287,7 +347,7 @@
     for (let i = -prependCount; i < rightCount; i++) {
       const d = new Date(referenceDate);
       if (zoom === 'quarter') {
-        d.setMonth(referenceDate.getMonth() + i);
+        d.setTime(monthStart(referenceDate, i).getTime());
       } else {
         d.setDate(d.getDate() + i * zoomConfig.columnDays);
       }
@@ -308,7 +368,7 @@
     const last = columns[columns.length - 1];
     const d = new Date(last);
     if (zoom === 'quarter') {
-      d.setMonth(d.getMonth() + 1);
+      d.setTime(monthStart(d, 1).getTime());
     } else {
       d.setDate(d.getDate() + zoomConfig.columnDays);
     }
@@ -318,18 +378,9 @@
   // Convert a date to a column position (fractional column index)
   function dateToColPos(date) {
     if (zoom === 'quarter') {
-      const refYear = referenceDate.getFullYear();
-      const refMonth = referenceDate.getMonth();
-      const year = date.getFullYear();
-      const month = date.getMonth();
-      const monthOffset = (year - refYear) * 12 + (month - refMonth);
-      const monthStart = new Date(year, month, 1);
-      const nextMonth = new Date(year, month + 1, 1);
-      const daysInMonth = (nextMonth.getTime() - monthStart.getTime()) / (1000 * 60 * 60 * 24);
-      const dayInMonth = (date.getTime() - monthStart.getTime()) / (1000 * 60 * 60 * 24);
-      return monthOffset + dayInMonth / daysInMonth;
+      return calendarMonthPosition(referenceDate, date, resolveCalendar(getAppLocale()));
     }
-    return (date.getTime() - referenceDate.getTime()) / (1000 * 60 * 60 * 24) / zoomConfig.columnDays;
+    return civilDays(date, referenceDate) / zoomConfig.columnDays;
   }
 
   // Today column index
@@ -343,17 +394,15 @@
   let monthBoundaries = $derived.by(() => {
     if (zoom !== 'month' || columns.length === 0) return [];
     const boundaries = [];
-    const refTime = referenceDate.getTime();
-    const msPerDay = 1000 * 60 * 60 * 24;
     // Find all month-starts within the visible range
     const first = columns[0];
     const last = columns[columns.length - 1];
-    const d = new Date(first.getFullYear(), first.getMonth(), 1);
-    if (d < first) d.setMonth(d.getMonth() + 1);
+    const d = monthStart(first);
+    if (d < first) d.setTime(monthStart(d, 1).getTime());
     while (d <= last) {
-      const colPos = (d.getTime() - refTime) / msPerDay / zoomConfig.columnDays;
-      boundaries.push({ px: (colPos + gridOffset) * colWidth, label: d.toLocaleDateString(undefined, { month: 'short' }) });
-      d.setMonth(d.getMonth() + 1);
+      const colPos = civilDays(d, referenceDate) / zoomConfig.columnDays;
+      boundaries.push({ px: (colPos + gridOffset) * colWidth, label: formatDateWithOptions(d, { month: 'short' }) });
+      d.setTime(monthStart(d, 1).getTime());
     }
     return boundaries;
   });
@@ -362,21 +411,24 @@
   let headerLabels = $derived.by(() => {
     if (zoom === 'week') {
       return columns.map(d => ({
-        label: d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }),
+        label: formatDateWithOptions(d, { day: 'numeric' }),
+        weekday: formatDateWithOptions(d, { weekday: 'short' }),
         sublabel: '',
         date: d
       }));
     }
     if (zoom === 'month') {
       return columns.map(d => ({
-        label: `${d.getDate()}`,
-        sublabel: d.toLocaleDateString(undefined, { month: 'short' }),
+        label: formatDateWithOptions(d, { day: 'numeric' }),
+        weekday: '',
+        sublabel: formatDateWithOptions(d, { month: 'short' }),
         date: d
       }));
     }
     return columns.map(d => ({
-      label: d.toLocaleDateString(undefined, { month: 'short' }),
-      sublabel: String(d.getFullYear()),
+      label: formatDateWithOptions(d, { month: 'short' }),
+      weekday: '',
+      sublabel: formatDateWithOptions(d, { year: 'numeric' }),
       date: d
     }));
   });
@@ -386,24 +438,22 @@
     const groups = [];
     if (zoom === 'month' && columns.length > 0) {
       // Use actual calendar month boundaries for pixel-accurate positioning
-      const refTime = referenceDate.getTime();
-      const msPerDay = 1000 * 60 * 60 * 24;
       const totalPx = columns.length * colWidth;
 
       const lastCol = columns[columns.length - 1];
       const endVisible = new Date(lastCol);
       endVisible.setDate(endVisible.getDate() + zoomConfig.columnDays);
 
-      let d = new Date(columns[0].getFullYear(), columns[0].getMonth(), 1);
+      let d = monthStart(columns[0]);
       while (d <= endVisible) {
-        const nextMonth = new Date(d.getFullYear(), d.getMonth() + 1, 1);
-        const leftDays = (d.getTime() - refTime) / msPerDay;
-        const rightDays = (nextMonth.getTime() - refTime) / msPerDay;
+        const nextMonth = monthStart(d, 1);
+        const leftDays = civilDays(d, referenceDate);
+        const rightDays = civilDays(nextMonth, referenceDate);
         const leftPx = Math.max(0, (leftDays / zoomConfig.columnDays + gridOffset) * colWidth);
         const rightPx = Math.min(totalPx, (rightDays / zoomConfig.columnDays + gridOffset) * colWidth);
         if (rightPx > leftPx) {
           groups.push({
-            label: d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }),
+            label: formatDateWithOptions(d, { month: 'long', year: 'numeric' }),
             leftPx,
             widthPx: rightPx - leftPx,
           });
@@ -416,8 +466,8 @@
       for (let i = 0; i < columns.length; i++) {
         const d = columns[i];
         const key = zoom === 'quarter'
-          ? `Q${Math.floor(d.getMonth() / 3) + 1} ${d.getFullYear()}`
-          : d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+          ? `Q${Math.floor((calendarDate(d).month - 1) / 3) + 1} ${calendarDate(d).year}`
+          : formatDateWithOptions(d, { month: 'long', year: 'numeric' });
         if (key !== currentMonth) {
           groups.push({ label: key, leftPx: i * colWidth, widthPx: colWidth });
           currentMonth = key;
@@ -430,57 +480,40 @@
   });
 
   // --- Tree helpers ---
-  let allItemsSorted = $derived.by(() => {
-    if (collectionStore.loading) return [];
-    return [...collectionStore.items].sort((a, b) => (a.level || 0) - (b.level || 0) || a.id - b.id);
-  });
-  let hierarchyIndex = $derived(indexCollectionHierarchy(allItemsSorted));
-
   function getRootItems() {
-    return hierarchyIndex.roots;
+    return hierarchy.roots;
   }
 
-  function getItemsByParent(parentId) {
-    return hierarchyIndex.childrenByParent.get(parentId) || [];
-  }
-
-  function hasChildren(itemId) {
-    return hierarchyIndex.childrenByParent.has(itemId);
-  }
-
-  function toggleExpanded(itemId) {
-    if (expandedItems.has(itemId)) {
-      expandedItems.delete(itemId);
-    } else {
-      expandedItems.add(itemId);
-    }
-    expandedItems = new Set(expandedItems);
-  }
+  const getItemsByParent = (parentId) => hierarchy.getChildren(parentId);
+  const hasChildren = (itemId) => hierarchy.hasChildren(itemId);
+  const toggleExpanded = (itemId) => hierarchy.toggleExpanded(itemId);
 
   function getIndentLevel(level) {
     return `${level * 20}px`;
   }
 
   function getItemTypeInfo(item) {
-    if (!item.item_type_id || !itemTypes.length) {
-      const fallback = [
-        { iconName: 'GitBranch', color: '#9333ea', label: 'Epic' },
-        { iconName: 'Circle', color: '#2563eb', label: 'Feature' },
-        { iconName: 'Circle', color: '#16a34a', label: 'Story' },
-        { iconName: 'Circle', color: '#ea580c', label: 'Task' },
-        { iconName: 'Circle', color: '#6b7280', label: 'Subtask' }
-      ];
-      return fallback[Math.min(item.level || 0, fallback.length - 1)];
-    }
-    const it = itemTypes.find(type => type.id === item.item_type_id);
-    if (it) {
+    const itemType = item.item_type_id
+      ? itemTypes.find((type) => type.id === item.item_type_id)
+      : null;
+    // Prefer the icon carried on the row: the workspace-scoped itemTypes list
+    // omits types excluded from the effective configuration set.
+    const iconName = item.item_type_icon || itemType?.icon;
+    if (iconName) {
       return {
-        iconName: it.icon,
-        color: it.color,
-        label: it.name
+        iconName,
+        color: item.item_type_color || itemType?.color || '#6b7280',
+        label: item.item_type_name || itemType?.name || 'Unknown'
       };
     }
-    return { iconName: 'Circle', color: '#6b7280', label: 'Unknown' };
+    const fallback = [
+      { iconName: 'GitBranch', color: '#9333ea', label: 'Epic' },
+      { iconName: 'Circle', color: '#2563eb', label: 'Feature' },
+      { iconName: 'Circle', color: '#16a34a', label: 'Story' },
+      { iconName: 'Circle', color: '#ea580c', label: 'Task' },
+      { iconName: 'Circle', color: '#6b7280', label: 'Subtask' }
+    ];
+    return fallback[Math.min(item.level || 0, fallback.length - 1)];
   }
 
   function renderTreeItems(parentId = null, level = 0, result = []) {
@@ -491,7 +524,7 @@
         treeLevel: level,
         hasChildren: hasChildren(item.id),
       });
-      if (expandedItems.has(item.id)) {
+      if (hierarchy.isExpanded(item.id)) {
         renderTreeItems(item.id, level + 1, result);
       }
     }
@@ -509,30 +542,16 @@
   }
 
   let unscheduledItemCount = $derived(
-    collectionStore.loading ? 0 : collectionStore.items.filter((item) => !itemHasDate(item)).length,
+    collectionStore.loading ? 0 : allItemsSorted.filter((item) => !itemHasDate(item)).length,
   );
 
-  // Auto-expand root items with children on first load
-  $effect(() => {
-    if (!collectionStore.loading && collectionStore.items.length > 0) {
-      untrack(() => {
-        if (expandedItems.size === 0) {
-          const roots = getRootItems();
-          const newExpanded = new Set();
-          for (const r of roots) {
-            if (hasChildren(r.id)) newExpanded.add(r.id);
-          }
-          if (newExpanded.size > 0) expandedItems = newExpanded;
-        }
-      });
-    }
-  });
+  // The shared loader auto-expands base roots with children on load.
 
   // Items with computed bar positions
   let roadmapItems = $derived.by(() => {
     if (!roadmapConfig.start_field_id) return [];
 
-    const sourceItems = collectionStore.loading ? [] : collectionStore.items;
+    const sourceItems = collectionStore.loading ? [] : allItemsSorted;
     return sourceItems
       .map(item => {
         const effectiveRange = getEffectiveDateRange(item);
@@ -582,6 +601,12 @@
   // O(1) lookup map for scheduled items
   let roadmapItemMap = $derived(new Map(roadmapItems.map(i => [i.id, i])));
 
+  // Hydrate only the assignees the scheduled bars reference.
+  $effect(() => {
+    const ids = roadmapItems.map((item) => item.assignee_id).filter(Boolean);
+    if (ids.length > 0) void workspaceDataStore.hydrateUsers(ids);
+  });
+
   // Dependency arrows data
   let dependencyArrows = $derived.by(() => {
     if (!roadmapConfig.dependency_link_type_id) return [];
@@ -595,7 +620,8 @@
         const source = itemMap.get(link.source_id);
         const target = itemMap.get(link.target_id);
         if (source && target) {
-          arrows.push({ source, target });
+          // "Depends On" links run from the dependent (source) to its blocker (target).
+          arrows.push({ blocker: target, dependent: source });
         }
       }
     }
@@ -650,43 +676,31 @@
 
   // Sync collection name and load links when items change
   $effect(() => {
+    const dependencyLinkTypeId = roadmapConfig.dependency_link_type_id;
     if (!collectionStore.loading) {
       currentCollectionName = collectionStore.collectionName;
-      untrack(() => loadLinksForItems(collectionStore.items));
+      if (dependencyLinkTypeId) untrack(() => loadLinksForItems(allItemsSorted));
     }
   });
+
+  // Scoped SSE invalidations (WI-1624): any frame runs the existing delta fetch.
+  useCollectionEventStream(
+    () => (collectionId ? { kind: 'collection', id: collectionId } : { kind: 'workspace', id: workspaceId }),
+    { onInvalidate: () => scheduleCollectionReconciliation() }
+  );
 
   // Load links for visible items in batched requests instead of one per item.
   async function loadLinksForItems(items) {
     if (!roadmapConfig.dependency_link_type_id) return;
     const ids = items.filter((i) => i?.id != null).map((i) => i.id);
-    const newLinks = {};
-    for (const id of ids) newLinks[id] = [];
-    const chunks = [];
-    for (let i = 0; i < ids.length; i += ROADMAP_LINK_CHUNK) {
-      chunks.push(ids.slice(i, i + ROADMAP_LINK_CHUNK));
-    }
-    const groupsPerChunk = await Promise.all(
-      chunks.map(async (chunk) => {
-        try {
-          return await api.links.getForItems(chunk);
-        } catch {
-          return {};
-        }
-      })
-    );
-    for (const groups of groupsPerChunk) {
-      for (const [id, group] of Object.entries(groups)) {
-        newLinks[id] = group?.outgoing || [];
-      }
-    }
-    itemLinks = newLinks;
+    await roadmapDependencyLoader.ensure(ids);
   }
 
   // Load config data
-  async function loadConfig() {
+  async function loadConfig(targetWorkspace, targetCollection, signal) {
     try {
-      const config = await api.collections.getBoardConfiguration(collectionId, workspaceId);
+      const config = await collectionStore.getBoardConfiguration(targetWorkspace, targetCollection);
+      if (signal.aborted || !config) return;
       boardConfig = config;
       boardConfigId = config.id;
       if (config.roadmap_config) {
@@ -696,33 +710,37 @@
           dependency_link_type_id: config.roadmap_config.dependency_link_type_id || null,
         };
       }
-    } catch {
-      // No config yet
+    } catch (error) {
+      if (signal.aborted || error?.status === 404) return;
+      throw error;
     }
   }
 
-  async function loadReferenceData() {
-    try {
-      const [lt, cf] = await Promise.all([
-        api.linkTypes.getAll(),
-        api.customFields.getAll(),
-      ]);
-      linkTypes = lt || [];
-      customFields = cf?.data || cf || [];
+  $effect(() => {
+    if (settingsOpen && !loading && !entryError && settingsState === 'idle') {
+      untrack(() => void loadReferenceData());
+    }
+  });
 
-      // Load screen fields to determine available date fields. The roadmap
-      // is workspace-scoped (not bound to a single item-type), so resolve
-      // against the config-set defaults; mode='edit' falls back through
-      // create_screen_id when no edit screen is configured.
-      let screenId = null;
-      if (workspace?.configuration_set_id) {
-        const configSet = await api.configurationSets.get(workspace.configuration_set_id);
-        screenId = resolveScreenId(configSet, null, 'edit');
-      }
-      if (!screenId) screenId = 1;
-      const screen = await api.screens.get(screenId);
+  async function loadReferenceData() {
+    const signal = entryController.signal;
+    settingsState = 'loading';
+    try {
+      const [lt, config] = await Promise.all([
+        linkTypesApi.getAll(false, { signal }),
+        workspaceDataStore.screenConfig(null),
+      ]);
+      if (signal.aborted) return;
+      const screen = config?.edit_screen?.fields
+        ? config.edit_screen
+        : await screens.get(config?.edit_screen?.id ?? 1, { signal });
+      if (signal.aborted) return;
+      linkTypes = lt || [];
       screenFields = screen?.fields || [];
+      settingsState = 'loaded';
     } catch (e) {
+      if (signal.aborted) return;
+      settingsState = 'error';
       console.error('Failed to load reference data:', e);
     }
   }
@@ -745,13 +763,14 @@
 
     try {
       if (boardConfigId) {
-        await api.collections.updateBoardConfiguration(collectionId, boardConfigId, payload, workspaceId);
+        await collections.updateBoardConfiguration(collectionId, boardConfigId, payload, workspaceId);
       } else {
-        const result = await api.collections.createBoardConfiguration(collectionId, workspaceId, payload);
+        const result = await collections.createBoardConfiguration(collectionId, workspaceId, payload);
         boardConfigId = result.id;
       }
     } catch (e) {
       console.error('Failed to save roadmap config:', e);
+      errorToast(t('dialogs.alerts.failedToSave', { error: e?.message || e }));
     }
   }
 
@@ -776,7 +795,7 @@
   function onLinkTypeChange(val) {
     roadmapConfig.dependency_link_type_id = val || null;
     saveConfig();
-    if (val) loadLinksForItems(collectionStore.items);
+    if (val) loadLinksForItems(allItemsSorted);
   }
 
   // Navigation
@@ -788,21 +807,26 @@
     scrollOffset += zoomConfig.navigationColumns;
   }
 
-  function goToToday() {
+  // "Today" resets the offset and scrolls to the reference column, which is
+  // today's week/month. Items scheduled before today prepend columns, so
+  // scrollLeft 0 points into the past and the anchor must be computed.
+  async function goToToday() {
     scrollOffset = 0;
-    timelineScrollLeft = 0;
-    if (timelineScrollContainer) timelineScrollContainer.scrollLeft = 0;
+    await tick();
+    const target = gridOffset * colWidth;
+    timelineScrollLeft = target;
+    if (timelineScrollContainer) timelineScrollContainer.scrollLeft = target;
   }
 
   // Item click
   function openItem(itemId) {
-    selectedItemId = itemId;
-    showItemModal = true;
+    itemModalStore.open(itemId, workspaceId);
   }
 
   // --- Bar drag handlers (existing move/resize) ---
   function onBarPointerDown(e, item, mode) {
-    if (e.button !== 0 || (hierarchyMode === 'rollup' && item.isSummary)) return;
+    if (e.button !== 0 || !workspacePermissions.canEdit(item.workspace_id ?? workspaceId) ||
+      (hierarchyMode === 'rollup' && item.isSummary)) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -820,11 +844,14 @@
   function onDragMove(e) {
     if (!dragInfo) return;
     const dx = e.clientX - dragInfo.startX;
-    const pxPerDay = zoom === 'quarter'
-      ? colWidth / 30
-      : colWidth / zoomConfig.columnDays;
-    const rawDays = dx / pxPerDay;
-    dragInfo.daysDelta = Math.round(rawDays / snapDays) * snapDays;
+    if (zoom === 'quarter') {
+      const anchor = dragInfo.mode === 'resize-right' ? dragInfo.origEnd : dragInfo.origStart;
+      const position = (anchor + gridOffset) * colWidth;
+      dragInfo.daysDelta = civilDays(dateAtTimelineX(position + dx), dateAtTimelineX(position));
+    } else {
+      const rawDays = dx / (colWidth / zoomConfig.columnDays);
+      dragInfo.daysDelta = Math.round(rawDays / snapDays) * snapDays;
+    }
   }
 
   async function onDragEnd() {
@@ -908,12 +935,12 @@
         fields,
         mode: hierarchyMode,
       });
-      await api.items.bulkPatch(patches);
+      await itemsApi.bulkPatch(patches);
       reloadCollection();
-      await loadHierarchyDates(collectionStore.items.map((item) => item.id));
+      await loadHierarchyDates(allItemsSorted.map((item) => item.id));
       return;
     }
-    await api.items.update(itemId, updateData);
+    await itemsApi.update(itemId, updateData);
     reloadCollection();
   }
 
@@ -927,16 +954,41 @@
     return { startOffset: 0, endOffset: 0 };
   }
 
-  // SVG arrow path between two items (using treeData indices)
-  function getArrowPath(source, target, sourceIndex, targetIndex) {
-    const x1 = (source.barEnd + gridOffset) * colWidth;
-    const y1 = sourceIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
-    const x2 = (target.barStart + gridOffset) * colWidth;
-    const y2 = targetIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
-
+  // Connect the facing bar ends, with direction from blocker to dependent.
+  function getArrowGeometry(blocker, dependent, blockerIndex, dependentIndex) {
+    const forward = blocker.barStart + blocker.barEnd <= dependent.barStart + dependent.barEnd;
+    const x1 = ((forward ? blocker.barEnd : blocker.barStart) + gridOffset) * colWidth;
+    const y1 = blockerIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
+    const x2 = ((forward ? dependent.barStart : dependent.barEnd) + gridOffset) * colWidth;
+    const y2 = dependentIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
     const midX = (x1 + x2) / 2;
-    return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+    return {
+      path: `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`,
+      head: forward
+        ? `${x2},${y2} ${x2 - 6},${y2 - 4} ${x2 - 6},${y2 + 4}`
+        : `${x2},${y2} ${x2 + 6},${y2 - 4} ${x2 + 6},${y2 + 4}`,
+      bounds: { left: Math.min(x1, x2, midX) - 8, right: Math.max(x1, x2, midX) + 8,
+        top: Math.min(y1, y2) - 8, bottom: Math.max(y1, y2) + 8 },
+    };
   }
+
+  const roadmapRowIndexes = $derived(new Map(treeData.map((item, index) => [item.id, index])));
+  const arrowGeometries = $derived.by(() => {
+    const seen = new Set();
+    return dependencyArrows.flatMap((arrow) => {
+      const blocker = roadmapRowIndexes.get(arrow.blocker.id);
+      const dependent = roadmapRowIndexes.get(arrow.dependent.id);
+      const key = `${arrow.blocker.id}:${arrow.dependent.id}`;
+      if (blocker === undefined || dependent === undefined || seen.has(key)) return [];
+      seen.add(key);
+      return [{ key, ...getArrowGeometry(arrow.blocker, arrow.dependent, blocker, dependent) }];
+    });
+  });
+  const visibleArrowGeometries = $derived(arrowGeometries.filter(({ bounds }) =>
+    !roadmapVirtual.virtual || (bounds.bottom >= timelineScrollTop - 320 &&
+      bounds.top <= timelineScrollTop + timelineBodyHeight + 320 &&
+      bounds.right >= timelineScrollLeft && bounds.left <= timelineScrollLeft + containerWidth)
+  ));
 
   // --- Panel resize handlers ---
   function onPanelResizeStart(e) {
@@ -962,13 +1014,7 @@
     const dayOffset = timelineX / colWidth - gridOffset;
     const date = new Date(referenceDate);
     if (zoom === 'quarter') {
-      const monthOffset = Math.floor(dayOffset);
-      const frac = dayOffset - monthOffset;
-      date.setMonth(date.getMonth() + monthOffset);
-      const nextMonth = new Date(date.getFullYear(), date.getMonth() + 1, 1);
-      const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
-      const daysInMonth = (nextMonth.getTime() - monthStart.getTime()) / (1000 * 60 * 60 * 24);
-      date.setDate(1 + Math.floor(frac * daysInMonth / snapDays) * snapDays);
+      return calendarDateAtPosition(referenceDate, dayOffset, resolveCalendar(getAppLocale()), snapDays);
     } else {
       const days = Math.floor(dayOffset * zoomConfig.columnDays / snapDays) * snapDays;
       date.setDate(date.getDate() + days);
@@ -1007,7 +1053,7 @@
   }
 
   async function scheduleItem(item, range) {
-    if (itemHasDate(item) || schedulingItemIds.has(item.id)) return;
+    if (!workspacePermissions.canEdit(item.workspace_id ?? workspaceId) || itemHasDate(item) || schedulingItemIds.has(item.id)) return;
 
     const updateData = {};
     setDateUpdate(updateData, roadmapConfig.start_field_id, range.start);
@@ -1045,35 +1091,73 @@
 
   // --- Scroll sync ---
   function syncTreeScroll(e) {
+    timelineScrollTop = e.target.scrollTop;
     if (timelineScrollContainer && timelineScrollContainer.scrollTop !== e.target.scrollTop) {
       timelineScrollContainer.scrollTop = e.target.scrollTop;
     }
   }
 
   function syncTimelineScroll(e) {
+    timelineScrollTop = e.target.scrollTop;
     timelineScrollLeft = e.target.scrollLeft;
     if (treeScrollContainer && treeScrollContainer.scrollTop !== e.target.scrollTop) {
       treeScrollContainer.scrollTop = e.target.scrollTop;
     }
   }
 
-  let isAwayFromToday = $derived(scrollOffset !== 0 || timelineScrollLeft > 0);
+  // The today anchor is the reference column's left edge; prepended past
+  // columns make scrollLeft 0 point at the past, not at today.
+  let todayScrollLeft = $derived(gridOffset * colWidth);
+  let isAwayFromToday = $derived(
+    scrollOffset !== 0 || Math.abs(timelineScrollLeft - todayScrollLeft) > 1
+  );
 
   useResizeObserver(() => timelineScrollContainer, (entries) => {
     const entry = entries[0];
-    if (entry) containerWidth = entry.contentRect.width;
+    if (entry) {
+      containerWidth = entry.contentRect.width;
+      timelineBodyHeight = timelineScrollContainer.clientHeight;
+      horizontalScrollbarHeight = timelineScrollContainer.offsetHeight - timelineScrollContainer.clientHeight;
+    }
   });
 
-  onMount(async () => {
-    if (workspaceId) {
-      await loadWorkspaceGradient(workspaceId);
-      await workspaceDataStore.initialize(workspaceId);
-    } else {
-      await workspaceDataStore.initializeGlobal();
-    }
-    await Promise.all([loadConfig(), loadReferenceData()]);
-    loading = false;
+  $effect(() => {
+    const targetWorkspace = workspaceId;
+    const targetCollection = collectionId;
+    void entryRetry;
+    const controller = new AbortController();
+    entryController = controller;
+    untrack(() => void loadEntry(targetWorkspace, targetCollection, controller.signal));
+    return () => controller.abort();
   });
+
+  async function loadEntry(targetWorkspace, targetCollection, signal) {
+    loading = true;
+    entryError = false;
+    settingsOpen = false;
+    settingsState = 'idle';
+    boardConfig = null;
+    boardConfigId = null;
+    roadmapConfig = { start_field_id: 'due_date', end_field_id: '', dependency_link_type_id: null };
+    linkTypes = [];
+    screenFields = [];
+    customFields = [];
+    try {
+      await Promise.all([
+        targetWorkspace ? loadWorkspaceGradient(targetWorkspace) : null,
+        targetWorkspace ? workspaceDataStore.initialize(targetWorkspace) : workspaceDataStore.initializeGlobal(),
+        loadConfig(targetWorkspace, targetCollection, signal),
+      ]);
+      if (signal.aborted) return;
+      customFields = workspaceDataStore.customFieldDefinitions ?? [];
+    } catch (error) {
+      if (signal.aborted) return;
+      entryError = true;
+      console.error('Failed to load roadmap:', error);
+    } finally {
+      if (!signal.aborted) loading = false;
+    }
+  }
 </script>
 
 {#if loading}
@@ -1082,10 +1166,10 @@
     contextVars={styles.contextVars}
     contentClass="flex items-center justify-center min-h-screen"
   >
-    <div class="animate-pulse" style="color: var(--ctx-text-subtle, var(--ds-text-subtle));">
-      {t('collections.roadmapSettings')}...
-    </div>
+    <StateDisplay type="loading" />
   </StaticViewBackground>
+{:else if entryError}
+  <StateDisplay type="error" onRetry={() => entryRetry += 1} dataTestid="roadmap-entry-error" />
 {:else}
   <StaticViewBackground
     backgroundStyle={styles.backgroundStyle}
@@ -1124,6 +1208,11 @@
                   data-testid="roadmap-settings-panel"
                 >
                   <div class="flex flex-col gap-3">
+                    {#if settingsState === 'loading'}
+                      <StateDisplay type="loading" dataTestid="roadmap-settings-loading" />
+                    {:else if settingsState === 'error'}
+                      <StateDisplay type="error" onRetry={loadReferenceData} dataTestid="roadmap-settings-error" />
+                    {/if}
                     <div>
                       <div class="block text-xs font-medium mb-1" style="color: var(--ds-text-subtle);">{t('collections.roadmapStartField')}</div>
                       <Select
@@ -1131,7 +1220,7 @@
                         value={roadmapConfig.start_field_id}
                         options={dateFieldOptions}
                         size="small"
-                        disabled={!canConfigure}
+                        disabled={!canConfigure || settingsState !== 'loaded'}
                         portalOwner="roadmap-settings"
                         onchange={onStartFieldChange}
                       />
@@ -1143,7 +1232,7 @@
                         value={roadmapConfig.end_field_id}
                         options={[{ value: '', label: t('collections.roadmapNone') }, ...dateFieldOptions]}
                         size="small"
-                        disabled={!canConfigure}
+                        disabled={!canConfigure || settingsState !== 'loaded'}
                         portalOwner="roadmap-settings"
                         onchange={onEndFieldChange}
                       />
@@ -1155,7 +1244,7 @@
                         value={roadmapConfig.dependency_link_type_id ? String(roadmapConfig.dependency_link_type_id) : ''}
                         options={linkTypeOptions}
                         size="small"
-                        disabled={!canConfigure}
+                        disabled={!canConfigure || settingsState !== 'loaded'}
                         portalOwner="roadmap-settings"
                         onchange={onLinkTypeChange}
                       />
@@ -1224,7 +1313,10 @@
 
       <!-- Controls Bar -->
       <div class="relative z-40 flex items-center mb-4">
-        <SubFilterBar {workspaceId} />
+      <div class="flex items-center gap-4">
+        <SubFilterBar {workspaceId} {collectionId} />
+        <CollectionLevelFilter {workspaceId} {collectionId} />
+      </div>
       </div>
 
       <!-- Toolbar: Zoom + Navigation + Settings toggle -->
@@ -1254,6 +1346,7 @@
             <ChevronLeft class="w-4 h-4" />
           </button>
           <button
+            data-testid="roadmap-today"
             class="px-2 py-1 text-xs font-medium rounded transition-colors"
             style="color: var(--ctx-text-subtle, var(--ds-text-subtle)); border: 1px solid var(--ctx-border, var(--ds-border));"
             onclick={goToToday}
@@ -1316,7 +1409,7 @@
         <!-- Split layout: Tree Panel + Resize Handle + Timeline -->
         <div
           class="rounded-lg overflow-hidden flex flex-1 min-h-0 min-w-0 w-full"
-          style="border: 1px solid var(--ctx-border, var(--ds-border)); background-color: var(--ctx-surface, var(--ds-surface)); backdrop-filter: var(--ctx-backdrop, none);"
+          style="border: 1px solid var(--ctx-border, var(--ds-border)); background-color: var(--ctx-surface-strong, var(--ds-surface)); backdrop-filter: var(--ctx-backdrop, none);"
         >
           <!-- Left: Tree Panel -->
           <div
@@ -1325,12 +1418,21 @@
           >
             <!-- Tree header row 1 (month groups height) -->
             <div
-              class="flex items-center px-3 shrink-0"
+              class="flex items-center justify-between px-3 shrink-0"
               style="height: 29px; border-bottom: 1px solid var(--ds-border);"
             >
               <span class="text-xs font-medium" style="color: var(--ds-text-subtle);">
                 {t('collections.roadmapItems', { count: treeData.length })}
               </span>
+              <button
+                type="button"
+                data-testid="roadmap-expand-toggle"
+                class="text-xs transition-colors cursor-pointer"
+                style="color: var(--ds-interactive);"
+                onclick={() => (hierarchy.expandedCount === 0 ? hierarchy.expandAll() : hierarchy.collapseAll())}
+              >
+                {hierarchy.expandedCount === 0 ? t('collectionTree.expandAll') : t('collectionTree.collapseAll')}
+              </button>
             </div>
             <!-- Tree header row 2 (column labels height) -->
             <div
@@ -1340,20 +1442,23 @@
             <!-- Tree body (scrollable, synced) -->
             <div
               class="flex-1 overflow-y-auto overflow-x-hidden tree-scroll"
+              data-testid="roadmap-tree-scroll"
+              data-row-count={treeData.length}
+              style={`margin-bottom: ${horizontalScrollbarHeight}px; overflow-anchor: none;`}
               bind:this={treeScrollContainer}
               onscroll={syncTreeScroll}
             >
-              {#each treeData as item (item.id)}
+              <VirtualRows items={treeData} getKey={collectionItemRowKey} sharedModel={roadmapVirtual} pane="tree">
+              {#snippet row(item, virtual)}
                 {@const typeInfo = getItemTypeInfo(item)}
                 {@const scheduled = itemHasDate(item)}
                 <button
+                  use:virtual.attach
                   data-testid="roadmap-item-{item.id}"
                   class="flex items-center gap-1.5 w-full text-left group/tree-row"
                   style="height: {ROW_HEIGHT}px; padding-left: calc(8px + {getIndentLevel(item.treeLevel)}); padding-right: 8px; border-bottom: 1px solid var(--ds-border-subtle, var(--ds-border));"
                   onclick={() => openItem(item.id)}
                 >
-                  <LazyRender height={ROW_HEIGHT} class="flex items-center gap-1.5 w-full">
-                    {#snippet children()}
                       <!-- Expand/collapse chevron -->
                       {#if item.hasChildren}
                         <span
@@ -1365,7 +1470,7 @@
                           onclick={(e) => { e.stopPropagation(); toggleExpanded(item.id); }}
                           onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleExpanded(item.id); } }}
                         >
-                          {#if expandedItems.has(item.id)}
+                          {#if hierarchy.isExpanded(item.id)}
                             <ChevronDown class="w-3 h-3" />
                           {:else}
                             <ChevronRight class="w-3 h-3" />
@@ -1384,20 +1489,19 @@
 
                       <!-- Item key -->
                       {#if item.item_key}
-                        <span class="text-xs shrink-0" style="color: var(--ds-text-subtle);">{item.item_key}</span>
+                        <ItemKey itemKey={item.item_key} />
                       {/if}
 
                       <!-- Title -->
-                      <span class="text-sm truncate flex-1 group-hover/tree-row:underline" style="color: var(--ds-text);">{item.title}</span>
+                      <span class="text-sm truncate flex-1 group-hover/tree-row:underline" dir="auto" style="color: var(--ds-text);">{item.title}</span>
 
                       <!-- Scheduled indicator -->
                       {#if scheduled}
                         <span class="shrink-0 w-2 h-2 rounded-full" style="background-color: var(--ds-accent-blue);"></span>
                       {/if}
-                    {/snippet}
-                  </LazyRender>
                 </button>
-              {/each}
+              {/snippet}
+              </VirtualRows>
             </div>
           </div>
 
@@ -1412,16 +1516,10 @@
 
           <!-- Right: Timeline -->
           <div class="flex-1 flex flex-col min-w-0">
-            <div
-              class="flex-1 overflow-x-auto overflow-y-auto timeline-scroll"
-              style="touch-action: pan-x pan-y;"
-              data-testid="roadmap-timeline-scroll"
-              bind:this={timelineScrollContainer}
-              onscroll={syncTimelineScroll}
-            >
-              <div data-testid="roadmap-timeline-content" style="min-width: {totalWidth}px;">
+            <div class="shrink-0 overflow-hidden" style="height: 58px;">
+              <div style={`width: ${totalWidth}px; transform: translateX(${-timelineScrollLeft}px);`}>
                 <!-- Header row: month/quarter groups -->
-                <div class="relative sticky top-0 z-30" style="height: 29px; border-bottom: 1px solid var(--ctx-border, var(--ds-border)); background-color: var(--ctx-surface, var(--ds-surface));">
+                <div class="relative sticky top-0 z-30" style="height: 29px; border-bottom: 1px solid var(--ctx-border, var(--ds-border)); background-color: var(--ctx-surface-strong, var(--ds-surface));">
                   {#each monthGroups as group}
                     <div
                       class="absolute text-xs font-medium text-center py-1.5 px-1 truncate"
@@ -1433,27 +1531,40 @@
                 </div>
 
                 <!-- Header row: column labels -->
-                <div class="flex sticky top-[29px] z-30" style="border-bottom: 1px solid var(--ctx-border, var(--ds-border)); background-color: var(--ctx-surface, var(--ds-surface));">
+                <div class="flex sticky top-[29px] z-30" style="height: 29px; border-bottom: 1px solid var(--ctx-border, var(--ds-border)); background-color: var(--ctx-surface-strong, var(--ds-surface));">
                   {#each headerLabels as col, i}
                     <div
-                      class="text-center py-1.5 text-xs shrink-0"
+                      class="flex flex-col items-center justify-center text-center shrink-0"
                       style="width: {colWidth}px; color: var(--ds-text-subtlest); border-left: 1px solid var(--ds-border-subtle, var(--ds-border));"
                     >
-                      {col.label}
+                      {#if zoom === 'week'}
+                        <span class="text-[10px] leading-none">{col.weekday}</span>
+                        <span class="mt-0.5 text-[11px] font-medium leading-none">{col.label}</span>
+                      {:else}
+                        <span class="text-xs leading-none">{col.label}</span>
+                      {/if}
                     </div>
                   {/each}
                 </div>
 
                 <!-- Body: rows aligned 1:1 with treeData -->
-                <div class="relative">
-                  {#each treeData as item, rowIndex (item.id)}
+              </div>
+            </div>
+            <div class="flex-1 overflow-x-auto overflow-y-auto timeline-scroll"
+              style="touch-action: pan-x pan-y; overflow-anchor: none;"
+              data-testid="roadmap-timeline-scroll" bind:this={timelineScrollContainer} onscroll={syncTimelineScroll}
+            >
+              <div data-testid="roadmap-timeline-content" style="min-width: {totalWidth}px;">
+                <div class="relative" bind:this={timelineListElement}>
+                  <VirtualRows items={treeData} getKey={collectionItemRowKey} sharedModel={roadmapVirtual} pane="timeline">
+                  {#snippet row(item, virtual)}
                     {@const roadmapItem = roadmapItemMap.get(item.id)}
                     <div
+                      use:virtual.attach
+                      data-testid={`roadmap-timeline-row-${item.id}`}
                       class="relative"
                       style="height: {ROW_HEIGHT}px; border-bottom: 1px solid var(--ds-border-subtle, var(--ds-border));"
                     >
-                      <LazyRender height={ROW_HEIGHT}>
-                        {#snippet children()}
                           <!-- Grid lines -->
                           {#each columns as _, ci}
                             <div
@@ -1473,6 +1584,7 @@
                           <!-- Today line -->
                           {#if (todayColumnIndex + gridOffset) >= 0 && (todayColumnIndex + gridOffset) < columns.length}
                             <div
+                              data-testid="roadmap-today-line"
                               class="absolute top-0 bottom-0"
                               style="left: {(todayColumnIndex + gridOffset) * colWidth}px; width: 2px; background-color: var(--ds-accent-red); opacity: 0.6; z-index: 5;"
                             ></div>
@@ -1500,7 +1612,7 @@
                             {@const visibleColor = getVisibleColor(roadmapItem.statusColor)}
 
                             {#if roadmapItem.isMilestone && !roadmapConfig.end_field_id}
-                              <!-- Diamond milestone (no end field configured, can't expand) -->
+                              <!-- Diamond milestone when no end field is configured -->
                               <RoadmapItemPreview
                                 item={roadmapItem}
                                 workspace={workspace}
@@ -1592,8 +1704,8 @@
                             {/if}
                           {:else if schedulePreview?.itemId === item.id}
                             {@const previewColor = getVisibleColor(statuses.find(s => s.id === item.status_id)?.color || '#6b7280')}
-                            {@const previewStart = schedulePreview.start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
-                            {@const previewEnd = schedulePreview.end?.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                            {@const previewStart = formatDateWithOptions(schedulePreview.start, { month: 'short', day: 'numeric' })}
+                            {@const previewEnd = formatDateWithOptions(schedulePreview.end, { month: 'short', day: 'numeric' })}
                             <div
                               data-testid="roadmap-schedule-preview-{item.id}"
                               data-start-date={formatDateValue(schedulePreview.start)}
@@ -1604,37 +1716,30 @@
                               title={previewEnd ? `${previewStart} – ${previewEnd}` : previewStart}
                             ></div>
                           {/if}
-                        {/snippet}
-                      </LazyRender>
                     </div>
-                  {/each}
+                  {/snippet}
+                  </VirtualRows>
 
                   <!-- SVG overlay for dependency arrows -->
-                  {#if dependencyArrows.length > 0}
+                  {#if visibleArrowGeometries.length > 0}
                     <svg
                       class="absolute pointer-events-none"
                       style="left: 0; top: 0; width: {totalWidth}px; height: {treeData.length * ROW_HEIGHT}px; z-index: 20;"
                     >
-                      {#each dependencyArrows as arrow}
-                        {@const sourceIdx = treeData.findIndex(i => i.id === arrow.source.id)}
-                        {@const targetIdx = treeData.findIndex(i => i.id === arrow.target.id)}
-                        {#if sourceIdx !== -1 && targetIdx !== -1}
+                      {#each visibleArrowGeometries as geometry (geometry.key)}
                           <path
-                            d={getArrowPath(arrow.source, arrow.target, sourceIdx, targetIdx)}
+                            d={geometry.path}
                             fill="none"
                             stroke="var(--ds-text-subtle)"
                             stroke-width="1.5"
                             stroke-dasharray="4,3"
                             opacity="0.6"
                           />
-                          {@const tx = (arrow.target.barStart + gridOffset) * colWidth}
-                          {@const ty = targetIdx * ROW_HEIGHT + ROW_HEIGHT / 2}
                           <polygon
-                            points="{tx},{ty} {tx - 6},{ty - 4} {tx - 6},{ty + 4}"
+                            points={geometry.head}
                             fill="var(--ds-text-subtle)"
                             opacity="0.6"
                           />
-                        {/if}
                       {/each}
                     </svg>
                   {/if}
@@ -1644,22 +1749,13 @@
           </div>
         </div>
       {/if}
+
+      {#if roadmapConfig.start_field_id}
+        <CollectionHierarchyLoadMore testid="roadmap-load-more" />
+      {/if}
   </StaticViewBackground>
 {/if}
 
-<!-- Item Detail Modal -->
-{#if showItemModal && selectedItemId}
-  <ItemDetail
-    itemId={selectedItemId}
-    isModal={true}
-    onclose={() => {
-      const id = selectedItemId;
-      showItemModal = false;
-      selectedItemId = null;
-      refreshCollectionItem(id);
-    }}
-  />
-{/if}
 
 <style>
   /* Custom scrollbar for timeline */

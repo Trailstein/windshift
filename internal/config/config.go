@@ -4,6 +4,8 @@ import (
 	"embed"
 	"os"
 	"time"
+
+	"windshift/internal/operatorcontrols"
 )
 
 // Config is the fully-resolved runtime configuration for the main windshift
@@ -11,6 +13,7 @@ import (
 // server.New and every handler that previously read env vars directly.
 // last review: ser, 210426
 type Config struct {
+	OperatorPolicy operatorcontrols.Policy
 	// HTTP / network
 	Port              string
 	BaseURL           string
@@ -24,6 +27,12 @@ type Config struct {
 	TLSCertPath       string
 	TLSKeyPath        string
 	DisableCSRF       bool
+
+	// H2CEnabled accepts unencrypted HTTP/2 (h2c) on the plain HTTP listener, so
+	// a fronting proxy can multiplex streams onto one upstream connection. A TLS
+	// listener already negotiates h2 via ALPN and ignores this. h2c is cleartext
+	// and browsers do not use it, so it stays opt-in.
+	H2CEnabled bool
 
 	// AllowInsecureHTTP permits credentialed browser access from plain-http
 	// origins other than localhost (e.g. http://lanhost:8080). Without it,
@@ -50,23 +59,29 @@ type Config struct {
 	Plugins      PluginsConfig
 	LLM          LLMConfig
 	CodingAgent  CodingAgentConfig
-	Logbook      LogbookConfig
 	Notification NotificationConfig
+	Reminders    ReminderConfig
+	Email        EmailConfig
 	OutboundTLS  OutboundTLSConfig
 	Push         PushConfig
 	Jira         JiraConfig
 	Memory       MemoryConfig
+	Storage      StorageConfig
 
 	// Flat fields (no logical grouping)
-	AttachmentPath              string
-	EnableAdminFallback         bool
-	DisableIPRateLimit          bool
-	MaxUserConcurrency          int
-	MaxTemplateSeedItems        int
-	MCPEnabled                  bool
-	RecoverUser                 string
-	ActivateDurableActions      bool
-	ActivateDurableAssetActions bool
+	AttachmentPath       string
+	EnableAdminFallback  bool
+	DisableIPRateLimit   bool
+	MaxUserConcurrency   int
+	MaxUserStreams       int
+	MaxTemplateSeedItems int
+	MCPEnabled           bool
+	RecoverUser          string
+
+	// MetricsToken, when non-empty (WINDSHIFT_METRICS_TOKEN), makes GET /metrics
+	// require an "Authorization: Bearer <token>" header. Empty leaves the
+	// endpoint public, for operators who gate it at the reverse proxy.
+	MetricsToken string
 
 	// Wire-time values (not env/flag-driven)
 	FrontendFiles embed.FS
@@ -78,6 +93,31 @@ type Config struct {
 // process. The runtime heap target and cache allocations are derived from it.
 type MemoryConfig struct {
 	LimitMB int
+}
+
+// Storage backend names accepted by STORAGE_BACKEND.
+const (
+	StorageBackendLocal = "local"
+	StorageBackendS3    = "s3"
+)
+
+// StorageConfig selects where attachment blobs live. Local disk stays the
+// zero-config default; S3 is opt-in.
+type StorageConfig struct {
+	Backend   string
+	LocalPath string
+	S3        S3StorageConfig
+}
+
+// S3StorageConfig holds the S3-compatible bucket settings.
+type S3StorageConfig struct {
+	Endpoint        string
+	Bucket          string
+	Region          string
+	AccessKeyID     string
+	SecretAccessKey string
+	Prefix          string
+	ForcePathStyle  bool
 }
 
 // DBConfig holds database connection + pool configuration.
@@ -164,6 +204,15 @@ type PluginsConfig struct {
 	Disabled  bool
 	Dir       string
 	ExtraDirs []string // from PLUGIN_DIRS (comma-separated)
+	// LicensePubKey is the base64 Ed25519 public key that plugin license
+	// tokens must verify against. Empty disables license enforcement. A
+	// non-empty value that is malformed, the wrong size, or cannot be bound to
+	// this install's instance identity is a startup error, never a silent
+	// downgrade to enforcement-off.
+	LicensePubKey string
+	// AllowPublicRoutes permits plugin routes that declare auth "none". Off by
+	// default: a public route is a deliberate operator opt-in.
+	AllowPublicRoutes bool
 }
 
 // LLMConfig holds LLM-related configuration.
@@ -190,9 +239,14 @@ type CodingAgentConfig struct {
 	WSAPIURL string // URL the runner reaches this Windshift API on; defaults to BASE_URL
 }
 
-// LogbookConfig holds the URL of the logbook sidecar (if any).
-type LogbookConfig struct {
-	Endpoint string
+// ReminderConfig holds the due-date reminder scheduler knobs.
+type ReminderConfig struct {
+	// Interval is how often the scheduler scans for due-soon items
+	// (WINDSHIFT_REMINDER_INTERVAL). Zero means the built-in default (1 hour).
+	Interval time.Duration
+	// BatchSize caps how many due items one scan handles
+	// (WINDSHIFT_REMINDER_BATCH_SIZE). Zero means the built-in default (500).
+	BatchSize int
 }
 
 // NotificationConfig holds the notification WriteBatcher tuning knobs.
@@ -204,6 +258,26 @@ type NotificationConfig struct {
 	// (WINDSHIFT_NOTIFICATION_BATCH_INTERVAL). Zero means the scheduler uses
 	// its built-in default.
 	BatchInterval time.Duration
+	// OutboxInterval is how often the dedicated outbound email pool drains the
+	// threaded-reply and mention outboxes (WINDSHIFT_EMAIL_OUTBOX_INTERVAL).
+	// Zero means the scheduler uses its built-in default (1 minute).
+	OutboxInterval time.Duration
+	// OutboxBatchSize is how many outbox rows one drain pass claims
+	// (WINDSHIFT_EMAIL_OUTBOX_BATCH_SIZE). Zero means the built-in default.
+	OutboxBatchSize int
+}
+
+// EmailConfig holds inbound email polling knobs.
+type EmailConfig struct {
+	// PollInterval is how often the scheduler polls mailboxes
+	// (WINDSHIFT_EMAIL_POLL_INTERVAL). Zero means the built-in default.
+	PollInterval time.Duration
+	// BatchSize is how many messages one intake fetches per poll
+	// (WINDSHIFT_EMAIL_BATCH_SIZE). Zero means the built-in default.
+	BatchSize int
+	// PollConcurrency bounds how many mailboxes poll at once
+	// (WINDSHIFT_EMAIL_POLL_CONCURRENCY). Zero means the built-in default.
+	PollConcurrency int
 }
 
 // OutboundTLSConfig controls process-wide certificate verification for
@@ -236,21 +310,17 @@ type JiraConfig struct {
 	// CapturePayloadsDir, when non-empty, makes the Jira import path write
 	// request/response payloads to this directory for debugging.
 	CapturePayloadsDir string
-}
-
-// LogbookSidecarConfig is the sibling of Config for the standalone logbook
-// sidecar binary (cmd/logbook/main.go). The sidecar never parses CLI flags
-// and has a narrower set of concerns than the main server.
-type LogbookSidecarConfig struct {
-	PostgresConn           string
-	Port                   string
-	StoragePath            string
-	LLMEndpoint            string
-	ArticleEndpoint        string
-	MainServerURL          string
-	MainServerSecret       string
-	BaseURL                string
-	ActivateDurableActions bool
-	Logging                LoggingConfig
-	OutboundTLS            OutboundTLSConfig
+	// ImportMaxDuration caps a single Jira import. Zero (the default) means no
+	// overall wall-clock limit: per-request HTTP timeouts and the worker lease
+	// already keep the import live, and a large project must be allowed to
+	// finish. When set, an import that hits the limit stops and reports a
+	// timed_out status instead of a misleading completed_with_errors.
+	ImportMaxDuration time.Duration
+	// ImportWatchers enables mapping Jira issue watchers to Windshift item
+	// watches. It is off by default: the identities require one extra Jira
+	// request per issue, which dominates large imports for a low-value mapping.
+	ImportWatchers bool
+	// ImportConcurrency overrides how many independent Jira requests an import
+	// keeps in flight. Zero uses the built-in default.
+	ImportConcurrency int
 }

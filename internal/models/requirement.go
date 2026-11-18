@@ -57,6 +57,9 @@ const (
 	RequirementHistoryFieldType   = "requirement_type"
 	RequirementHistoryFieldStatus = "status"
 	RequirementHistoryFieldOwner  = "owner_id"
+	// RequirementHistoryFieldParent records a requirement's backing page being
+	// reparented inside the workspace requirement tree.
+	RequirementHistoryFieldParent = "parent_id"
 )
 
 // RequirementHistoryEntry is an immutable audit row for requirement metadata

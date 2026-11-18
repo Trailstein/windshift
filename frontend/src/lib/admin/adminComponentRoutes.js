@@ -1,6 +1,8 @@
 // Keep admin settings out of the initial admin bundle. Each tab is loaded only
 // when its route is active.
 export const ADMIN_COMPONENT_LOADERS = {
+  general: () => import('../settings/GeneralSettings.svelte'),
+  'operator-controls': () => import('../settings/OperatorControls.svelte'),
   'custom-fields': () => import('../settings/CustomFields.svelte'),
   workspaces: () => import('../workspaces/Workspaces.svelte'),
   screens: () => import('../pages/Screens.svelte'),
@@ -23,6 +25,7 @@ export const ADMIN_COMPONENT_LOADERS = {
   'hierarchy-levels': () => import('../settings/HierarchyLevelManager.svelte'),
   'item-types': () => import('../settings/ItemTypeManager.svelte'),
   priorities: () => import('../settings/PriorityManager.svelte'),
+  'contact-levels': () => import('../settings/ContactLevelManager.svelte'),
   sso: () => import('../settings/SSOContainer.svelte'),
   'scm-providers': () => import('../settings/SCMProviderManager.svelte'),
   'integration-providers': () => import('../settings/IntegrationsManager.svelte'),
@@ -32,6 +35,7 @@ export const ADMIN_COMPONENT_LOADERS = {
   security: () => import('../settings/SecuritySettings.svelte'),
   assets: () => import('../features/assets/AssetManager.svelte'),
   diagnostics: () => import('../settings/Diagnostics.svelte'),
+  packs: () => import('../settings/PackManager.svelte'),
   'permission-set-detail': () => import('../settings/PermissionSetEdit.svelte'),
   'configuration-set-detail': () => import('../settings/ConfigurationSetDetail.svelte'),
   'condition-set-detail': () => import('../settings/ConditionSetDetail.svelte'),

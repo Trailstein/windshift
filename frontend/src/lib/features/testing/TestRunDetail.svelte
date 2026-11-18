@@ -1,9 +1,13 @@
 <script>
   import { onMount } from 'svelte';
   import { currentRoute, navigate } from '../../router.js';
-  import { api } from '../../api.js';
-  import { IconArrowLeft, IconPlayerPlay, IconAlertTriangle, IconFileText, IconTrash } from '@tabler/icons-svelte-runes';
+  import { tests } from '../../api/tests/index.js';
+  import IconPlayerPlay from '@tabler/icons-svelte-runes/icons/player-play';
+  import IconAlertTriangle from '@tabler/icons-svelte-runes/icons/alert-triangle';
+  import IconFileText from '@tabler/icons-svelte-runes/icons/file-text';
+  import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
   import Button from '../../components/Button.svelte';
+  import BackButton from '../../components/BackButton.svelte';
   import { confirm } from '../../composables/useConfirm.js';
   import Lozenge from '../../components/Lozenge.svelte';
   import Card from '../../components/Card.svelte';
@@ -13,8 +17,9 @@
   import StateDisplay from '../../components/StateDisplay.svelte';
   import PageHeader from '../../layout/PageHeader.svelte';
   import SectionHeader from '../../layout/SectionHeader.svelte';
-  import { getStatusLabel } from '../../utils/statusColors.js';
+  import { getStatusLabel, getTestStatusColor } from '../../utils/statusColors.js';
   import { t } from '../../stores/i18n.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { errorToast, infoToast } from '../../stores/toasts.svelte.js';
   import { loadTestRunDetail } from './testRunDetailData.js';
   import { formatExampleRow } from './bddSpec.js';
@@ -28,6 +33,10 @@
 
   let workspaceId = $derived($currentRoute.params.id);
   let runId = $derived($currentRoute.params.runId);
+  // Run execution (start/continue/rerun) is the test.execute tier; run deletion
+  // is test.manage. Both are denied server-side with 404 otherwise.
+  let canExecuteTests = $derived(workspacePermissions.canExecuteTests(workspaceId));
+  let canManageTests = $derived(workspacePermissions.canManageTests(workspaceId));
   let fromPage = $derived($currentRoute.query?.from);
 
   onMount(async () => {
@@ -39,7 +48,7 @@
   async function loadTestRun(runId) {
     try {
       loading = true;
-      const detail = await loadTestRunDetail(api, workspaceId, runId);
+      const detail = await loadTestRunDetail(workspaceId, runId);
       testRun = detail.run;
       bddSnapshots = detail.bddSnapshots;
       const groupedExampleResults = {};
@@ -72,7 +81,9 @@
           
           return {
             ...result,
-            format: testCase?.format || 'steps',
+            // The API carries the case format on each result; fall back to
+            // the run's test cases for responses from before the field.
+            format: result.test_case_format || testCase?.format || 'steps',
             test_steps: testCase?.test_steps || [],
             stepResults: caseStepResults
           };
@@ -110,7 +121,7 @@
   async function executeRun() {
     try {
       // Get existing runs for this test plan to generate sequential numbering
-      const setRuns = await api.tests.testPlans.getRuns(workspaceId, testRun.plan_id);
+      const setRuns = await tests.testPlans.getRuns(workspaceId, testRun.plan_id);
       const executionCount = setRuns.length;
       
       const newRunName = prompt(
@@ -123,7 +134,7 @@
       }
       
       // Create a new test run instance for this execution
-      const newRun = await api.tests.testRuns.create(workspaceId, {
+      const newRun = await tests.testRuns.create(workspaceId, {
         plan_id: testRun.plan_id,
         name: newRunName
       });
@@ -135,20 +146,8 @@
     }
   }
 
-  // Status colors now handled by imported utility (getStatusBadgeCSS, getStatusLabel)
-
   const isBddResult = (result) => result.format === 'bdd';
   const exampleRowLabel = (row) => formatExampleRow(row.row_values);
-
-  function getStatusColor(status) {
-    return {
-      passed: 'green',
-      failed: 'red',
-      blocked: 'amber',
-      skipped: 'gray',
-      not_run: 'gray'
-    }[status] || 'gray';
-  }
 
   function getStepStatusStyle(status) {
     const styles = {
@@ -209,7 +208,7 @@
     if (!ok) return;
 
     try {
-      await api.tests.testRuns.delete(workspaceId, testRun.id);
+      await tests.testRuns.delete(workspaceId, testRun.id);
       if (fromPage === 'reports') {
         navigate(testPath('/reports'));
       } else {
@@ -228,16 +227,12 @@
       <StateDisplay type="loading" message={t('common.loading')} size="lg" />
     {:else if testRun}
       <!-- Header -->
-      <Button
+      <BackButton
         onclick={goBack}
-        dataTestid="test-run-detail-back"
-        variant="ghost"
-        size="small"
-        icon={IconArrowLeft}
+        testid="test-run-detail-back"
+        label={fromPage === 'reports' ? t('testing.testRunReport') : t('testing.testRuns')}
         class="mb-4"
-      >
-        {fromPage === 'reports' ? t('testing.testRunReport') : t('testing.testRuns')}
-      </Button>
+      />
       <PageHeader
         title={testRun.name}
         subtitle={`${t('testing.started')}: ${formatAuthenticatedDateTime(testRun.started_at)}${testRun.ended_at ? ` • ${t('testing.ended')}: ${formatAuthenticatedDateTime(testRun.ended_at)}` : ''}`}
@@ -245,15 +240,17 @@
         {#snippet actions()}
         <div class="flex flex-wrap items-center gap-3">
           {#if testRun.ended_at}
-            <Button
-              onclick={executeRun}
-              variant="default"
-              size="medium"
-              icon={IconPlayerPlay}
-              dataTestid="test-run-rerun"
-            >
-              {t('testing.startExecution')}
-            </Button>
+            {#if canExecuteTests}
+              <Button
+                onclick={executeRun}
+                variant="default"
+                size="medium"
+                icon={IconPlayerPlay}
+                dataTestid="test-run-rerun"
+              >
+                {t('testing.startExecution')}
+              </Button>
+            {/if}
             <Button
               onclick={exportResults}
               variant="primary"
@@ -263,7 +260,7 @@
             >
               {t('testing.exportResults')}
             </Button>
-          {:else}
+          {:else if canExecuteTests}
             <Button
               variant="primary"
               onclick={() => navigate(testPath(`/runs/${runId}/execute`))}
@@ -273,15 +270,17 @@
               {t('testing.continueExecution')}
             </Button>
           {/if}
-          <Button
-            onclick={confirmDelete}
-            variant="danger"
-            size="medium"
-            icon={IconTrash}
-            title={t('testing.deleteTestRun')}
-          >
-            {t('common.delete')}
-          </Button>
+          {#if canManageTests}
+            <Button
+              onclick={confirmDelete}
+              variant="danger"
+              size="medium"
+              icon={IconTrash}
+              title={t('testing.deleteTestRun')}
+            >
+              {t('common.delete')}
+            </Button>
+          {/if}
         </div>
         {/snippet}
       </PageHeader>
@@ -302,7 +301,7 @@
                       <h3 class="font-medium" style="color: var(--ds-text);">
                         {result.test_case_title}
                       </h3>
-                      <Lozenge color={getStatusColor(result.status)} text={getStatusLabel(result.status)} size="md" />
+                      <Lozenge color={getTestStatusColor(result.status)} text={getStatusLabel(result.status)} size="md" />
                     </div>
 
 

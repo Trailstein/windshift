@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"windshift/internal/database"
 	"windshift/internal/logger"
@@ -53,13 +54,19 @@ type CollectionUpdate struct {
 	CategoryID     *int
 	IsPublicSet    bool
 	IsPublic       bool
+	IsPrivateSet   bool
+	IsPrivate      bool
 	PublicSlugSet  bool
 	PublicSlug     *string
+	// PublicMilestoneSwimlanesSet distinguishes an omitted patch field from false.
+	PublicMilestoneSwimlanesSet bool
+	PublicMilestoneSwimlanes    bool
 }
 
 type CollectionSharingUpdate struct {
-	IsPublic   bool
-	PublicSlug *string
+	IsPublic                 bool
+	PublicSlug               *string
+	PublicMilestoneSwimlanes *bool
 }
 
 type CollectionCategoryPatch struct {
@@ -90,18 +97,27 @@ type BoardConfigurationBootstrap struct {
 }
 
 type CollectionApplicationService struct {
-	db          database.Database
-	repository  *repository.CollectionRepository
-	permissions *PermissionService
-	publicScope *PublicBoardScopeService
-	categories  *EnumService
-	boards      *repository.BoardConfigurationRepository
-	items       *ItemCRUDService
-	workspaces  *WorkspaceService
+	db                   database.Database
+	repository           *repository.CollectionRepository
+	permissions          *PermissionService
+	publicScope          *PublicBoardScopeService
+	categories           *EnumService
+	boards               *repository.BoardConfigurationRepository
+	items                *ItemCRUDService
+	workspaces           *WorkspaceService
+	publicBoards         PublicBoardAvailability
+	sharingNotifications interface {
+		CreateNotification(models.Notification) (models.Notification, error)
+	}
+
+	// beforePublicSharingWrite runs between scope authorization and the
+	// conditional write. Tests use it to reproduce a concurrent query edit
+	// deterministically; it is nil in production.
+	beforePublicSharingWrite func()
 }
 
-func NewCollectionApplicationService(db database.Database, permissions *PermissionService) *CollectionApplicationService {
-	return &CollectionApplicationService{
+func NewCollectionApplicationService(db database.Database, permissions *PermissionService, availability ...PublicBoardAvailability) *CollectionApplicationService {
+	s := &CollectionApplicationService{
 		db: db, repository: repository.NewCollectionRepository(db), permissions: permissions,
 		publicScope: NewPublicBoardScopeService(db, permissions),
 		categories:  NewEnumService(db, NewCollectionCategoryConfig()),
@@ -109,6 +125,10 @@ func NewCollectionApplicationService(db database.Database, permissions *Permissi
 		items:       NewItemCRUDService(db),
 		workspaces:  NewWorkspaceService(db),
 	}
+	if len(availability) > 0 {
+		s.publicBoards = availability[0]
+	}
+	return s
 }
 
 func (s *CollectionApplicationService) ListCategories() ([]models.CollectionCategory, error) {
@@ -266,11 +286,30 @@ func (s *CollectionApplicationService) Create(actor AuditActor, collection model
 		return nil, err
 	}
 	if collection.IsPublic {
+		if collection.IsPrivate {
+			return nil, collectionValidation("make the collection shared before publishing its board")
+		}
+		enabled, err := s.boardsEnabled()
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return nil, collectionValidation("public boards are disabled on this instance")
+		}
 		if err := s.authorizePublicScope(actor.UserID, collection.QLQuery); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.repository.Create(&collection, actor.UserID); err != nil {
+	var publicationAudit []logger.AuditEvent
+	if collection.IsPublic {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		collection.SharingChangedAt, collection.SharingChangedBy = &now, &actor.UserID
+		publicationAudit = append(publicationAudit, logger.AuditEvent{UserID: actor.UserID, Username: actor.Username, IPAddress: actor.IPAddress, UserAgent: actor.UserAgent, Source: actor.Source,
+			ActionType: logger.ActionCollectionSharingUpdate, ResourceType: logger.ResourceCollection, ResourceID: &collection.ID, ResourceName: collection.Name, Success: true,
+			Details: mergeAuditDetails(map[string]any{"before": nil, "after": map[string]any{"collection_id": &collection.ID, "enabled": true, "standalone_enabled": true, "slug": collection.PublicSlug,
+				"scope": collection.QLQuery, "workspace_id": collection.WorkspaceID, "milestone_swimlanes": collection.PublicMilestoneSwimlanes, "revision": 1, "policy": models.CustomerAccessPolicy{Mode: "public", OrganisationIDs: []int{}}, "changed_at": now, "changed_by": actor.UserID}}, actor)})
+	}
+	if err := s.repository.Create(&collection, actor.UserID, publicationAudit...); err != nil {
 		if database.IsUniqueConstraintError(err) {
 			return nil, ErrCollectionConflict
 		}
@@ -278,6 +317,10 @@ func (s *CollectionApplicationService) Create(actor AuditActor, collection model
 	}
 	emitServiceAudit(s.db, actor, logger.ActionCollectionCreate, logger.ResourceCollection, &collection.ID, collection.Name, nil)
 	return s.repository.GetModel(collection.ID)
+}
+
+func optionalCollectionValueEqual[T comparable](left, right *T) bool {
+	return left == nil && right == nil || left != nil && right != nil && *left == *right
 }
 
 func (s *CollectionApplicationService) Update(actor AuditActor, id int, update CollectionUpdate) (*models.Collection, error) {
@@ -289,6 +332,20 @@ func (s *CollectionApplicationService) Update(actor AuditActor, id int, update C
 		return nil, err
 	}
 	oldPublic := collection.IsPublic
+	oldBoardEnabled := collection.BoardEnabled
+	sharingChanged := update.IsPublicSet && (update.IsPublic != collection.IsPublic || update.IsPublic != collection.BoardEnabled) ||
+		update.PublicSlugSet && !optionalCollectionValueEqual(update.PublicSlug, collection.PublicSlug) ||
+		update.PublicMilestoneSwimlanesSet && update.PublicMilestoneSwimlanes != collection.PublicMilestoneSwimlanes ||
+		oldBoardEnabled && (update.QLQuerySet && update.QLQuery != collection.QLQuery ||
+			update.WorkspaceIDSet && !optionalCollectionValueEqual(update.WorkspaceID, collection.WorkspaceID) ||
+			update.IsPrivateSet && update.IsPrivate != collection.IsPrivate)
+	var beforeSharing *BoardSharing
+	if sharingChanged {
+		beforeSharing, err = s.GetBoardSharing(actor.UserID, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if update.NameSet {
 		collection.Name = update.Name
 	}
@@ -309,9 +366,26 @@ func (s *CollectionApplicationService) Update(actor AuditActor, id int, update C
 	}
 	if update.IsPublicSet {
 		collection.IsPublic = update.IsPublic
+		collection.BoardEnabled = update.IsPublic
+		if update.IsPublic {
+			collection.BoardStandaloneEnabled = true
+		}
+	}
+	if update.IsPrivateSet {
+		collection.IsPrivate = update.IsPrivate
 	}
 	if update.PublicSlugSet {
 		collection.PublicSlug = update.PublicSlug
+	}
+	if update.PublicMilestoneSwimlanesSet {
+		collection.PublicMilestoneSwimlanes = update.PublicMilestoneSwimlanes
+	}
+	// Private overrides public sharing: a collection marked private must never
+	// stay anonymously readable at its public slug.
+	if collection.IsPrivate {
+		collection.IsPublic = false
+		collection.BoardEnabled = false
+		collection.PublicSlug = nil
 	}
 	if err := sanitizeCollectionModel(collection); err != nil {
 		return nil, err
@@ -319,7 +393,7 @@ func (s *CollectionApplicationService) Update(actor AuditActor, id int, update C
 	if strings.TrimSpace(collection.Name) == "" {
 		return nil, collectionValidation("name is required")
 	}
-	publicPolicyChanged := update.IsPublicSet || update.PublicSlugSet || (collection.IsPublic && (update.QLQuerySet || update.WorkspaceIDSet))
+	publicPolicyChanged := update.IsPublicSet || update.PublicSlugSet || (collection.BoardEnabled && (update.QLQuerySet || update.WorkspaceIDSet))
 	if err := s.validatePublicPermission(actor.UserID, publicPolicyChanged); err != nil {
 		return nil, err
 	}
@@ -329,13 +403,35 @@ func (s *CollectionApplicationService) Update(actor AuditActor, id int, update C
 	if err := s.validateWorkspaceAndCategory(actor.UserID, collection.WorkspaceID, collection.CategoryID); err != nil {
 		return nil, err
 	}
-	if collection.IsPublic && (!oldPublic || update.QLQuerySet || update.WorkspaceIDSet) {
+	if collection.BoardEnabled && (!oldBoardEnabled || !oldPublic && collection.IsPublic || update.IsPublicSet || update.QLQuerySet || update.WorkspaceIDSet) {
+		enabled, err := s.boardsEnabled()
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return nil, collectionValidation("public boards are disabled on this instance")
+		}
+		if collection.PublicRevokedAt != nil {
+			return nil, collectionValidation("an administrator must allow re-publishing this board")
+		}
 		if err := s.authorizePublicScope(actor.UserID, collection.QLQuery); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.repository.Update(id, collection); err != nil {
-		if database.IsUniqueConstraintError(err) {
+	var sharingAudit []logger.AuditEvent
+	if sharingChanged {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		collection.SharingChangedAt, collection.SharingChangedBy = &now, &actor.UserID
+		after := *beforeSharing
+		after.Name, after.Scope, after.WorkspaceID = collection.Name, collection.QLQuery, collection.WorkspaceID
+		after.Enabled, after.StandaloneEnabled, after.Slug = collection.BoardEnabled, collection.BoardStandaloneEnabled, collection.PublicSlug
+		after.MilestoneSwimlanes, after.Revision, after.ChangedAt, after.ChangedBy = collection.PublicMilestoneSwimlanes, collection.SharingRevision+1, &now, &actor.UserID
+		sharingAudit = append(sharingAudit, logger.AuditEvent{UserID: actor.UserID, Username: actor.Username, IPAddress: actor.IPAddress, UserAgent: actor.UserAgent, Source: actor.Source,
+			ActionType: logger.ActionCollectionSharingUpdate, ResourceType: logger.ResourceCollection, ResourceID: &id, ResourceName: collection.Name, Success: true,
+			Details: mergeAuditDetails(map[string]any{"before": boardSharingAuditState(beforeSharing), "after": boardSharingAuditState(&after)}, actor)})
+	}
+	if err := s.repository.Update(id, collection, sharingAudit...); err != nil {
+		if database.IsUniqueConstraintError(err) || errors.Is(err, repository.ErrConflict) {
 			return nil, ErrCollectionConflict
 		}
 		return nil, err
@@ -345,35 +441,23 @@ func (s *CollectionApplicationService) Update(actor AuditActor, id int, update C
 }
 
 func (s *CollectionApplicationService) UpdateSharing(actor AuditActor, id int, update CollectionSharingUpdate) (*models.Collection, error) {
-	collection, err := s.requireOwner(actor.UserID, id)
+	collection, _, err := s.sharingCollection(actor.UserID, id)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireWorkspaceAccess(actor.UserID, collection); err != nil {
+	publicMilestoneSwimlanes := collection.PublicMilestoneSwimlanes
+	if update.PublicMilestoneSwimlanes != nil {
+		publicMilestoneSwimlanes = *update.PublicMilestoneSwimlanes
+	}
+	policy, err := repository.NewCustomerAccessRepository(s.db).Policy(context.Background(), "board", id)
+	if err != nil {
 		return nil, err
 	}
-	if update.PublicSlug != nil {
-		value := sanitize.ShortIdentifier.Sanitize(*update.PublicSlug)
-		update.PublicSlug = &value
-	}
-	if err := s.validatePublicPermission(actor.UserID, true); err != nil {
+	_, err = s.SaveBoardSharing(actor, id, BoardSharingSave{Revision: collection.SharingRevision, Enabled: update.IsPublic,
+		StandaloneEnabled: update.IsPublic || collection.BoardStandaloneEnabled, Slug: update.PublicSlug, MilestoneSwimlanes: publicMilestoneSwimlanes, Policy: policy})
+	if err != nil {
 		return nil, err
 	}
-	if err := s.validateSlug(update.PublicSlug, update.IsPublic); err != nil {
-		return nil, err
-	}
-	if update.IsPublic {
-		if err := s.authorizePublicScope(actor.UserID, collection.QLQuery); err != nil {
-			return nil, err
-		}
-	}
-	if err := s.repository.UpdatePublicSharing(id, update.IsPublic, update.PublicSlug); err != nil {
-		if database.IsUniqueConstraintError(err) {
-			return nil, ErrCollectionConflict
-		}
-		return nil, err
-	}
-	emitServiceAudit(s.db, actor, logger.ActionCollectionUpdate, logger.ResourceCollection, &id, collection.Name, nil)
 	return s.repository.GetModel(id)
 }
 
@@ -511,14 +595,28 @@ func (s *CollectionApplicationService) GetBoardConfiguration(userID int, scope B
 		return nil, err
 	}
 	config, err := s.loadBoardConfiguration(scope)
-	if errors.Is(err, repository.ErrNotFound) && scope.WorkspaceID != nil {
+	switch {
+	case errors.Is(err, repository.ErrNotFound) && scope.WorkspaceID != nil:
 		return &models.BoardConfiguration{WorkspaceID: scope.WorkspaceID}, nil
-	}
-	if errors.Is(err, repository.ErrNotFound) {
-		return nil, ErrCollectionNotFound
-	}
-	if err != nil {
+	case errors.Is(err, repository.ErrNotFound) && scope.CollectionID != nil:
+		// No row yet: report the effective (inherited) view settings so
+		// navigation can render the scope without special-casing 404s.
+		collection, getErr := s.repository.GetByID(*scope.CollectionID)
+		if getErr != nil {
+			return nil, boardRepositoryError(getErr)
+		}
+		empty := &models.BoardConfiguration{CollectionID: scope.CollectionID, WorkspaceID: collection.WorkspaceID}
+		if err := s.applyEffectiveViewSettings(empty); err != nil {
+			return nil, err
+		}
+		return empty, nil
+	case err != nil:
 		return nil, err
+	}
+	if scope.CollectionID != nil {
+		if err := s.applyEffectiveViewSettings(config); err != nil {
+			return nil, err
+		}
 	}
 	config.Columns, err = s.boards.GetColumnsWithStatuses(config.ID)
 	return config, err
@@ -529,16 +627,33 @@ func (s *CollectionApplicationService) GetBoardConfigurationBootstrap(ctx contex
 		return nil, err
 	}
 	config, err := s.loadBoardConfiguration(scope)
-	if errors.Is(err, repository.ErrNotFound) {
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
 		if scope.WorkspaceID != nil {
 			config = &models.BoardConfiguration{WorkspaceID: scope.WorkspaceID}
 		} else {
-			config = nil
+			// No row yet: report the effective (inherited) view settings so
+			// navigation can render the scope without special-casing 404s.
+			collection, getErr := s.repository.GetByID(*scope.CollectionID)
+			if getErr != nil {
+				return nil, boardRepositoryError(getErr)
+			}
+			config = &models.BoardConfiguration{CollectionID: scope.CollectionID, WorkspaceID: collection.WorkspaceID}
+			if err := s.applyEffectiveViewSettings(config); err != nil {
+				return nil, err
+			}
 		}
-	} else if err != nil {
+	case err != nil:
 		return nil, err
-	} else if config.Columns, err = s.boards.GetColumnsWithStatuses(config.ID); err != nil {
-		return nil, err
+	default:
+		if scope.CollectionID != nil {
+			if err := s.applyEffectiveViewSettings(config); err != nil {
+				return nil, err
+			}
+		}
+		if config.Columns, err = s.boards.GetColumnsWithStatuses(config.ID); err != nil {
+			return nil, err
+		}
 	}
 
 	if scope.WorkspaceID != nil {
@@ -591,6 +706,14 @@ func (s *CollectionApplicationService) PutBoardConfiguration(actor AuditActor, s
 	if err := validateBoardConfiguration(input); err != nil {
 		return nil, err
 	}
+	if err := validateViewSettings(input.ViewSettings, scope.CollectionID != nil); err != nil {
+		return nil, err
+	}
+	if scope.WorkspaceID != nil {
+		if err := s.validateWorkspaceDefaultView(*scope.WorkspaceID, input.ViewSettings); err != nil {
+			return nil, err
+		}
+	}
 	if scope.CollectionID != nil {
 		collection, err := s.repository.GetByID(*scope.CollectionID)
 		if err != nil {
@@ -630,6 +753,7 @@ func (s *CollectionApplicationService) PutBoardConfiguration(actor AuditActor, s
 				}
 			}
 		}
+		input.ViewSettings = mergeViewSettings(current.ViewSettings, input.ViewSettings)
 		err = s.boards.Update(current.ID, &input)
 	default:
 		return nil, err
@@ -671,13 +795,23 @@ func (s *CollectionApplicationService) DeleteBoardConfiguration(actor AuditActor
 }
 
 func (s *CollectionApplicationService) loadBoardConfiguration(scope BoardConfigurationScope) (*models.BoardConfiguration, error) {
-	if scope.CollectionID != nil && scope.WorkspaceID == nil {
-		return s.boards.GetByCollectionID(*scope.CollectionID)
+	var (
+		config *models.BoardConfiguration
+		err    error
+	)
+	switch {
+	case scope.CollectionID != nil && scope.WorkspaceID == nil:
+		config, err = s.boards.GetByCollectionID(*scope.CollectionID)
+	case scope.WorkspaceID != nil && scope.CollectionID == nil:
+		config, err = s.boards.GetByWorkspaceID(*scope.WorkspaceID)
+	default:
+		return nil, collectionValidation("exactly one board configuration scope is required")
 	}
-	if scope.WorkspaceID != nil && scope.CollectionID == nil {
-		return s.boards.GetByWorkspaceID(*scope.WorkspaceID)
+	if err != nil {
+		return nil, err
 	}
-	return nil, collectionValidation("exactly one board configuration scope is required")
+	normalizeStoredViewSettings(config.ViewSettings)
+	return config, nil
 }
 
 func (s *CollectionApplicationService) authorizeBoardRead(userID int, scope BoardConfigurationScope) error {
@@ -698,7 +832,16 @@ func (s *CollectionApplicationService) authorizeBoardRead(userID int, scope Boar
 	if err != nil {
 		return boardRepositoryError(err)
 	}
-	if !collection.IsPublic && (collection.CreatedBy == nil || *collection.CreatedBy != userID) {
+	if collection.WorkspaceID != nil {
+		allowed, err := s.permissions.HasWorkspacePermission(userID, *collection.WorkspaceID, models.PermissionItemView)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrCollectionNotFound
+		}
+	}
+	if collection.IsPrivate && (collection.CreatedBy == nil || *collection.CreatedBy != userID) {
 		return ErrCollectionNotFound
 	}
 	return nil
@@ -722,6 +865,15 @@ func (s *CollectionApplicationService) authorizeBoardWrite(userID int, scope Boa
 	if err != nil {
 		return boardRepositoryError(err)
 	}
+	if collection.WorkspaceID != nil {
+		allowed, err := s.permissions.HasWorkspacePermission(userID, *collection.WorkspaceID, models.PermissionItemView)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrCollectionNotFound
+		}
+	}
 	if collection.CreatedBy == nil || *collection.CreatedBy != userID {
 		return ErrCollectionNotFound
 	}
@@ -740,6 +892,251 @@ func validateBoardConfiguration(input models.BoardConfigurationRequest) error {
 		return collectionValidation("completed_item_retention_days must be between 1 and 3650")
 	}
 	return nil
+}
+
+// normalizeStoredViewSettings drops enabled-views ids that are no longer
+// known, so overrides stored before the toggleable set changed still read
+// and round-trip cleanly instead of failing every subsequent save. A set
+// reduced to nothing falls back to inherit. The write path stays strict:
+// only reads are tolerant.
+func normalizeStoredViewSettings(settings *models.ViewSettings) {
+	if settings == nil || settings.EnabledViews == nil || len(*settings.EnabledViews) == 0 {
+		return
+	}
+	known := make(map[string]struct{}, len(models.WorkspaceNavItemIDs))
+	for _, id := range models.WorkspaceNavItemIDs {
+		known[id] = struct{}{}
+	}
+	kept := make([]string, 0, len(*settings.EnabledViews))
+	for _, id := range *settings.EnabledViews {
+		if _, ok := known[id]; ok {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) == len(*settings.EnabledViews) {
+		return
+	}
+	if len(kept) == 0 {
+		settings.EnabledViews = nil
+		return
+	}
+	settings.EnabledViews = &kept
+}
+
+// validateViewSettings checks an explicit enabled-views key: known nav
+// ids for the scope, no duplicates, at least one entry. A null key
+// (pointer to a nil slice) is the reset form and passes. Workspace-scope
+// overrides may toggle any workspace nav item; collection-scope overrides
+// are limited to the collection-scoped views because tools and
+// test-management entries only render in the workspace default context.
+func validateViewSettings(settings *models.ViewSettings, collectionScope bool) error {
+	if settings == nil {
+		return nil
+	}
+	if settings.CompletedVisibility != nil && !models.IsCompletedVisibility(*settings.CompletedVisibility) {
+		return collectionValidation(fmt.Sprintf("unknown completed_visibility %q", *settings.CompletedVisibility))
+	}
+	if settings.CompletedLimit != nil && (*settings.CompletedLimit < models.MinCompletedLimit || *settings.CompletedLimit > models.MaxCompletedLimit) {
+		return collectionValidation(fmt.Sprintf("completed_limit must be between %d and %d", models.MinCompletedLimit, models.MaxCompletedLimit))
+	}
+	if settings.EnabledViews == nil {
+		return nil
+	}
+	views := *settings.EnabledViews
+	if views == nil {
+		return nil
+	}
+	if len(views) == 0 {
+		return collectionValidation("enabled_views must contain at least one view")
+	}
+	known := make(map[string]struct{}, len(models.WorkspaceNavItemIDs))
+	for _, id := range models.WorkspaceNavItemIDs {
+		known[id] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(views))
+	for _, id := range views {
+		if _, ok := known[id]; !ok {
+			return collectionValidation(fmt.Sprintf("unknown view %q in enabled_views", id))
+		}
+		if collectionScope && !models.IsCollectionViewID(id) {
+			return collectionValidation(fmt.Sprintf("view %q can only be toggled at the workspace scope", id))
+		}
+		if _, dup := seen[id]; dup {
+			return collectionValidation(fmt.Sprintf("duplicate view %q in enabled_views", id))
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
+}
+
+// validateWorkspaceDefaultView rejects a workspace-scope enabled-views
+// override that disables the workspace's current default view. The caller
+// changes the default view via the workspace API first.
+func (s *CollectionApplicationService) validateWorkspaceDefaultView(workspaceID int, settings *models.ViewSettings) error {
+	if !settings.HasEnabledViewsOverride() {
+		return nil
+	}
+	workspace, err := s.workspaces.GetByID(workspaceID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(models.BoardViewIDs, workspace.DefaultView) {
+		return nil
+	}
+	if !slices.Contains(*settings.EnabledViews, workspace.DefaultView) {
+		return collectionValidation(fmt.Sprintf("workspace default view %q must stay enabled; change the workspace default view first", workspace.DefaultView))
+	}
+	return nil
+}
+
+// mergeViewSettings applies the request's view settings on top of the stored
+// ones so keys the request omits keep their stored value.
+func mergeViewSettings(current, update *models.ViewSettings) *models.ViewSettings {
+	if update == nil {
+		return current
+	}
+	merged := models.ViewSettings{}
+	if current != nil {
+		merged = *current
+	}
+	if update.EnabledViews != nil {
+		merged.EnabledViews = update.EnabledViews
+	}
+	if update.MilestoneSwimlanes != nil {
+		merged.MilestoneSwimlanes = update.MilestoneSwimlanes
+	}
+	if update.CompletedVisibility != nil {
+		merged.CompletedVisibility = update.CompletedVisibility
+	}
+	if update.CompletedLimit != nil {
+		merged.CompletedLimit = update.CompletedLimit
+	}
+	return &merged
+}
+
+// applyEffectiveViewSettings resolves the effective view settings for a
+// collection-scoped configuration: the collection's own view override (with
+// workspace-scope non-view ids inherited underneath), or the workspace
+// effective set, or every collection view enabled. Collection-scoped rows
+// carry no workspace id, so it is resolved from the collection record when
+// needed.
+func (s *CollectionApplicationService) applyEffectiveViewSettings(config *models.BoardConfiguration) error {
+	normalizeStoredViewSettings(config.ViewSettings)
+	// Milestone-swimlane preferences share the board-options JSON but are
+	// independent of the enabled-views inherit/reset state: a collection's own
+	// value wins, otherwise the workspace default is inherited.
+	var ownMilestones *models.MilestoneSwimlaneConfig
+	if config.ViewSettings != nil {
+		ownMilestones = config.ViewSettings.MilestoneSwimlanes
+	}
+	workspaceID := config.WorkspaceID
+	if workspaceID == nil && config.CollectionID != nil {
+		collection, err := s.repository.GetByID(*config.CollectionID)
+		if err != nil {
+			return boardRepositoryError(err)
+		}
+		workspaceID = collection.WorkspaceID
+	}
+	wsConfig, wsErr := func() (*models.BoardConfiguration, error) {
+		if workspaceID == nil {
+			return nil, repository.ErrNotFound
+		}
+		row, err := s.boards.GetByWorkspaceID(*workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		normalizeStoredViewSettings(row.ViewSettings)
+		return row, nil
+	}()
+	resolvedMilestones := ownMilestones
+	if resolvedMilestones == nil && wsErr == nil && wsConfig.ViewSettings != nil {
+		resolvedMilestones = wsConfig.ViewSettings.MilestoneSwimlanes
+	}
+	// Completed-work visibility shares the board-options JSON and inherits the
+	// workspace default the same way milestone lanes do.
+	var ownCompletedVisibility *string
+	if config.ViewSettings != nil {
+		ownCompletedVisibility = config.ViewSettings.CompletedVisibility
+	}
+	resolvedCompletedVisibility := ownCompletedVisibility
+	if resolvedCompletedVisibility == nil && wsErr == nil && wsConfig.ViewSettings != nil {
+		resolvedCompletedVisibility = wsConfig.ViewSettings.CompletedVisibility
+	}
+	// The cap inherits alongside the preset, so a collection that selects
+	// "limit" without its own value uses the workspace's cap.
+	var ownCompletedLimit *int
+	if config.ViewSettings != nil {
+		ownCompletedLimit = config.ViewSettings.CompletedLimit
+	}
+	resolvedCompletedLimit := ownCompletedLimit
+	if resolvedCompletedLimit == nil && wsErr == nil && wsConfig.ViewSettings != nil {
+		resolvedCompletedLimit = wsConfig.ViewSettings.CompletedLimit
+	}
+	settingsWith := func(views *[]string) *models.ViewSettings {
+		return &models.ViewSettings{
+			EnabledViews:        views,
+			MilestoneSwimlanes:  resolvedMilestones,
+			CompletedVisibility: resolvedCompletedVisibility,
+			CompletedLimit:      resolvedCompletedLimit,
+		}
+	}
+	allViews := func() *models.ViewSettings {
+		views := slices.Clone(models.BoardViewIDs)
+		return settingsWith(&views)
+	}
+	if config.CollectionID != nil && config.ViewSettings.HasEnabledViewsOverride() {
+		// The collection override speaks only for the collection-scoped
+		// views; workspace-only nav ids always inherit from the workspace
+		// row. Merge both parts in canonical registry order.
+		views := slices.Clone(*config.ViewSettings.EnabledViews)
+		if wsErr == nil && wsConfig.ViewSettings.HasEnabledViewsOverride() {
+			views = mergeNavIDs(views, *wsConfig.ViewSettings.EnabledViews)
+		}
+		config.ViewSettings = settingsWith(&views)
+		return nil
+	}
+	if config.ViewSettings.HasEnabledViewsOverride() {
+		config.ViewSettings.MilestoneSwimlanes = resolvedMilestones
+		config.ViewSettings.CompletedVisibility = resolvedCompletedVisibility
+		config.ViewSettings.CompletedLimit = resolvedCompletedLimit
+		return nil
+	}
+	config.ViewSettingsInherited = true
+	if wsErr != nil {
+		if errors.Is(wsErr, repository.ErrNotFound) {
+			config.ViewSettings = allViews()
+			return nil
+		}
+		return wsErr
+	}
+	if wsConfig.ViewSettings.HasEnabledViewsOverride() {
+		views := slices.Clone(*wsConfig.ViewSettings.EnabledViews)
+		config.ViewSettings = settingsWith(&views)
+		return nil
+	}
+	config.ViewSettings = allViews()
+	return nil
+}
+
+// mergeNavIDs returns the union of override and inherited ids, ordered by
+// the canonical WorkspaceNavItemIDs registry so API responses are stable.
+func mergeNavIDs(override, inherited []string) []string {
+	present := make(map[string]struct{}, len(override)+len(inherited))
+	for _, id := range override {
+		present[id] = struct{}{}
+	}
+	for _, id := range inherited {
+		if !models.IsCollectionViewID(id) {
+			present[id] = struct{}{}
+		}
+	}
+	merged := make([]string, 0, len(present))
+	for _, id := range models.WorkspaceNavItemIDs {
+		if _, ok := present[id]; ok {
+			merged = append(merged, id)
+		}
+	}
+	return merged
 }
 
 func sanitizeBoardConfiguration(input *models.BoardConfigurationRequest) {

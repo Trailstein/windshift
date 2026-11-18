@@ -1,11 +1,16 @@
 <script>
+  import FormField from '../components/FormField.svelte';
   import { onMount } from 'svelte';
   import { t } from '../stores/i18n.svelte.js';
   import { errorToast } from '../stores/toasts.svelte.js';
   import { currentRoute, navigate } from '../router.js';
-  import { api } from '../api.js';
-  import { ArrowLeft } from '@lucide/svelte';
-  import Button from '../components/Button.svelte';
+  import { workflows as workflowsApi } from '../api/workflows.js';
+  import { configurationSets, itemTypes as itemTypesApi, priorities as prioritiesApi, screens as screensApi } from '../api/configuration.js';
+  import { notificationSettings as notificationSettingsApi } from '../api/notifications.js';
+  import { conditionSets } from '../api/conditionSets.js';
+  import { approvalSets } from '../api/approvalSets.js';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
+  import SetDetailShell from './SetDetailShell.svelte';
   import Tabs from '../components/Tabs.svelte';
   import ConfigurationSetWorkspaces from './ConfigurationSetWorkspaces.svelte';
   import ConfigurationSetItemTypes from './ConfigurationSetItemTypes.svelte';
@@ -89,6 +94,13 @@
 
   // Reactive: Check if form has unsaved changes
   const hasUnsavedChanges = $derived(JSON.stringify(formData) !== JSON.stringify(originalFormData));
+  const displayTitle = $derived(
+    loading
+      ? t('common.loading')
+      : isNewMode
+        ? t('settings.configSets.newConfigSet')
+        : configSet?.name || t('settings.configSets.title')
+  );
 
   // If user toggles is_default while on workspaces tab, switch to general
   $effect(() => {
@@ -144,14 +156,14 @@
   async function loadReferenceData() {
     try {
       const [workflowsData, screensData, notifData, workspacesData, itemTypesData, prioritiesData, condSetsData, apprSetsData] = await Promise.all([
-        api.workflows.getAll(),
-        api.screens.getAll(),
-        api.notificationSettings.getAll(),
-        api.workspaces.getAll(),
-        api.itemTypes.getAll(),
-        api.priorities.getAll(),
-        api.conditionSets.getAll(),
-        api.approvalSets.getAll()
+        workflowsApi.getAll(),
+        screensApi.getAll(),
+        notificationSettingsApi.getAll(),
+        workspacesStore.load(),
+        itemTypesApi.getAll(),
+        prioritiesApi.getAll(),
+        conditionSets.getAll(),
+        approvalSets.getAll()
       ]);
       workflows = workflowsData || [];
       screens = screensData || [];
@@ -174,7 +186,7 @@
 
     try {
       loading = true;
-      const data = await api.configurationSets.get(configSetId);
+      const data = await configurationSets.get(configSetId);
       configSet = data;
 
       formData = {
@@ -233,14 +245,14 @@
       };
 
       if (isNewMode) {
-        const created = await api.configurationSets.create(payload);
+        const created = await configurationSets.create(payload);
         configSet = created;
         configSetId = created.id;
         isNewMode = false;
         navigate(`/admin/configuration-sets/${created.id}`);
       } else {
         try {
-          const updated = await api.configurationSets.update(configSetId, payload);
+          const updated = await configurationSets.update(configSetId, payload);
           configSet = updated;
           await translationEditor?.save();
           await loadData();
@@ -295,7 +307,7 @@
     pendingSavePayload = null;
     try {
       saving = true;
-      const updated = await api.configurationSets.update(configSetId, payload);
+      const updated = await configurationSets.update(configSetId, payload);
       configSet = updated;
       await translationEditor?.save();
       await loadData();
@@ -329,56 +341,20 @@
   }
 </script>
 
-<div class="flex flex-col h-full" style="background-color: var(--ds-surface);">
-    <!-- Header -->
-    <div class="border-b px-6 py-4" style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-4">
-          <button
-            onclick={goBack}
-            class="transition-colors"
-            style="color: var(--ds-text-subtle);"
-            title="Back to Configuration Sets"
-          >
-            <ArrowLeft class="w-5 h-5" />
-          </button>
-          <div>
-            <h1 class="text-xl font-semibold" style="color: var(--ds-text);">
-              {#if loading}
-                {t('common.loading')}
-              {:else if isNewMode}
-                {t('settings.configSets.newConfigSet')}
-              {:else}
-                {configSet?.name || t('settings.configSets.title')}
-              {/if}
-            </h1>
-            <p class="text-sm mt-0.5" style="color: var(--ds-text-subtle);">
-              {t('settings.configSets.configureDesc')}
-            </p>
-          </div>
-        </div>
-        <div class="flex items-center gap-3">
-          {#if hasUnsavedChanges}
-            <span class="text-sm" style="color: var(--ds-text-subtle);">{t('settings.configSets.unsavedChanges')}</span>
-          {/if}
-          <Button variant="ghost" onclick={goBack}>
-            {t('common.cancel')}
-          </Button>
-          <Button dataTestid="config-set-save" variant="primary" onclick={save} disabled={saving || !hasUnsavedChanges}>
-            {saving ? t('common.saving') : t('common.save')}
-          </Button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Content -->
-    <div class="flex-1 overflow-y-auto p-6" style="background-color: var(--ds-surface);">
-      {#if loading}
-        <div class="flex items-center justify-center h-64">
-          <div style="color: var(--ds-text-subtle);">{t('settings.configSets.loading')}</div>
-        </div>
-      {:else}
-        <div class="max-w-6xl mx-auto">
+<SetDetailShell
+  {loading}
+  title={displayTitle}
+  description={t('settings.configSets.configureDesc')}
+  backTooltip="Back to Configuration Sets"
+  onBack={goBack}
+  {hasUnsavedChanges}
+  {saving}
+  onSave={save}
+  saveTestid="config-set-save"
+  loadingLabel={t('settings.configSets.loading')}
+  contentClass="max-w-6xl mx-auto"
+>
+  {#snippet children()}
           <Tabs {tabs} bind:activeTab>
             {#if activeTab === 'general'}
               <!-- Basic Information -->
@@ -435,6 +411,7 @@
                   <h3 class="text-base font-medium mb-4" style="color: var(--ds-text);">{t('settings.configSets.defaultSettings')}</h3>
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('settings.configSets.workflow')}</Label>
                       <WorkflowPicker
                         value={formData.workflow_id}
@@ -462,9 +439,11 @@
                           }
                         }}
                       />
+                      </FormField>
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('conditionSets.title')}</Label>
                       <ConditionSetPicker
                         value={formData.condition_set_id}
@@ -473,12 +452,14 @@
                         disabled={!formData.workflow_id}
                         onSelect={(cs) => formData.condition_set_id = cs?.id || null}
                       />
+                      </FormField>
                       {#if !formData.workflow_id}
                         <DescriptionText>{t('conditionSets.selectWorkflowFirst')}</DescriptionText>
                       {/if}
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('approvalSets.title')}</Label>
                       <ApprovalSetPicker
                         value={formData.approval_set_id}
@@ -488,12 +469,14 @@
                         onSelect={(ap) => formData.approval_set_id = ap?.id || null}
                         dataTestid="config-set-approval-picker"
                       />
+                      </FormField>
                       {#if !formData.workflow_id}
                         <DescriptionText>{t('approvalSets.selectWorkflow')}</DescriptionText>
                       {/if}
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('settings.configSets.notificationSettings')}</Label>
                       <BasePicker
                         bind:value={formData.notification_setting_id}
@@ -504,9 +487,11 @@
                         getValue={(item) => item.id}
                         getLabel={(item) => item.name}
                       />
+                      </FormField>
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('settings.configSets.createScreen')}</Label>
                       <ScreenPicker
                         value={formData.create_screen_id}
@@ -515,9 +500,11 @@
                         placeholder={t('settings.configSets.screens')}
                         onSelect={(screen) => formData.create_screen_id = screen?.id || null}
                       />
+                      </FormField>
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('settings.configSets.editScreen')}</Label>
                       <ScreenPicker
                         value={formData.edit_screen_id}
@@ -526,9 +513,11 @@
                         placeholder={t('settings.configSets.screens')}
                         onSelect={(screen) => formData.edit_screen_id = screen?.id || null}
                       />
+                      </FormField>
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('settings.configSets.viewScreen')}</Label>
                       <ScreenPicker
                         value={formData.view_screen_id}
@@ -537,9 +526,11 @@
                         placeholder={t('settings.configSets.screens')}
                         onSelect={(screen) => formData.view_screen_id = screen?.id || null}
                       />
+                      </FormField>
                     </div>
 
                     <div>
+                      <FormField class="contents">
                       <Label color="default" class="mb-1">{t('settings.configSets.defaultItemType')}</Label>
                       <BasePicker
                         bind:value={formData.default_item_type_id}
@@ -550,6 +541,7 @@
                         getValue={(item) => item.id}
                         getLabel={(item) => item.name}
                       />
+                      </FormField>
                       <DescriptionText>
                         {t('settings.configSets.preselectedItemType')}
                       </DescriptionText>
@@ -614,10 +606,8 @@
               />
             {/if}
           </Tabs>
-        </div>
-      {/if}
-    </div>
-</div>
+  {/snippet}
+</SetDetailShell>
 
 <MigrationAssistant
   configurationSet={configSet}

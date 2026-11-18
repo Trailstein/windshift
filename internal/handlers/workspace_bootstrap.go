@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"windshift/internal/models"
+	"windshift/internal/objecttranslation"
 	"windshift/internal/repository"
 	"windshift/internal/services"
 )
@@ -17,11 +18,35 @@ import (
 // workspace entry. It calls services and repositories directly so the browser
 // pays for one authorized request instead of a fan-out of domain GETs.
 type WorkspaceBootstrapHandler struct {
-	workspace  *WorkspaceHandler
-	users      *UserHandler
-	planning   *services.PlanningService
-	permission *services.PermissionService
-	projects   *TimeProjectHandler
+	workspace    *WorkspaceHandler
+	users        *UserHandler
+	planning     *services.PlanningService
+	permission   *services.PermissionService
+	projects     *TimeProjectHandler
+	translations *objecttranslation.Service
+}
+
+// planningLookaheadLimit queries one row past the returned cap so the response
+// can state whether a planning family was fully loaded. Exactly planningListLimit
+// rows means complete; a lookahead row means partial. Never trust a best-effort
+// count total for this decision.
+const (
+	planningListLimit      = 1000
+	planningLookaheadLimit = planningListLimit + 1
+)
+
+// PlanningCompleteness states whether each bootstrap planning list contains
+// every selectable row. A false flag means the list is a partial page that must
+// not be treated as a complete option directory.
+type PlanningCompleteness struct {
+	Milestones bool `json:"milestones"`
+	Iterations bool `json:"iterations"`
+}
+
+type workspaceBootstrapItemType struct {
+	services.ItemTypeResult
+	DisplayName        string `json:"display_name"`
+	DisplayDescription string `json:"display_description"`
 }
 
 type WorkspaceBootstrapResponse struct {
@@ -32,10 +57,16 @@ type WorkspaceBootstrapResponse struct {
 	Milestones             []models.Milestone             `json:"milestones"`
 	Iterations             []models.Iteration             `json:"iterations"`
 	Projects               []models.TimeProject           `json:"projects"`
-	ItemTypes              []services.ItemTypeResult      `json:"item_types"`
+	ItemTypes              []workspaceBootstrapItemType   `json:"item_types"`
 	StatusCategories       []models.StatusCategory        `json:"status_categories"`
 	Priorities             []models.Priority              `json:"priorities"`
 	CustomFieldDefinitions []models.CustomFieldDefinition `json:"custom_field_definitions"`
+	PlanningCompleteness   PlanningCompleteness           `json:"planning_completeness"`
+}
+
+func (h *WorkspaceBootstrapHandler) WithObjectTranslations(service *objecttranslation.Service) *WorkspaceBootstrapHandler {
+	h.translations = service
+	return h
 }
 
 func NewWorkspaceBootstrapHandler(
@@ -77,6 +108,19 @@ func (h *WorkspaceBootstrapHandler) Get(w http.ResponseWriter, r *http.Request) 
 		respondInternalError(w, r, err)
 		return
 	}
+	for _, catalog := range []struct {
+		objectType string
+		value      any
+	}{
+		{"status", &response.Statuses},
+		{"status_category", &response.StatusCategories},
+		{"item_type", &response.ItemTypes},
+		{"priority", &response.Priorities},
+	} {
+		if !localizeObjectResponse(w, r, h.translations, catalog.objectType, catalog.value) {
+			return
+		}
+	}
 	respondJSONOK(w, response)
 }
 
@@ -89,7 +133,7 @@ func (h *WorkspaceBootstrapHandler) load(ctx context.Context, userID int, worksp
 		Milestones:             []models.Milestone{},
 		Iterations:             []models.Iteration{},
 		Projects:               []models.TimeProject{},
-		ItemTypes:              []services.ItemTypeResult{},
+		ItemTypes:              []workspaceBootstrapItemType{},
 		StatusCategories:       []models.StatusCategory{},
 		Priorities:             []models.Priority{},
 		CustomFieldDefinitions: []models.CustomFieldDefinition{},
@@ -129,13 +173,15 @@ func (h *WorkspaceBootstrapHandler) load(ctx context.Context, userID int, worksp
 		return err
 	})
 	run("milestones", func() error {
-		milestones, err := h.listMilestones(userID, workspace.ID)
+		milestones, complete, err := h.listMilestones(userID, workspace.ID)
 		response.Milestones = milestones
+		response.PlanningCompleteness.Milestones = complete
 		return err
 	})
 	run("iterations", func() error {
-		iterations, err := h.listIterations(workspace.ID)
+		iterations, complete, err := h.listIterations(workspace.ID)
 		response.Iterations = iterations
+		response.PlanningCompleteness.Iterations = complete
 		return err
 	})
 	run("projects", func() error {
@@ -153,7 +199,10 @@ func (h *WorkspaceBootstrapHandler) load(ctx context.Context, userID int, worksp
 		if err != nil {
 			return err
 		}
-		response.ItemTypes = itemTypes
+		response.ItemTypes = make([]workspaceBootstrapItemType, len(itemTypes))
+		for i, itemType := range itemTypes {
+			response.ItemTypes[i] = workspaceBootstrapItemType{ItemTypeResult: itemType}
+		}
 		response.Priorities = prioritiesToModels(priorities)
 		return nil
 	})
@@ -197,32 +246,40 @@ func (h *WorkspaceBootstrapHandler) listAssignableUsers(ctx context.Context, wor
 	return h.users.workspaceUsers.List(ctx, workspaceID)
 }
 
-func (h *WorkspaceBootstrapHandler) listMilestones(userID, workspaceID int) ([]models.Milestone, error) {
+func (h *WorkspaceBootstrapHandler) listMilestones(userID, workspaceID int) ([]models.Milestone, bool, error) {
 	results, _, err := h.planning.ListMilestones(services.MilestoneListParams{
-		Limit: 1000, WorkspaceID: &workspaceID, IncludeGlobal: true,
+		Limit: planningLookaheadLimit, WorkspaceID: &workspaceID, IncludeGlobal: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	complete := len(results) <= planningListLimit
+	if !complete {
+		results = results[:planningListLimit]
 	}
 	milestones := make([]models.Milestone, 0, len(results))
 	for i := range results {
 		milestones = append(milestones, h.milestoneResult(&results[i], userID))
 	}
-	return milestones, nil
+	return milestones, complete, nil
 }
 
-func (h *WorkspaceBootstrapHandler) listIterations(workspaceID int) ([]models.Iteration, error) {
+func (h *WorkspaceBootstrapHandler) listIterations(workspaceID int) ([]models.Iteration, bool, error) {
 	results, _, err := h.planning.ListIterations(services.IterationListParams{
-		Limit: 1000, WorkspaceID: &workspaceID, IncludeGlobal: true,
+		Limit: planningLookaheadLimit, WorkspaceID: &workspaceID, IncludeGlobal: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	complete := len(results) <= planningListLimit
+	if !complete {
+		results = results[:planningListLimit]
 	}
 	iterations := make([]models.Iteration, 0, len(results))
 	for i := range results {
 		iterations = append(iterations, iterationResult(&results[i]))
 	}
-	return iterations, nil
+	return iterations, complete, nil
 }
 
 func (h *WorkspaceBootstrapHandler) milestoneResult(result *services.MilestoneResult, userID int) models.Milestone {

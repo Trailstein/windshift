@@ -1,6 +1,9 @@
 <script>
-  import { ChevronDown, Languages, Trash2 } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import FormField from '../components/FormField.svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Languages from '@lucide/svelte/icons/languages';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import { objectTranslations } from '../api/objectTranslations.js';
   import AlertBox from '../components/AlertBox.svelte';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
@@ -112,7 +115,7 @@
 
     loading = true;
     try {
-      const rows = (await api.objectTranslations.list(objectType, objectId)) || [];
+      const rows = (await objectTranslations.list(objectType, objectId)) || [];
       if (initializedKey !== key) return;
       translations = rows;
       overrides = buildOverrideMap(rows);
@@ -170,7 +173,7 @@
 
   async function resolveFallback(locale, field) {
     const fallback = field === 'name' ? canonicalName : canonicalDescription;
-    const [resolved] = await api.objectTranslations.resolve(locale, [
+    const [resolved] = await objectTranslations.resolve(locale, [
       { object_type: objectType, object_id: objectId, field, fallback },
     ]);
     return resolved?.value ?? fallback;
@@ -179,7 +182,7 @@
   async function removeOverride(locale, field) {
     const existing = originalOverrides[locale]?.[field];
     if (existing !== undefined) {
-      await api.objectTranslations.delete(objectType, objectId, field, locale);
+      await objectTranslations.delete(objectType, objectId, field, locale);
     }
     const nextLocale = { ...(overrides[locale] || {}) };
     delete nextLocale[field];
@@ -201,7 +204,6 @@
         [field]: await resolveFallback(locale, field),
       };
     }
-    window.dispatchEvent(new CustomEvent('refresh-workspace-data'));
   }
 
   export function validate() {
@@ -220,7 +222,7 @@
 
     if (canonicalDecision === 'remove-instance') {
       for (const translation of instanceTranslations) {
-        await api.objectTranslations.delete(
+        await objectTranslations.delete(
           objectType,
           objectId,
           translation.field,
@@ -238,14 +240,13 @@
           const after = overrides[locale]?.[field]?.trim();
           if (after === before) continue;
           if (after) {
-            await api.objectTranslations.upsert(objectType, objectId, field, locale, after);
+            await objectTranslations.upsert(objectType, objectId, field, locale, after);
           } else if (before !== undefined) {
-            await api.objectTranslations.delete(objectType, objectId, field, locale);
+            await objectTranslations.delete(objectType, objectId, field, locale);
           }
         }
       }
     }
-    window.dispatchEvent(new CustomEvent('refresh-workspace-data'));
   }
 </script>
 
@@ -286,17 +287,16 @@
       {:else}
         {#if loadError}<AlertBox variant="error" message={loadError} class="mb-3" />{/if}
         <div class="space-y-3">
-          <div>
-            <Label required>{t('common.name')}</Label>
-            <Input
-              value={primaryValues.name}
-              oninput={(event) => setPrimary('name', event.currentTarget.value)}
-              dataTestid={`localized-object-name-${activeLocale}`}
-              required
-            />
-          </div>
+          <TextField
+            label={t('common.name')}
+            required
+            value={primaryValues.name}
+            oninput={(event) => setPrimary('name', event.currentTarget.value)}
+            dataTestid={`localized-object-name-${activeLocale}`}
+          />
           {#if includesDescription}
             <div>
+              <FormField class="contents">
               <Label>{t('common.description')}</Label>
               <Textarea
                 value={primaryValues.description}
@@ -304,6 +304,7 @@
                 data-testid={`localized-object-description-${activeLocale}`}
                 rows={2}
               />
+              </FormField>
             </div>
           {/if}
         </div>

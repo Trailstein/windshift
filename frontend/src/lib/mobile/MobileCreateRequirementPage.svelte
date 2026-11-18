@@ -1,8 +1,10 @@
 <script>
-  import { Loader } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import Loader from '@lucide/svelte/icons/loader';
+import { requirements } from '../api/requirements.js';
+  import { getAssignableUsers } from '../api/users.js';
   import { currentRoute, navigate, setNavigationInterceptor } from '../router.js';
-  import { authStore, workspacesStore } from '../stores';
+  import { authStore } from '../stores/auth.svelte.js';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { successToast } from '../stores/toasts.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
@@ -10,7 +12,7 @@
   import MobileEditorPage from './MobileEditorPage.svelte';
   import MobileConfirmSheet from './MobileConfirmSheet.svelte';
   import MobileOptionSheet from './MobileOptionSheet.svelte';
-  import { autoGrow, enterMovesFocus } from './autoGrowTextarea.js';
+  import { autoGrow, enterMovesFocus } from '../utils/autoGrowTextarea.js';
   import { requirementTypeOptions } from '../features/requirements/requirementTypes.js';
   import { requirementStatusOptions } from '../features/requirements/requirementStatuses.js';
   import {
@@ -106,8 +108,7 @@
     }
     let cancelled = false;
     assignableLoading = true;
-    api
-      .getAssignableUsers(wsId)
+    getAssignableUsers(wsId)
       .then((users) => {
         if (!cancelled) assignableUsers = users ?? [];
       })
@@ -171,7 +172,7 @@
     saving = true;
     error = '';
     try {
-      const created = await api.requirements.create(workspaceId, {
+      const created = await requirements.create(workspaceId, {
         title: title.trim(),
         content,
         requirement_type: requirementType,

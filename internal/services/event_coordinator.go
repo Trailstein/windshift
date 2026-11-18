@@ -25,6 +25,9 @@ type ActionContext struct {
 	CausationEventKey string
 	CascadeDepth      int
 	SourceApplication string
+	// TriggerCommentIsPrivate keeps a cascade internal when its root trigger
+	// was a private/internal comment.
+	TriggerCommentIsPrivate bool
 }
 
 // EventCoordinator centralizes side effect handling (notifications, webhooks, activity tracking, actions)
@@ -118,11 +121,13 @@ func (ec *EventCoordinator) emitItemCreatedInternal(item *models.Item, actorUser
 			WorkspaceID: item.WorkspaceID,
 			ItemID:      item.ID,
 			ActorUserID: actorUserID,
+			ItemTypeID:  item.ItemTypeID,
 			NewValues: map[string]any{
 				"title":        item.Title,
 				"status_id":    item.StatusID,
 				"item_type_id": item.ItemTypeID,
 				"assignee_id":  item.AssigneeID,
+				"team_id":      item.TeamID,
 				"creator_id":   item.CreatorID,
 				"priority_id":  item.PriorityID,
 			},
@@ -132,6 +137,7 @@ func (ec *EventCoordinator) emitItemCreatedInternal(item *models.Item, actorUser
 			event.ExecutionChainID = actionCtx.ExecutionChainID
 			event.CascadeDepth = actionCtx.CascadeDepth
 			event.SourceApplication = actionCtx.SourceApplication
+			event.TriggerCommentIsPrivate = actionCtx.TriggerCommentIsPrivate
 		}
 		ec.actionService.EmitActionEvent(event)
 	}
@@ -183,6 +189,7 @@ func (ec *EventCoordinator) emitItemUpdatedInternal(original, updated *models.It
 				WorkspaceID: updated.WorkspaceID,
 				ItemID:      updated.ID,
 				ActorUserID: actorUserID,
+				ItemTypeID:  updated.ItemTypeID,
 				OldValues:   oldVals,
 				NewValues:   newVals,
 			}
@@ -209,6 +216,7 @@ func applyActionContext(event *models.ActionEvent, actionContext *ActionContext)
 	event.ExecutionChainID = actionContext.ExecutionChainID
 	event.CascadeDepth = actionContext.CascadeDepth
 	event.SourceApplication = actionContext.SourceApplication
+	event.TriggerCommentIsPrivate = actionContext.TriggerCommentIsPrivate
 }
 
 // EmitItemDeleted emits events for a deleted item.
@@ -242,6 +250,17 @@ func (ec *EventCoordinator) EmitItemDeleted(item *models.Item, actorUserID, desc
 
 // EmitStatusChanged emits events specifically for status changes.
 func (ec *EventCoordinator) EmitStatusChanged(item *models.Item, oldStatusID, newStatusID *int, actorUserID int, actorUsername ...string) {
+	ec.emitStatusChanged(item, oldStatusID, newStatusID, actorUserID, nil, actorUsername...)
+}
+
+// EmitStatusChangedWithContext preserves automation cascade provenance for a
+// status change caused by an execute_script REST call, so a script-driven
+// transition stays inside the action cascade budget.
+func (ec *EventCoordinator) EmitStatusChangedWithContext(item *models.Item, oldStatusID, newStatusID *int, actorUserID int, actionContext ActionContext, actorUsername ...string) {
+	ec.emitStatusChanged(item, oldStatusID, newStatusID, actorUserID, &actionContext, actorUsername...)
+}
+
+func (ec *EventCoordinator) emitStatusChanged(item *models.Item, oldStatusID, newStatusID *int, actorUserID int, actionContext *ActionContext, actorUsername ...string) {
 	actorName := resolveActorName(actorUserID, actorUsername)
 	var newStatusName string
 	if newStatusID != nil {
@@ -273,8 +292,12 @@ func (ec *EventCoordinator) EmitStatusChanged(item *models.Item, oldStatusID, ne
 
 	// Emit action event for automation
 	if ec.actionService != nil {
-		ec.actionService.EmitActionEvent(&models.ActionEvent{
-			EventType:   models.ActionTriggerStatusTransition,
+		eventType := models.ActionTriggerStatusTransition
+		if oldStatusID != nil && newStatusID != nil && *oldStatusID == *newStatusID {
+			eventType = models.ActionTriggerStatusLoop
+		}
+		event := &models.ActionEvent{
+			EventType:   eventType,
 			WorkspaceID: item.WorkspaceID,
 			ItemID:      item.ID,
 			ActorUserID: actorUserID,
@@ -282,12 +305,16 @@ func (ec *EventCoordinator) EmitStatusChanged(item *models.Item, oldStatusID, ne
 				"status_id": oldStatusID,
 			},
 			NewValues: map[string]any{
-				"status_id":   newStatusID,
-				"title":       item.Title,
-				"assignee_id": item.AssigneeID,
-				"creator_id":  item.CreatorID,
+				"status_id":    newStatusID,
+				"item_type_id": item.ItemTypeID,
+				"title":        item.Title,
+				"assignee_id":  item.AssigneeID,
+				"team_id":      item.TeamID,
+				"creator_id":   item.CreatorID,
 			},
-		})
+		}
+		applyActionContext(event, actionContext)
+		ec.actionService.EmitActionEvent(event)
 	}
 
 	// Dispatch webhook event
@@ -374,8 +401,10 @@ func (ec *EventCoordinator) EmitApprovalStepStarted(req *models.ApprovalRequest,
 	message := fmt.Sprintf("Your approval is required on %s: %s", itemKey, item.Title)
 
 	if ec.notificationService != nil && len(approverUserIDs) > 0 {
-		_ = ec.notificationService.NotifyUsers(approverUserIDs, item.WorkspaceID, item.ID, actorUserID,
-			models.EventApprovalStepStarted, title, message)
+		_ = ec.notificationService.NotifyUsersI18n(approverUserIDs, item.WorkspaceID, item.ID, actorUserID,
+			models.EventApprovalStepStarted, title, message,
+			"notification.approvalStarted.title", "notification.approvalStarted.message",
+			map[string]any{"itemKey": itemKey, "itemTitle": item.Title})
 		// Also fire a rule-based broadcast for watchers/dashboards.
 		ec.notificationService.EmitEvent(&NotificationEvent{
 			EventType:   models.EventApprovalStepStarted,
@@ -580,10 +609,12 @@ func (ec *EventCoordinator) EmitApprovalEscalated(req *models.ApprovalRequest, s
 
 	if ec.notificationService != nil {
 		if len(newApproverIDs) > 0 {
-			_ = ec.notificationService.NotifyUsers(newApproverIDs, item.WorkspaceID, item.ID, actorUserID,
+			_ = ec.notificationService.NotifyUsersI18n(newApproverIDs, item.WorkspaceID, item.ID, actorUserID,
 				models.EventApprovalEscalated,
 				"Approval Escalated to You",
-				fmt.Sprintf("An approval has been escalated to you on %s: %s", itemKey, item.Title))
+				fmt.Sprintf("An approval has been escalated to you on %s: %s", itemKey, item.Title),
+				"notification.approvalEscalated.title", "notification.approvalEscalated.message",
+				map[string]any{"itemKey": itemKey, "itemTitle": item.Title})
 		}
 		ec.notificationService.EmitEvent(&NotificationEvent{
 			EventType:   models.EventApprovalEscalated,

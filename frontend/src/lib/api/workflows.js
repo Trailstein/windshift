@@ -1,4 +1,4 @@
-import { fetchAPI, fetchV2Data } from './core.js';
+import { fetchV2Data } from './core.js';
 import { createCrudClient } from './createCrudClient.js';
 
 export const statusCategories = createCrudClient('/status-categories', { v2: true });
@@ -34,11 +34,16 @@ export const statuses = {
 
 const workflowCRUD = createCrudClient('/workflows', { v2: true });
 
+// Flatten the v2 nested { from, to } status objects into the id/name fields
+// the settings editors and migration assistant read. from is null for both
+// initial transitions and from_all_statuses rows; from_all_statuses distinguishes them.
 function editableTransition(transition) {
   return {
     ...transition,
     from_status_id: transition.from?.id ?? null,
+    from_status_name: transition.from?.name ?? '',
     to_status_id: transition.to.id,
+    to_status_name: transition.to.name,
   };
 }
 
@@ -56,7 +61,13 @@ async function getWorkflow(id, requestOptions = {}) {
 }
 
 async function getAllWithTransitions() {
-  return fetchAPI('/workflows?include_transitions=true');
+  const workflowsList = await fetchV2Data('/workflows');
+  return Promise.all(
+    workflowsList.map(async (wf) => ({
+      ...wf,
+      transitions: await getTransitions(wf.id),
+    }))
+  );
 }
 
 export const workflows = {

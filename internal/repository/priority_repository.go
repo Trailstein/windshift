@@ -95,6 +95,58 @@ func NewPriorityRepository(db database.Database) *PriorityRepository {
 	return &PriorityRepository{db: db}
 }
 
+// FindByName resolves a priority by its display name, case-insensitively.
+func (r *PriorityRepository) FindByName(name string) (*models.Priority, error) {
+	var priority models.Priority
+	err := scanPriority(
+		r.db.QueryRow("SELECT "+priorityColumns+" FROM priorities p WHERE LOWER(p.name) = LOWER(?) ORDER BY p.id LIMIT 1", name),
+		&priority,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find priority %q: %w", name, err)
+	}
+	return &priority, nil
+}
+
+// NextSortOrder returns a sort order that appends after the current catalog.
+func (r *PriorityRepository) NextSortOrder() (int, error) {
+	var sortOrder int
+	if err := r.db.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM priorities").Scan(&sortOrder); err != nil {
+		return 0, fmt.Errorf("resolve next priority sort order: %w", err)
+	}
+	return sortOrder, nil
+}
+
+// ConfigurationSetHasPriorities reports whether a configuration set curates
+// priorities explicitly. An empty list means every catalog priority is allowed.
+func (r *PriorityRepository) ConfigurationSetHasPriorities(configSetID int) (bool, error) {
+	var curated bool
+	err := r.db.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM configuration_set_priorities WHERE configuration_set_id = ?)",
+		configSetID,
+	).Scan(&curated)
+	if err != nil {
+		return false, fmt.Errorf("check priority configuration set %d: %w", configSetID, err)
+	}
+	return curated, nil
+}
+
+// EnsureConfigurationSetLink links a priority to a configuration set unless the
+// association already exists.
+func (r *PriorityRepository) EnsureConfigurationSetLink(priorityID, configSetID int) error {
+	if _, err := r.db.ExecWrite(`
+		INSERT INTO configuration_set_priorities (configuration_set_id, priority_id, created_at)
+		VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT (configuration_set_id, priority_id) DO NOTHING
+	`, configSetID, priorityID); err != nil {
+		return fmt.Errorf("link priority %d to configuration set %d: %w", priorityID, configSetID, err)
+	}
+	return nil
+}
+
 const priorityColumns = `p.id, COALESCE(p.builtin_key, ''), p.name,
 	COALESCE(p.description, ''), p.is_default, COALESCE(p.icon, ''),
 	COALESCE(p.color, ''), p.sort_order, p.created_at, p.updated_at`
@@ -113,23 +165,71 @@ func (r *PriorityRepository) List(configurationSetID *int) ([]models.Priority, e
 	if err != nil {
 		return nil, fmt.Errorf("list priorities: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
 	priorities := []models.Priority{}
 	for rows.Next() {
 		var priority models.Priority
 		if err := scanPriority(rows, &priority); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("scan priority: %w", err)
-		}
-		if err := r.populateConfigurationSets(&priority); err != nil {
-			return nil, err
 		}
 		priorities = append(priorities, priority)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("iterate priorities: %w", err)
 	}
+	// Release the cursor before loading associations: holding it while a
+	// second query runs deadlocks a one-connection read pool.
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close priorities: %w", err)
+	}
+	if err := r.populateConfigurationSetsBatch(priorities); err != nil {
+		return nil, err
+	}
 	return priorities, nil
+}
+
+// populateConfigurationSetsBatch attaches configuration-set associations to
+// every priority in one query.
+func (r *PriorityRepository) populateConfigurationSetsBatch(priorities []models.Priority) error {
+	if len(priorities) == 0 {
+		return nil
+	}
+	ids := make([]int, len(priorities))
+	byID := make(map[int]int, len(priorities))
+	for i := range priorities {
+		ids[i] = priorities[i].ID
+		byID[priorities[i].ID] = i
+	}
+	rows, err := r.db.Query(`
+		SELECT csp.priority_id, cs.id, cs.name, COALESCE(cs.builtin_key, '')
+		FROM configuration_set_priorities csp
+		JOIN configuration_sets cs ON csp.configuration_set_id = cs.id
+		WHERE csp.priority_id IN (`+placeholders(len(ids))+`)
+		ORDER BY csp.priority_id, cs.name
+	`, intArgs(ids)...)
+	if err != nil {
+		return fmt.Errorf("load priority configuration sets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var priorityID, id int
+		var name, builtinKey string
+		if err := rows.Scan(&priorityID, &id, &name, &builtinKey); err != nil {
+			return fmt.Errorf("scan priority configuration set: %w", err)
+		}
+		i, ok := byID[priorityID]
+		if !ok {
+			continue
+		}
+		priorities[i].ConfigurationSetIDs = append(priorities[i].ConfigurationSetIDs, id)
+		priorities[i].ConfigurationSetNames = append(priorities[i].ConfigurationSetNames, name)
+		priorities[i].ConfigurationSetBuiltinKeys = append(priorities[i].ConfigurationSetBuiltinKeys, builtinKey)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate priority configuration sets: %w", err)
+	}
+	return nil
 }
 
 // GetByID returns a priority with its configuration-set associations.

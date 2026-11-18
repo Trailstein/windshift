@@ -3,10 +3,13 @@
 package aitools
 
 import (
+	"fmt"
 	"log/slog"
 
 	"windshift/internal/database"
+	"windshift/internal/itemevents"
 	"windshift/internal/logger"
+	"windshift/internal/models"
 	"windshift/internal/services"
 )
 
@@ -22,15 +25,22 @@ const (
 // Env provides tools their caller, services, and readable workspaces. Tools
 // must gate workspace data through AccessibleWorkspaceIDs regardless of adapter.
 type Env struct {
-	DB                     database.Database
-	UserID                 int
-	Username               string // Cached at Env-construction time for audit logs
-	Timezone               string // Validated IANA timezone for the acting user
-	Source                 string // SourceAIChat | SourceMCP — for audit trail
+	DB       database.Database
+	UserID   int
+	Username string // Cached at Env-construction time for audit logs
+	Timezone string // Validated IANA timezone for the acting user
+	Source   string // SourceAIChat | SourceMCP — for audit trail
+	// RunID is the agent_runs row this invocation belongs to, when the caller
+	// has one (the chat, the coding agent). It is what lets a resulting change
+	// name the turn that caused it — the model and cost behind the edit. Zero
+	// for surfaces with no run to point at, such as MCP.
+	RunID                  int
 	AccessibleWorkspaceIDs []int
 	// AuditDetails contains adapter-supplied correlation identifiers only.
 	// Raw tool arguments and results must never be placed here.
 	AuditDetails map[string]any
+	// Grants contains immutable resources supplied by the Standard run snapshot.
+	Grants *models.RunGrants
 
 	PermService     *services.PermissionService
 	TimePermService *services.TimePermissionService
@@ -70,11 +80,11 @@ const (
 // e.g. "item", "comment", "page"), entityID the mutated row's ID, toolName
 // the aitools tool that performed the write (stored as the action type so
 // agent writes are queryable per tool), and summary a human-readable
-// resource name. The Source field on Env tags which surface initiated the
-// write (ai_chat | mcp) via details.source, so the audit trail can
-// distinguish agent writes from cookie-auth writes. Best-effort: failures
-// are logged, never propagated, so a successful tool call is not broken by
-// an audit miss (same policy as the diagram history writes).
+// resource name. The Env Source (ai_chat | mcp) is written to the event's
+// Source field, so the audit trail can distinguish agent writes from
+// cookie-auth writes. Best-effort: failures are logged, never propagated, so
+// a successful tool call is not broken by an audit miss (same policy as the
+// diagram history writes).
 func (e *Env) AuditWrite(entityType string, entityID int, toolName, summary string) {
 	e.audit(toolName, entityType, entityID, summary, nil)
 }
@@ -94,11 +104,11 @@ func (e *Env) audit(actionType, resourceType string, resourceID int, resourceNam
 	if source == "" {
 		source = "unknown"
 	}
-	details["source"] = source
 	id := resourceID
 	err := logger.LogAudit(e.DB, logger.AuditEvent{
 		UserID:       e.UserID,
 		Username:     e.Username,
+		Source:       source,
 		ActionType:   actionType,
 		ResourceType: resourceType,
 		ResourceID:   &id,
@@ -125,4 +135,34 @@ func (e *Env) HasWorkspaceAccess(workspaceID int) bool {
 		}
 	}
 	return false
+}
+
+// eventMetadata describes this adapter's writes as agent-actor provenance, so
+// the durable event store and the item-history feed can both answer "an agent
+// did this on the user's behalf, through which surface?". ActorRef carries the
+// human the agent acts as — the identity every tool's permission check already
+// used, so the audit trail attributes the change to the same principal.
+//
+// Source falls back to "agent" when an embedder left it unset: writing
+// "application" would be a lie (this is not a direct UI click) and would make
+// the history feed's source column non-empty but unmatchable.
+func (e *Env) eventMetadata() itemevents.Metadata {
+	source := e.Source
+	if source == "" {
+		source = "agent"
+	}
+	metadata := itemevents.Agent(fmt.Sprintf("user:%d", e.UserID), source)
+	metadata.AgentRunID = e.RunID
+	return metadata
+}
+
+// historyRunID is the agent run to attribute a history row to, or nil when this
+// surface has no run to point at (MCP) — a row must not claim a turn that does
+// not exist.
+func (e *Env) historyRunID() *int {
+	if e.RunID <= 0 {
+		return nil
+	}
+	runID := e.RunID
+	return &runID
 }

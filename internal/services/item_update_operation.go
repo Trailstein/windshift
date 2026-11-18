@@ -7,6 +7,7 @@ import (
 
 	"windshift/internal/database"
 	"windshift/internal/itemevents"
+	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/repository"
 	"windshift/internal/validation"
@@ -60,7 +61,12 @@ func (u *itemUpdateOperation) apply() error {
 	}
 	u.original = original
 	u.updated = *original
-	if err := u.service.validator.ValidateAndApplyUpdates(&u.updated, u.req.UpdateData, u.req.UserID); err != nil {
+	validator, closeValidator, err := u.service.transactionValidator(u.ctx, u.tx, u.req.UpdateData)
+	if err != nil {
+		return err
+	}
+	defer closeValidator()
+	if err := validator.ValidateAndApplyUpdates(&u.updated, u.req.UpdateData, u.req.UserID); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 	if err := u.validatePlanningAssignments(); err != nil {
@@ -157,6 +163,17 @@ func readItemMilestoneIDsForHistory(tx database.Tx, itemID int) ([]int, error) {
 	return ids, nil
 }
 
+// eventMetadata resolves the merged provenance for this update. Hoisted into a
+// method so the history rows and the domain event are stamped from one value —
+// item_history.source must never disagree with the event's actor_kind/source_kind.
+func (u *itemUpdateOperation) eventMetadata() itemevents.Metadata {
+	metadata := mergeItemEventMetadata(u.req.EventMetadata, itemEventMetadata(u.req.UserID, "application", nil))
+	if metadata.OccurredAt.IsZero() {
+		metadata.OccurredAt = u.now
+	}
+	return metadata
+}
+
 func (u *itemUpdateOperation) recordHistoryAndEvent() error {
 	eventHistory := u.service.compareAndGenerateHistory(u.original, &u.updated, u.req.UserID)
 	if u.opts.recordHistory {
@@ -174,6 +191,7 @@ func (u *itemUpdateOperation) recordHistoryAndEvent() error {
 		}
 	}
 	if u.opts.recordHistory {
+		stampHistorySource(u.history, u.eventMetadata())
 		if err := u.service.recordItemHistory(u.tx, u.history); err != nil {
 			return fmt.Errorf("failed to record history: %w", err)
 		}
@@ -185,10 +203,7 @@ func (u *itemUpdateOperation) recordHistoryAndEvent() error {
 }
 
 func (u *itemUpdateOperation) recordEvent() error {
-	metadata := mergeItemEventMetadata(u.req.EventMetadata, itemEventMetadata(u.req.UserID, "application", nil))
-	if metadata.OccurredAt.IsZero() {
-		metadata.OccurredAt = u.now
-	}
+	metadata := u.eventMetadata()
 	changes := itemevents.Changes(u.original, &u.updated)
 	if u.hasMilestoneIDs && u.milestonesChanged {
 		changes = append(changes, itemevents.FieldChange{
@@ -212,6 +227,20 @@ func (u *itemUpdateOperation) result() (*UpdateItemResult, error) {
 		return nil, fmt.Errorf("failed to load updated item: %w", err)
 	}
 	statusChanged := u.service.hasStatusChanged(u.original, updatedItem)
+	assigneeChanged := u.original.AssigneeID != updatedItem.AssigneeID || u.original.TeamID != updatedItem.TeamID
+	customerFacing := u.original.ChannelID != nil || u.original.CreatorPortalCustomerID != nil
+	if assigneeChanged && customerFacing {
+		// Assignment changes on helpdesk tickets are an audited routing
+		// decision (WI-1142). Team and assignee ids land in the details;
+		// actor identity comes from the request user.
+		emitServiceAudit(u.service.db, AuditActor{UserID: u.req.UserID},
+			logger.ActionItemAssign, logger.ResourceItem, &u.req.ItemID, updatedItem.Title, map[string]any{
+				"old_assignee_id": u.original.AssigneeID,
+				"new_assignee_id": updatedItem.AssigneeID,
+				"old_team_id":     u.original.TeamID,
+				"new_team_id":     updatedItem.TeamID,
+			})
+	}
 	if u.opts.triggerAssignee {
 		maybeTriggerAssigneeRun(
 			updatedItem.WorkspaceID,
@@ -222,7 +251,7 @@ func (u *itemUpdateOperation) result() (*UpdateItemResult, error) {
 		)
 	}
 	if u.opts.publish {
-		publishUpdatedItem(u.original, updatedItem, statusChanged)
+		publishUpdatedItem(u.original, updatedItem)
 	}
 	return &UpdateItemResult{
 		OriginalItem: u.original, Item: updatedItem,
@@ -230,12 +259,9 @@ func (u *itemUpdateOperation) result() (*UpdateItemResult, error) {
 	}, nil
 }
 
-func publishUpdatedItem(original, updated *models.Item, statusChanged bool) {
-	changeKind := ItemChangeUpdated
-	if statusChanged {
-		changeKind = ItemChangeStatus
-	}
-	PublishItemChange(updated.ID, changeKind)
+func publishUpdatedItem(original, updated *models.Item) {
+	PublishItemChange(updated.ID)
+	PublishWorkspaceChange(updated.WorkspaceID)
 	oldParent, newParent := original.ParentID, updated.ParentID
 	reparented := (oldParent == nil) != (newParent == nil) ||
 		(oldParent != nil && newParent != nil && *oldParent != *newParent)
@@ -243,9 +269,9 @@ func publishUpdatedItem(original, updated *models.Item, statusChanged bool) {
 		return
 	}
 	if oldParent != nil {
-		PublishItemChange(*oldParent, ItemChangeUpdated)
+		PublishItemChange(*oldParent)
 	}
 	if newParent != nil {
-		PublishItemChange(*newParent, ItemChangeUpdated)
+		PublishItemChange(*newParent)
 	}
 }

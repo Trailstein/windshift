@@ -1,10 +1,12 @@
 <script>
   import { onMount } from 'svelte';
-  import { api } from '../api.js';
-  import { AlertCircle } from '@lucide/svelte';
+  import { priorities as prioritiesApi } from '../api/configuration.js';
+  import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import { priorityIconMap } from '../utils/icons.js';
   import ItemPicker from './ItemPicker.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
+  import { objectDisplayName } from '../utils/systemLabels.js';
 
   // Props
   let {
@@ -34,11 +36,11 @@
       source: (item) => getIconComponent(item.icon) || AlertCircle
     },
     primary: {
-      text: (item) => item.name
+      text: (item) => objectDisplayName(item, 'priority')
     },
-    searchFields: ['name', 'description'],
+    searchFields: ['display_name', 'name', 'display_description', 'description'],
     getValue: (item) => item.id,
-    getLabel: (item) => item.name
+    getLabel: (item) => objectDisplayName(item, 'priority')
   };
 
   // Reactive: Use provided items or fetch when workspaceId changes
@@ -58,17 +60,11 @@
       loading = true;
       error = null;
 
-      const workspace = await api.workspaces.get(workspaceId);
-
-      if (workspace.configuration_set_id) {
-        const configSet = await api.configurationSets.get(workspace.configuration_set_id);
-        const configuredPriorities = configSet.priorities_detailed || [];
-        priorities = configuredPriorities.length > 0
-          ? configuredPriorities
-          : await api.priorities.getAll();
-      } else {
-        priorities = await api.priorities.getAll();
-      }
+      const config = await workspaceDataStore.screenConfig(null);
+      const configuredPriorities = config?.priorities || [];
+      priorities = configuredPriorities.length > 0
+        ? configuredPriorities
+        : await prioritiesApi.getAll();
 
       // Sort by sort_order
       priorities = priorities.sort((a, b) => a.sort_order - b.sort_order);

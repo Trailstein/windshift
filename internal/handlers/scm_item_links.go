@@ -101,11 +101,11 @@ type CreateBranchForItemResponse struct {
 }
 
 // NewSCMItemLinksHandler creates a new item SCM links handler
-func NewSCMItemLinksHandler(db database.Database, encryption *sso.SecretEncryption, permissionService *services.PermissionService, baseURL string) *SCMItemLinksHandler {
+func NewSCMItemLinksHandler(db database.Database, encryption *sso.SecretEncryption, permissionService *services.PermissionService, baseURL string, pools ...*scm.HTTPClientPool) *SCMItemLinksHandler {
 	return &SCMItemLinksHandler{
 		db:                db,
 		encryption:        encryption,
-		syncService:       scm.NewSyncService(db, encryption),
+		syncService:       scm.NewSyncService(db, encryption, pools...),
 		webhookRepo:       repository.NewSCMWebhookRepository(db),
 		permissionService: permissionService,
 		baseURL:           strings.TrimRight(baseURL, "/"),
@@ -318,7 +318,7 @@ func (h *SCMItemLinksHandler) CreateItemSCMLink(w http.ResponseWriter, r *http.R
 
 	// Live-update publish (WI-484): the SCM-links detail section is separate from
 	// the generic linked-items section, so announce the change for both.
-	services.PublishItemChange(itemID, services.ItemChangeLink)
+	services.PublishItemChange(itemID)
 
 	respondJSONCreated(w, struct {
 		*ItemSCMLinkResponse
@@ -362,7 +362,7 @@ func (h *SCMItemLinksHandler) DeleteItemSCMLink(w http.ResponseWriter, r *http.R
 	}
 
 	// Live-update publish (WI-484): itemID captured before the delete.
-	services.PublishItemChange(itemID, services.ItemChangeLink)
+	services.PublishItemChange(itemID)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -438,7 +438,7 @@ func (h *SCMItemLinksHandler) RefreshItemSCMLink(w http.ResponseWriter, r *http.
 
 	// Live-update publish (WI-484): a refreshed link (e.g. PR state change) is a
 	// visible SCM-section change.
-	services.PublishItemChange(itemID, services.ItemChangeLink)
+	services.PublishItemChange(itemID)
 
 	respondJSONOK(w, link)
 }
@@ -749,7 +749,7 @@ func (h *SCMItemLinksHandler) CreateBranchForItem(w http.ResponseWriter, r *http
 	}
 
 	// Live-update publish (WI-484): a branch (and optional PR) link was added.
-	services.PublishItemChange(itemID, services.ItemChangeLink)
+	services.PublishItemChange(itemID)
 
 	respondJSONCreated(w, response)
 }
@@ -890,7 +890,7 @@ func (h *SCMItemLinksHandler) CreatePRFromBranch(w http.ResponseWriter, r *http.
 	}
 
 	// Live-update publish (WI-484): a PR link was added to the item.
-	services.PublishItemChange(itemID, services.ItemChangeLink)
+	services.PublishItemChange(itemID)
 
 	respondJSONCreated(w, response)
 }

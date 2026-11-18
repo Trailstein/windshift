@@ -82,7 +82,14 @@ function fetchBacklog(
   workspaceId,
   ql = null,
   collectionId = null,
-  /** @type {any} */ { page, limit, sub_ql, omit_descriptions, include_watermark } = {}
+  /** @type {any} */ {
+    page,
+    limit,
+    sub_ql,
+    omit_descriptions,
+    include_watermark,
+    requestOptions = {},
+  } = {}
 ) {
   const params = new URLSearchParams();
   if (collectionId) {
@@ -96,7 +103,7 @@ function fetchBacklog(
   if (include_watermark) params.append('include_watermark', 'true');
   if (page) params.append('page', String(page));
   if (limit) params.append('page_size', String(Math.min(Number(limit), 100)));
-  return fetchAPIV2(`/items/backlog?${params}`);
+  return fetchAPIV2(`/items/backlog?${params}`, requestOptions);
 }
 
 async function fetchBacklogBoundary(workspaceId, collectionId, subQL, boundary) {
@@ -133,6 +140,9 @@ export const items = {
   /** @param {number|string} idOrKey */
   get: (idOrKey, requestOptions = {}) =>
     fetchV2Data(`/items/${encodeURIComponent(idOrKey)}`, requestOptions),
+  // Duplicate-candidates panel (WI-1548): the requester's other open tickets.
+  requesterOpenTickets: (id, requestOptions = {}) =>
+    fetchAPI(`/items/${encodeURIComponent(id)}/requester-open-tickets`, requestOptions),
   getDetailSummary: fetchItemDetailSummary,
   getByKey: (workspaceKey, itemNumber, requestOptions = {}) =>
     fetchV2Data(
@@ -148,8 +158,10 @@ export const items = {
    * rest). Chunked under the server's 500-id cap. Replaces the former
    * Promise.all(...map(id => /items/{id})) fan-out that could exhaust the
    * Postgres pool on a collection delta refresh.
+   * @param {Array<number>} [ids]
+   * @param {object} [requestOptions]
    */
-  getMany: async (ids = []) => {
+  getMany: async (ids = [], requestOptions = {}) => {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return [];
     const chunks = [];
@@ -158,12 +170,17 @@ export const items = {
     }
     const results = await Promise.all(
       chunks.map((chunk) =>
-        fetchV2Data('/items/batch', { method: 'POST', body: JSON.stringify({ ids: chunk }) })
+        fetchV2Data('/items/batch', {
+          ...requestOptions,
+          method: 'POST',
+          body: JSON.stringify({ ids: chunk }),
+        })
       )
     );
     return results.flat();
   },
-  getChanges: (filters = {}) => fetchV2Data(`/items/changes${buildQueryString(filters)}`),
+  getChanges: (filters = {}, requestOptions = {}) =>
+    fetchV2Data(`/items/changes${buildQueryString(filters)}`, requestOptions),
   /** Sum of open story points per assignee; optional workspace narrowing. */
   getStoryPointsByAssignee: (filters = {}) =>
     fetchV2Data(`/items/story-points/by-assignee${buildQueryString(filters)}`),
@@ -202,6 +219,27 @@ export const items = {
       }),
     'update'
   ),
+  // Apply one target status to many items in a single server-side request.
+  // Returns per-item failures instead of fanning out one transition call per
+  // item from the client.
+  bulkTransition: withCrossTabNotice(
+    (itemIds, toStatusId) =>
+      fetchV2Data('/items/bulk-transition', {
+        method: 'POST',
+        body: JSON.stringify({ item_ids: itemIds, to_status_id: toStatusId }),
+      }),
+    'transition'
+  ),
+  // Delete many items in a single server-side request. Returns per-item
+  // failures; each deletion keeps its single-item history and audit record.
+  bulkDelete: withCrossTabNotice(
+    (itemIds) =>
+      fetchV2Data('/items/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ item_ids: itemIds }),
+      }),
+    'delete'
+  ),
   getRoadmapHierarchyDates: (rootIds) =>
     fetchV2Data('/items/roadmap-hierarchy-dates', {
       method: 'POST',
@@ -210,11 +248,17 @@ export const items = {
   // Perform a workflow status transition. Use this instead of passing
   // status_id to update() — the update endpoint rejects status_id so that
   // validator-mode and condition-mode workflow rules are always enforced.
+  // `fields` carries the transition screen's submitted values; the server
+  // validates required screen fields and applies them atomically with the move.
   // Returns the updated item (unwrapped from the {item, old_status_id, ...} envelope).
-  transition: withCrossTabNotice(async (id, toStatusId) => {
+  transition: withCrossTabNotice(async (id, toStatusId, fields = null) => {
+    const body = { to_status_id: toStatusId };
+    if (fields && Object.keys(fields).length > 0) {
+      body.fields = fields;
+    }
     const response = await fetchV2Data(`/items/${id}/transition`, {
       method: 'POST',
-      body: JSON.stringify({ to_status_id: toStatusId }),
+      body: JSON.stringify(body),
     });
     return response.item;
   }, 'transition'),
@@ -238,6 +282,23 @@ export const items = {
       method: 'POST',
       body: JSON.stringify({ parent_id: newParentId }),
     }),
+  // External request participants (WI-1136).
+  listParticipants: (id) => fetchV2Data(`/items/${id}/participants`),
+  addParticipant: withCrossTabNotice(
+    (id, data) =>
+      fetchV2Data(`/items/${id}/participants`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    'update'
+  ),
+  removeParticipant: withCrossTabNotice(
+    (id, customerId) =>
+      fetchAPIV2(`/items/${id}/participants/${customerId}`, {
+        method: 'DELETE',
+      }),
+    'update'
+  ),
   copy: withCrossTabNotice(
     (id) =>
       fetchV2Data(`/items/${id}/copy`, {
@@ -257,6 +318,24 @@ export const items = {
         body: JSON.stringify(data),
       }),
     'update'
+  ),
+  // Ticket lifecycle (WI-1135): fold duplicates into this ticket.
+  mergeInto: withCrossTabNotice(
+    (id, sourceItemIds) =>
+      fetchV2Data(`/items/${id}/merge`, {
+        method: 'POST',
+        body: JSON.stringify({ source_item_ids: sourceItemIds }),
+      }),
+    'update'
+  ),
+  // Carve a subticket out of this ticket with selected content.
+  split: withCrossTabNotice(
+    (id, data) =>
+      fetchV2Data(`/items/${id}/split`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    'create'
   ),
   updateFracIndex: withCrossTabNotice(
     (id, data) =>
@@ -301,6 +380,57 @@ export const items = {
     const params = maxDepth ? `?max_depth=${maxDepth}` : '';
     return fetchV2Data(`/items/${itemId}/descendants${params}`);
   },
+  /**
+   * Filtered item count per item-type hierarchy level, backing the level
+   * picker. `scope` mirrors the item list: workspace_id or collection_id, plus
+   * an optional sub_ql/ql filter.
+   */
+  getLevelCounts: (scope = {}, requestOptions = {}) =>
+    fetchV2Data(`/items/level-counts${buildQueryString(scope)}`, requestOptions),
+  /**
+   * Ancestor-scoped descendants of a set of roots, grouped by root. Returns
+   * [{ root_id, total, has_more, items: [{ ...item, depth, has_children }] }].
+   * Root ids are chunked under the server's 500-id cap.
+   */
+  getHierarchy: async (
+    {
+      rootIds = [],
+      workspaceId = null,
+      collectionId = null,
+      subQl = null,
+      ql = null,
+      maxDepth = 0,
+      perRootLimit = 100,
+      perRootOffset = 0,
+    } = {},
+    requestOptions = {}
+  ) => {
+    const unique = [...new Set(rootIds)].filter((id) => id != null);
+    if (unique.length === 0) return [];
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += ITEM_BATCH_CHUNK) {
+      chunks.push(unique.slice(i, i + ITEM_BATCH_CHUNK));
+    }
+    const results = await Promise.all(
+      chunks.map((chunk) =>
+        fetchV2Data('/items/hierarchy', {
+          method: 'POST',
+          body: JSON.stringify({
+            root_ids: chunk,
+            workspace_id: workspaceId != null ? Number(workspaceId) : null,
+            collection_id: collectionId != null ? Number(collectionId) : null,
+            sub_ql: subQl,
+            ql: ql,
+            max_depth: maxDepth,
+            per_root_limit: perRootLimit,
+            per_root_offset: perRootOffset,
+          }),
+          ...requestOptions,
+        })
+      )
+    );
+    return results.flat();
+  },
   getTimeRollup: (itemId, { maxDepth = 10 } = {}) =>
     fetchV2Data(`/items/${itemId}/time-rollup?max_depth=${maxDepth}`),
   // Get available status transitions for a specific item based on workflow configuration
@@ -344,6 +474,16 @@ export const items = {
       method: 'DELETE',
     }),
   getWatchStatus: (id, requestOptions = {}) => fetchV2Data(`/items/${id}/watch`, requestOptions),
+  // Everyone watching an item; add/remove return the updated watcher list.
+  listWatchers: (id) => fetchV2Data(`/items/${id}/watchers`),
+  addWatcher: (id, userId) =>
+    fetchV2Data(`/items/${id}/watchers/${userId}`, {
+      method: 'PUT',
+    }),
+  removeWatcher: (id, userId) =>
+    fetchV2Data(`/items/${id}/watchers/${userId}`, {
+      method: 'DELETE',
+    }),
 
   // Personal tasks relationship
   getPersonalTasks: (itemId, requestOptions = {}) =>

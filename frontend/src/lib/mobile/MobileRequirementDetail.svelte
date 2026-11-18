@@ -1,14 +1,19 @@
 <script>
-  import { ChevronDown, ExternalLink, History, Loader } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import History from '@lucide/svelte/icons/history';
+  import Loader from '@lucide/svelte/icons/loader';
+import { pages } from '../api/pages.js';
+import { requirements } from '../api/requirements.js';
+import { getAssignableUsers } from '../api/users.js';
   import { navigate } from '../router.js';
-  import { authStore, workspacesStore } from '../stores';
+  import { authStore } from '../stores/auth.svelte.js';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { successToast } from '../stores/toasts.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import { formatRelativeCompact } from '../utils/dateFormatter.js';
-  import { renderMarkdown } from '../utils/render-markdown.js';
-  import SafeMarkdown from '../components/SafeMarkdown.svelte';
+  import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import Lozenge from '../components/Lozenge.svelte';
   import {
     requirementStatusLozenge,
@@ -52,7 +57,6 @@
   const canEditMeta = $derived(canEditRequirement(workspacePermissions, workspaceId));
   const typeOptions = $derived(requirementTypeOptions(t));
   const statusOptions = $derived(requirementStatusOptions(t));
-  const contentHtml = $derived(page ? renderMarkdown(page.content) : '');
 
   const ownerLabel = $derived.by(() => {
     if (!detail?.owner_id) return t('requirements.mobile.ownerUnset');
@@ -94,7 +98,7 @@
     savingMeta = true;
     metaError = '';
     try {
-      detail = await api.requirements.update(workspaceId, detail.requirement_number, patch);
+      detail = await requirements.update(workspaceId, detail.requirement_number, patch);
     } catch (err) {
       metaError = err?.message || t('requirements.updateError');
     } finally {
@@ -133,15 +137,15 @@
     metaError = '';
     try {
       const [detailRes, usersRes] = await Promise.allSettled([
-        api.requirements.get(workspaceId, requirementNumber),
-        api.getAssignableUsers(workspaceId),
+        requirements.get(workspaceId, requirementNumber),
+        getAssignableUsers(workspaceId),
       ]);
       if (token !== loadToken) return;
       if (detailRes.status === 'rejected') throw detailRes.reason;
       detail = detailRes.value;
       assignableUsers = usersRes.status === 'fulfilled' ? (usersRes.value ?? []) : [];
 
-      const pageRes = await api.pages.getPage(workspaceId, detail.page_id);
+      const pageRes = await pages.getPage(workspaceId, detail.page_id);
       if (token !== loadToken) return;
       page = pageRes;
     } catch (err) {
@@ -298,7 +302,14 @@
     />
 
     {#if page?.content}
-      <SafeMarkdown html={contentHtml} testid="mobile-requirement-content" />
+      <LazyMilkdownEditor
+        content={page.content}
+        readonly={true}
+        showToolbar={false}
+        testId="mobile-requirement-content"
+        enableDiagrams={true}
+        {workspaceId}
+      />
     {:else}
       <p class="empty">{t('requirements.mobile.emptyContent')}</p>
     {/if}

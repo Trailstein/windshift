@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { navigate, currentRoute } from '../../router.js';
-  import { api } from '../../api.js';
+  import { iterationTypes as iterationTypesApi } from '../../api/planning.js';
   import { getHexFromColorName } from '../../utils/colors.js';
   import { t } from '../../stores/i18n.svelte.js';
   import NavigationSidebar from '../../layout/NavigationSidebar.svelte';
@@ -18,7 +18,7 @@
 
   async function loadIterationTypes() {
     try {
-      iterationTypes = await api.iterationTypes.getAll() || [];
+      iterationTypes = await iterationTypesApi.getAll() || [];
     } catch (err) {
       console.error('Failed to load iteration types:', err);
       iterationTypes = [];
@@ -41,7 +41,7 @@
       class="nav-link w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 no-underline"
       class:active={isAllActive}
     >
-      <div class="w-4 h-4 rounded bg-gradient-to-br from-teal-400 to-teal-600 flex-shrink-0"></div>
+      <div class="w-4 h-4 rounded bg-gradient-to-br from-ds-nav-teal-from to-ds-nav-teal-to flex-shrink-0"></div>
       <span>{t('iterations.allTypes')}</span>
     </a>
 
@@ -67,17 +67,4 @@
 
 
 <style>
-  .nav-link {
-    color: var(--ds-text-subtle);
-  }
-
-  .nav-link:hover:not(.active) {
-    background: var(--ds-background-neutral-hovered);
-    color: var(--ds-text);
-  }
-
-  .nav-link.active {
-    background: var(--ds-surface-selected);
-    color: var(--ds-text);
-  }
 </style>

@@ -1,21 +1,36 @@
 <script>
 	import { onMount } from 'svelte';
   import StateDisplay from '../../components/StateDisplay.svelte';
-	import { api } from '../../api.js';
-	import { authStore } from '../../stores';
+
+	import { authStore } from '../../stores/auth.svelte.js';
 	import { formatHistoryTimestamp, formatRelativeTime, getUserTimezone } from '../../utils/dateFormatter.js';
-	import { Clock, User, Bot } from '@lucide/svelte';
+	import Clock from '@lucide/svelte/icons/clock';
+	import User from '@lucide/svelte/icons/user';
+	import Bot from '@lucide/svelte/icons/bot';
 	import AlertBox from '../../components/AlertBox.svelte';
 	import EmptyState from '../../components/EmptyState.svelte';
 	import Tooltip from '../../components/Tooltip.svelte';
 	import { t } from '../../stores/i18n.svelte.js';
-	import { agentOwnerName, loadAttributedItemHistory } from './activityAttributionData.js';
+	import { formatCostUSD, hasMeteredUsage } from '../../utils/llmUsage.js';
+	import { agentRuns } from '../../api/agentRuns.js';
+	import {
+		agentOwnerName,
+		historyTelemetryRunIDs,
+		isAIChatAttributed,
+		loadAttributedItemHistory
+	} from './activityAttributionData.js';
 
 	let { itemId } = $props();
 
 	let history = $state([]);
 	let loading = $state(true);
 	let error = $state('');
+
+	// Metered telemetry is fetched per run on demand, keyed by run id. A run
+	// that failed or has no usage resolves to null so we do not retry it on
+	// every hover; `undefined` means "not attempted yet".
+	let runTelemetry = $state({});
+	let runTelemetryLoading = $state({});
 
 	// Get user's timezone
 	let timezone = $derived(getUserTimezone(authStore.currentUser));
@@ -28,7 +43,7 @@
 		loading = true;
 		error = '';
 		try {
-			history = await loadAttributedItemHistory(api, itemId);
+			history = await loadAttributedItemHistory(itemId);
 		} catch (err) {
 			error = err.message || 'Failed to load item history';
 			console.error('Error loading item history:', err);
@@ -38,6 +53,12 @@
 	}
 
 	function agentTooltipContent(entry) {
+		// AI-chat attribution is checked first: a chat-driven change is the
+		// more specific fact, and its owner is simply the human whose name is
+		// already on the row, so the connected-agent copy would be misleading.
+		if (isAIChatAttributed(entry)) {
+			return t('history.viaAIChat');
+		}
 		const owner = agentOwnerName(entry);
 		if (owner) {
 			return t('comments.agentOwnedBy', { owner });
@@ -47,6 +68,42 @@
 
 	// Group history entries by timestamp (changes made at the same time)
 	let groupedHistory = $derived(groupByTimestamp(history));
+
+	// The newest runs this view is allowed to fetch telemetry for. Computed
+	// from the rendered groups so the cap tracks what the user can actually
+	// hover, and evaluated before any request is issued.
+	let telemetryRunIDs = $derived(new Set(historyTelemetryRunIDs(groupedHistory)));
+
+	// Fetch a run's metered model/tokens/cost once, on first hover. Runs beyond
+	// the cap (or already attempted) are ignored so a long history cannot fan
+	// out into a request per agent row.
+	async function loadRunTelemetry(runId) {
+		if (!runId || !telemetryRunIDs.has(runId)) return;
+		if (runTelemetry[runId] !== undefined || runTelemetryLoading[runId]) return;
+		runTelemetryLoading = { ...runTelemetryLoading, [runId]: true };
+		try {
+			const usage = await agentRuns.usage(runId);
+			runTelemetry = { ...runTelemetry, [runId]: usage };
+		} catch {
+			runTelemetry = { ...runTelemetry, [runId]: null };
+		} finally {
+			runTelemetryLoading = { ...runTelemetryLoading, [runId]: false };
+		}
+	}
+
+	// The metered detail behind an AI-chat change, once it has loaded. Null
+	// until then (or when the run recorded no usage), so the tooltip can render
+	// the attribution without waiting on the network.
+	function agentRunDetail(group) {
+		if (!isAIChatAttributed(group) || !group?.agent_run_id) return null;
+		const usage = runTelemetry[group.agent_run_id];
+		if (!usage || !hasMeteredUsage(usage)) return null;
+		return {
+			model: usage.model || '',
+			tokens: Number(usage.total_tokens) || 0,
+			cost: formatCostUSD(usage.cost_usd)
+		};
+	}
 
 	function groupByTimestamp(entries) {
 		if (!entries || entries.length === 0) return [];
@@ -65,15 +122,39 @@
 					user_id: entry.user_id,
 					user_name: entry.user_name,
 					user_email: entry.user_email,
-					is_agent: entry.is_agent,
-					agent_owner_name: entry.agent_owner_name,
+					is_agent: false,
+					agent_owner_name: '',
+					source: '',
+					agent_run_id: null,
+					actor_kind: entry.actor_kind || 'user',
+					portal_customer_name: entry.portal_customer_name || '',
+					portal_customer_email: entry.portal_customer_email || '',
 					changes: []
 				};
 				groups.push(currentGroup);
 			}
 
+			// Attribution is OR-ed across the whole group rather than taken from
+			// the first row: one agentic write emits many field rows sharing a
+			// single timestamp, and trusting the first would drop the marker
+			// whenever that row happened to carry no stamp.
+			currentGroup.is_agent = currentGroup.is_agent || !!entry.is_agent;
+			if (isAIChatAttributed(entry)) {
+				currentGroup.source = entry.source;
+			}
+			// Keep the run link from whichever row carries it. The link is on every
+			// row a turn wrote, but a group can also hold rows from a direct edit
+			// made in the same second, and those have none.
+			if (!currentGroup.agent_run_id && entry.agent_run_id) {
+				currentGroup.agent_run_id = entry.agent_run_id;
+			}
+			if (!currentGroup.agent_owner_name && entry.agent_owner_name) {
+				currentGroup.agent_owner_name = entry.agent_owner_name;
+			}
+
 			currentGroup.changes.push({
 				field_name: entry.field_name,
+				resolved_field_name: entry.resolved_field_name,
 				old_value: entry.old_value,
 				new_value: entry.new_value,
 				resolved_old_value: entry.resolved_old_value,
@@ -84,11 +165,53 @@
 		return groups;
 	}
 
+	// Display name for a history group: internal user, portal customer, or
+	// System (system/integration actors have no stored reference).
+	function groupActorName(group) {
+		if (group.user_id && group.user_name) return group.user_name;
+		if (group.actor_kind === 'portal_customer') return group.portal_customer_name || 'Portal customer';
+		if (group.user_name) return group.user_name;
+		return 'System';
+	}
+
+	function groupActorEmail(group) {
+		if (group.user_id) return group.user_email;
+		if (group.actor_kind === 'portal_customer') return group.portal_customer_email;
+		return group.user_email;
+	}
+
 	// Approval-engine events are merged into the history feed server-side as
 	// rows with field_name="approval_<decision>" and new_value=comment. They
 	// render as a single line (no "old → new"), since there's no prior value.
 	function isApprovalEntry(fieldName) {
 		return typeof fieldName === 'string' && fieldName.startsWith('approval_');
+	}
+
+	// Merge and split rows name another ticket by id; the server resolves the
+	// key into resolved_new_value. They render as a single reference line
+	// instead of an "old → new" pair.
+	function isTicketReferenceEntry(fieldName) {
+		return fieldName === 'merged_into_item_id' || fieldName === 'merged_item_id' || fieldName === 'split_item_id';
+	}
+
+	// The server resolves custom-field and virtual-field keys to their
+	// configured label; fall back to the raw key for the canonical fields.
+	function fieldLabel(change) {
+		return change.resolved_field_name || formatFieldName(change.field_name);
+	}
+
+	// A workspace move stores the destination key in the new_value JSON and the
+	// source key in old_value. Render the two keys instead of the raw payload.
+	function workspaceMoveKeys(change) {
+		let newKey = '';
+		if (change.new_value) {
+			try {
+				newKey = JSON.parse(change.new_value)?.new_key || '';
+			} catch {
+				newKey = '';
+			}
+		}
+		return { oldKey: change.old_value || '', newKey: newKey || change.new_value || '' };
 	}
 
 	// Format field name for display
@@ -100,6 +223,9 @@
 			'diagram_created': 'diagram',
 			'diagram_updated': 'diagram',
 			'diagram_deleted': 'diagram removed',
+			'merged_into_item_id': 'merged into',
+			'merged_item_id': 'merged duplicate',
+			'split_item_id': 'split into',
 			'approval_requested': 'Approval requested',
 			'approval_approve': 'Approved',
 			'approval_reject': 'Rejected',
@@ -205,37 +331,82 @@
 					<div class="rail">
 						<div
 							class="avatar"
-							style="background-color: {getUserColor(group.user_name)};"
-							title={group.user_email || group.user_name}
+							style="background-color: {getUserColor(groupActorName(group))};"
+							title={groupActorEmail(group) || groupActorName(group)}
 						>
-							{getUserInitials(group.user_name)}
+							{getUserInitials(groupActorName(group))}
 						</div>
 						<div class="line"></div>
 					</div>
 					<div class="body">
 						<div class="header">
-							{#if group.is_agent}
-								<Tooltip content={agentTooltipContent(group)} placement="top">
-									<Bot class="w-3.5 h-3.5" style="color: var(--ds-text-subtle);" />
-								</Tooltip>
+							{#if group.is_agent || isAIChatAttributed(group)}
+								{#if isAIChatAttributed(group) && group.agent_run_id}
+									{@const runDetail = agentRunDetail(group)}
+									<Tooltip placement="top" contentClass="px-2 py-1.5 text-xs max-w-xs">
+										{#snippet tip()}
+											<div class="agent-detail">
+												<div class="agent-detail-title">{t('history.viaAIChat')}</div>
+												{#if runDetail}
+													{#if runDetail.model}
+														<div class="agent-detail-row">
+															<span>{t('history.model')}</span>
+															<span class="agent-detail-value">{runDetail.model}</span>
+														</div>
+													{/if}
+													{#if runDetail.tokens}
+														<div class="agent-detail-row">
+															<span>{t('history.tokens')}</span>
+															<span class="agent-detail-value">{runDetail.tokens.toLocaleString()}</span>
+														</div>
+													{/if}
+													<div class="agent-detail-row">
+														<span>{t('history.cost')}</span>
+														<span class="agent-detail-value">{runDetail.cost || t('history.costUnknown')}</span>
+													</div>
+												{/if}
+											</div>
+										{/snippet}
+										<span role="presentation" onmouseenter={() => loadRunTelemetry(group.agent_run_id)}>
+											<Bot class="w-3.5 h-3.5" style="color: var(--ds-text-subtle);" data-testid="item-history-agent-marker" />
+										</span>
+									</Tooltip>
+								{:else}
+									<Tooltip content={agentTooltipContent(group)} placement="top">
+										<Bot class="w-3.5 h-3.5" style="color: var(--ds-text-subtle);" data-testid="item-history-agent-marker" />
+									</Tooltip>
+								{/if}
 							{/if}
-							<span class="user">{group.user_name || 'Unknown'}</span>
+							<span class="user" data-testid="item-history-actor">{groupActorName(group)}</span>
+							{#if group.actor_kind === 'portal_customer'}
+								<span class="actor-badge" data-testid="item-history-portal-actor">portal</span>
+							{/if}
 							<span data-testid="item-history-time" class="time" title={formatHistoryTimestamp(group.changed_at, timezone)}>
 								{formatRelativeTime(group.changed_at)}
 							</span>
 						</div>
 						{#each group.changes as change}
+							{@const label = fieldLabel(change)}
 							<div class="change">
 								{#if isApprovalEntry(change.field_name)}
-									<span class="action">{formatFieldName(change.field_name)}</span>
+									<span class="action">{label}</span>
 									{#if change.new_value && change.new_value !== ''}
 										<span class="quote">"{formatValue(change.new_value, change.resolved_new_value)}"</span>
 									{/if}
+								{:else if change.field_name === 'workspace_move'}
+									{@const move = workspaceMoveKeys(change)}
+									<span class="action">moved workspace</span>
+									<span class="old">{move.oldKey}</span>
+									<span class="arrow">→</span>
+									<span class="new">{move.newKey}</span>
+								{:else if isTicketReferenceEntry(change.field_name)}
+									<span class="action">{label}</span>
+									<span class="new">{formatValue(change.new_value, change.resolved_new_value)}</span>
 								{:else if change.field_name === 'diagram_updated' && (change.old_value === null || change.old_value === undefined || change.old_value === '')}
 									<span class="action">updated</span>
 									<span class="new">{formatValue(change.new_value, change.resolved_new_value)}</span>
 								{:else}
-									<span class="action">changed {formatFieldName(change.field_name)}</span>
+									<span class="action">changed {label}</span>
 									<span class="old">{formatValue(change.old_value, change.resolved_old_value)}</span>
 									<span class="arrow">→</span>
 									<span class="new">{formatValue(change.new_value, change.resolved_new_value)}</span>
@@ -319,6 +490,16 @@
 		color: var(--ds-text);
 	}
 
+	.actor-badge {
+		font-size: 0.6875rem;
+		line-height: 1;
+		padding: 0.1875rem 0.375rem;
+		border-radius: 999px;
+		background: var(--ds-surface-hovered);
+		color: var(--ds-text-subtle);
+		white-space: nowrap;
+	}
+
 	.time {
 		font-size: 0.75rem;
 		color: var(--ds-text-subtlest);
@@ -356,5 +537,27 @@
 	.quote {
 		font-style: italic;
 		color: var(--ds-text);
+	}
+
+	/* Hover detail for an agent-authored change: which turn wrote it, and what
+	   it cost. Laid out as label/value rows so a long model id cannot push the
+	   numbers out of the popover. */
+	:global(.agent-detail) {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 11rem;
+	}
+	:global(.agent-detail-title) {
+		font-weight: 600;
+		margin-bottom: 2px;
+	}
+	:global(.agent-detail-row) {
+		display: flex;
+		justify-content: space-between;
+		gap: 0.75rem;
+	}
+	:global(.agent-detail-value) {
+		font-weight: 500;
 	}
 </style>

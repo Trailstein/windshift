@@ -1,13 +1,19 @@
 <script>
   import { onMount } from 'svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { api } from '../api.js';
-  import { Plus, Edit2, Trash2, PlugZap, RefreshCw } from '@lucide/svelte';
+  import { zammadConnections } from '../api/integrations.js';
+  import { statuses as statusesApi } from '../api/workflows.js';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Edit2 from '@lucide/svelte/icons/edit-2';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import PlugZap from '@lucide/svelte/icons/plug-zap';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Button from '../components/Button.svelte';
   import Modal from '../dialogs/Modal.svelte';
   import ModalHeader from '../dialogs/ModalHeader.svelte';
   import Input from '../components/Input.svelte';
   import Checkbox from '../components/Checkbox.svelte';
+  import WorkspacePicker from '../pickers/WorkspacePicker.svelte';
   import NativeSelect from '../components/NativeSelect.svelte';
   import FormField from '../components/FormField.svelte';
   import AlertBox from '../components/AlertBox.svelte';
@@ -19,7 +25,6 @@
   import { confirm } from '../composables/useConfirm.js';
 
   let connections = $state([]);
-  let workspaces = $state([]);
   let statuses = $state([]);
   let metadataByConnection = $state({});
   let loading = $state(true);
@@ -79,10 +84,9 @@
     loading = true;
     error = '';
     try {
-      [connections, workspaces, statuses] = await Promise.all([
-        api.zammadConnections.getAll(),
-        api.workspaces.getAll(),
-        api.statuses.getAll(),
+      [connections, statuses] = await Promise.all([
+        zammadConnections.getAll(),
+        statusesApi.getAll(),
       ]);
     } catch (err) {
       console.error('Failed to load Zammad settings:', err);
@@ -149,10 +153,10 @@
         if (editing) data.clear_completion_status = true;
       }
       if (editing) {
-        await api.zammadConnections.update(editing.id, data);
+        await zammadConnections.update(editing.id, data);
         successToast(t('zammad.connectionUpdated'));
       } else {
-        await api.zammadConnections.create(data);
+        await zammadConnections.create(data);
         successToast(t('zammad.connectionCreated'));
       }
       showModal = false;
@@ -168,7 +172,7 @@
   async function testConnection(connection) {
     testingId = connection.id;
     try {
-      const result = await api.zammadConnections.test(connection.id);
+      const result = await zammadConnections.test(connection.id);
       metadataByConnection = { ...metadataByConnection, [connection.id]: result.metadata };
       successToast(t('zammad.connectionTestSucceeded'));
       if (result.metadata?.group_catalog_verified === false) {
@@ -188,7 +192,7 @@
   async function refreshAllTickets() {
     refreshingAll = true;
     try {
-      const result = await api.zammadConnections.refreshAllTickets();
+      const result = await zammadConnections.refreshAllTickets();
       if (result.started) successToast(t('zammad.refreshAllTicketsStarted'));
       else warningToast(t('zammad.refreshAllTicketsAlreadyRunning'));
     } catch (err) {
@@ -209,7 +213,7 @@
     });
     if (!accepted) return;
     try {
-      await api.zammadConnections.delete(connection.id);
+      await zammadConnections.delete(connection.id);
       successToast(t('zammad.connectionDeleted'));
       await load();
     } catch (err) {
@@ -221,7 +225,7 @@
   async function startOAuth(connection) {
     authorizingId = connection.id;
     try {
-      const result = await api.zammadConnections.startOAuth(connection.id);
+      const result = await zammadConnections.startOAuth(connection.id);
       window.location.href = result.auth_url;
     } catch (err) {
       console.error('Failed to start Zammad OAuth authorization:', err);
@@ -249,12 +253,6 @@
   function oauthAuthorizationRequired(connection) {
     return connection.auth_method === 'oauth' &&
       (!connection.oauth_connected || connection.reauthorization_required);
-  }
-
-  function toggleWorkspace(id, checked) {
-    form.workspace_ids = checked
-      ? [...new Set([...form.workspace_ids, id])]
-      : form.workspace_ids.filter((workspaceId) => workspaceId !== id);
   }
 
   function toggleClosedState(id, checked) {
@@ -315,7 +313,7 @@
           {t('zammad.refreshAllTickets')}
         </Button>
         <!-- shortcut-guard-exempt: this secondary integration tab does not own a global add shortcut -->
-        <Button variant="primary" size="small" icon={Plus} onclick={openCreate}>
+        <Button variant="primary" size="small" icon={Plus} onclick={openCreate} dataTestid="zammad-connection-add">
           {t('zammad.addConnection')}
         </Button>
       </div>
@@ -330,9 +328,9 @@
     <EmptyState title={t('zammad.noConnections')} />
   {:else}
     <div class="space-y-3">
-      {#each connections as connection}
+      {#each connections as connection (connection.id)}
         {@const connectionAuthStatus = authStatus(connection)}
-        <div class="border rounded-lg p-4" style="border-color: var(--ds-border); background-color: var(--ds-surface-raised);">
+        <div class="border rounded-lg p-4" style="border-color: var(--ds-border); background-color: var(--ds-surface-raised);" data-testid={`zammad-connection-row-${connection.id}`}>
           <div class="flex items-center gap-4">
             <div class="flex-1 min-w-0">
               <div class="flex items-center gap-2">
@@ -356,8 +354,8 @@
                   {connection.oauth_connected || connection.reauthorization_required ? t('zammad.reauthorizeOAuth') : t('zammad.connectOAuth')}
                 </Button>
               {/if}
-              <Button variant="ghost" size="small" onclick={() => openEdit(connection)}><Edit2 class="w-4 h-4" /></Button>
-              <Button variant="danger-ghost" size="small" onclick={() => remove(connection)}><Trash2 class="w-4 h-4" /></Button>
+            <Button variant="ghost" size="small" title={`${t('common.edit')}: ${connection.name}`} onclick={() => openEdit(connection)} dataTestid={`zammad-connection-edit-${connection.id}`}><Edit2 class="w-4 h-4" /></Button>
+            <Button variant="danger-ghost" size="small" title={`${t('common.delete')}: ${connection.name}`} onclick={() => remove(connection)} dataTestid={`zammad-connection-delete-${connection.id}`}><Trash2 class="w-4 h-4" /></Button>
             </div>
           </div>
           {#if metadataByConnection[connection.id]}
@@ -383,9 +381,9 @@
 <Modal bind:isOpen={showModal}>
   <ModalHeader title={editing ? t('zammad.editConnection') : t('zammad.addConnection')} onclose={() => (showModal = false)} />
   <form onsubmit={(event) => { event.preventDefault(); save(); }} class="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
-    <FormField label={t('common.name')} required><Input bind:value={form.name} /></FormField>
-    <FormField label={t('zammad.slug')} required><Input bind:value={form.slug} placeholder="zammad-main" /></FormField>
-    <FormField label={t('zammad.baseUrl')} required><Input bind:value={form.base_url} placeholder="https://support.example.com" /></FormField>
+    <FormField label={t('common.name')} required><Input bind:value={form.name} dataTestid="zammad-connection-name" /></FormField>
+    <FormField label={t('zammad.slug')} required><Input bind:value={form.slug} placeholder="zammad-main" dataTestid="zammad-connection-slug" /></FormField>
+    <FormField label={t('zammad.baseUrl')} required><Input bind:value={form.base_url} placeholder="https://support.example.com" dataTestid="zammad-connection-base-url" /></FormField>
     {#if editing}
       <FormField label={t('zammad.authMethod')}>
         <p class="text-sm" style="color: var(--ds-text-subtle);">
@@ -433,11 +431,11 @@
       </FormField>
     {:else}
       <FormField label={t('zammad.apiToken')} required={!editing}>
-        <Input bind:value={form.api_token} type="password" placeholder={editing ? t('zammad.secretStored') : t('zammad.apiToken')} />
+        <Input bind:value={form.api_token} type="password" placeholder={editing ? t('zammad.secretStored') : t('zammad.apiToken')} dataTestid="zammad-connection-api-token" />
       </FormField>
     {/if}
     <FormField label={t('zammad.defaultCustomer')} required>
-      <Input bind:value={form.default_customer} placeholder="windshift@example.com" />
+      <Input bind:value={form.default_customer} placeholder="windshift@example.com" dataTestid="zammad-connection-default-customer" />
     </FormField>
     {#if editing && metadataByConnection[editing.id]?.groups?.length}
       <FormField label={t('zammad.defaultGroup')} required>
@@ -476,8 +474,8 @@
     {:else}
       <FormField label={t('zammad.defaultGroup')} required>
         <div class="grid grid-cols-[8rem_1fr] gap-2">
-          <Input bind:value={form.default_group_id} type="number" placeholder="7" />
-          <Input bind:value={form.default_group_name} placeholder="Support" />
+          <Input bind:value={form.default_group_id} type="number" placeholder="7" dataTestid="zammad-connection-default-group-id" />
+          <Input bind:value={form.default_group_name} placeholder="Support" dataTestid="zammad-connection-default-group-name" />
         </div>
       </FormField>
       <FormField label={t('zammad.allowedGroupIds')}>
@@ -489,7 +487,7 @@
       </FormField>
     {/if}
     <FormField label={t('zammad.correlationField')} required>
-      <Input bind:value={form.correlation_field} />
+      <Input bind:value={form.correlation_field} dataTestid="zammad-connection-correlation-field" />
       <p class="text-xs mt-1" style="color: var(--ds-text-subtle);">{t('zammad.correlationFieldHint')}</p>
     </FormField>
     <FormField label={t('zammad.completionStatus')}>
@@ -526,24 +524,18 @@
     <Checkbox id="zammad-global" bind:checked={form.applies_to_all_workspaces} label={t('zammad.allWorkspaces')} size="small" />
     {#if !form.applies_to_all_workspaces}
       <FormField label={t('zammad.allowedWorkspaces')} required>
-        <div class="space-y-2 max-h-40 overflow-y-auto border rounded p-3" style="border-color: var(--ds-border);">
-          {#each workspaces as workspace}
-            <Checkbox
-              id={`zammad-workspace-${workspace.id}`}
-              checked={form.workspace_ids.includes(workspace.id)}
-              onchange={(checked) => toggleWorkspace(workspace.id, checked)}
-              label={`${workspace.key} - ${workspace.name}`}
-              size="small"
-            />
-          {/each}
-        </div>
+        <WorkspacePicker
+          bind:value={form.workspace_ids}
+          id="zammad-workspaces"
+          optionTestid={(option) => `zammad-workspace-option-${option.value}`}
+        />
       </FormField>
     {/if}
     <Checkbox id="zammad-enabled" bind:checked={form.enabled} label={t('common.enabled')} size="small" />
 
     <div class="flex justify-end gap-2 pt-2">
       <Button variant="ghost" onclick={() => (showModal = false)}>{t('common.cancel')}</Button>
-      <Button variant="primary" type="submit" loading={saving} disabled={!form.name || !form.slug || !form.base_url || !form.default_customer || (form.auth_method === 'oauth' ? (!form.oauth_client_id || (!editing && !form.oauth_client_secret) || (editing && !form.has_oauth_client_secret && !form.oauth_client_secret)) : (!editing && !form.api_token)) || (!form.applies_to_all_workspaces && form.workspace_ids.length === 0)}>
+      <Button variant="primary" type="submit" loading={saving} disabled={!form.name || !form.slug || !form.base_url || !form.default_customer || (form.auth_method === 'oauth' ? (!form.oauth_client_id || (!editing && !form.oauth_client_secret) || (editing && !form.has_oauth_client_secret && !form.oauth_client_secret)) : (!editing && !form.api_token)) || (!form.applies_to_all_workspaces && form.workspace_ids.length === 0)} dataTestid="zammad-connection-submit">
         {editing ? t('common.update') : t('common.create')}
       </Button>
     </div>

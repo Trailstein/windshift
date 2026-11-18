@@ -9,8 +9,8 @@ import { buildQueryString } from './utils.js';
  * @property {string} [requirement_type]
  * @property {string} [status]
  * @property {number} [owner_id]
- * @property {'true'|'false'} [has_item_links]
- * @property {'true'|'false'} [has_test_links]
+ * @property {string} [has_item_links]
+ * @property {string} [has_test_links]
  * @property {string} [label_ids] comma-separated page label IDs
  * @property {number} [limit]
  * @property {number} [offset]
@@ -29,6 +29,14 @@ export const requirements = {
   },
 
   listKeys: (workspaceId) => fetchV2Data(`/workspaces/${workspaceId}/requirements/keys`),
+
+  listTree: (workspaceId) => fetchV2Data(`/workspaces/${workspaceId}/requirements/tree`),
+
+  move: (workspaceId, requirementNumber, body) =>
+    fetchV2Data(`/workspaces/${workspaceId}/requirements/${requirementNumber}/move`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   get: (workspaceId, requirementNumber) =>
     fetchV2Data(`/workspaces/${workspaceId}/requirements/${requirementNumber}`),

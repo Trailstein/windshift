@@ -6,23 +6,18 @@ import {
   resetAuthenticatedShellState,
   runAuthenticatedShellBootstrap,
 } from '../services/authenticatedShellBootstrap.js';
-import {
-  loadAuthenticatedShellUI,
-  refreshAuthenticatedShellUI,
-} from '../services/authenticatedShellUI.js';
-import {
-  activityStore,
-  authStore,
-  homepageStore,
-  permissionStore,
-  ssoStore,
-  workspaceDataStore,
-  workspacePermissions,
-  workspacesStore,
-} from '../stores';
+import { refreshAuthenticatedShellUI } from '../services/authenticatedShellUI.js';
+import { activityStore } from '../stores/activityStore.svelte.js';
+import { authStore } from '../stores/auth.svelte.js';
 import { capabilitiesStore } from '../stores/capabilities.svelte.js';
+import { homepageStore } from '../stores/homepageStore.svelte.js';
 import { startNotificationPoller, stopNotificationPoller } from '../stores/notifications.js';
+import { registerReferenceDataInvalidation } from '../stores/referenceDataInvalidation.js';
+import { onWorkItemRefresh } from '../stores/workItemRefresh.js';
+import { workspacesStore } from '../stores/workspaces.svelte.js';
 import { initDesktopFocusRefresh } from '../utils/desktopFocusRefresh.svelte.js';
+import { canUseDoubleSpaceShortcut } from '../utils/keyboardShortcuts.js';
+import { buildAuthenticatedShellTasks } from './authenticatedShellTasks.js';
 
 const DOUBLE_SPACE_THRESHOLD_MS = 300;
 const ADMIN_UI_REFRESH_DEBOUNCE_MS = 75;
@@ -76,34 +71,11 @@ export function useMainAppLifecycle({
 
     const user = authStore.currentUser;
     const userId = user?.id;
-    const criticalTasks = [
-      () => workspacesStore.load(),
-      () => permissionStore.loadAllPermissions(user),
-    ];
-    if (userId) {
-      criticalTasks.push(
-        () => permissionStore.loadUserPermissions(userId),
-        () => workspacePermissions.loadPermissions(userId)
-      );
-    }
-
-    const deferredTasks = [
-      () => workspacesStore.loadPersonalWorkspace(),
-      () => loadAuthenticatedShellUI(userId),
-      async () => {
-        if (ssoStore.checkForEmailVerificationPending()) {
-          onEmailVerificationChange(true);
-          return;
-        }
-
-        try {
-          const status = await ssoStore.getVerificationStatus();
-          onEmailVerificationChange(Boolean(status.configured && !status.email_verified));
-        } catch (error) {
-          console.warn('Failed to check email verification status:', error);
-        }
-      },
-    ];
+    const { criticalTasks, deferredTasks } = buildAuthenticatedShellTasks({
+      user,
+      userId,
+      onEmailVerificationChange,
+    });
 
     void runAuthenticatedShellBootstrap({
       userId,
@@ -128,14 +100,10 @@ export function useMainAppLifecycle({
     'keydown',
     (event) => {
       if (event.code !== 'Space') return;
-
-      const target = /** @type {HTMLElement} */ (event.target);
-      const isInInputField =
-        target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.contentEditable === 'true' ||
-        target.closest('[contenteditable="true"]');
-      if (isInInputField) return;
+      if (!canUseDoubleSpaceShortcut(event)) {
+        lastSpaceTime = 0;
+        return;
+      }
 
       const now = Date.now();
       if (now - lastSpaceTime < DOUBLE_SPACE_THRESHOLD_MS) onShowCommandPalette();
@@ -153,21 +121,23 @@ export function useMainAppLifecycle({
       }
       void workspacesStore.reload();
     };
-    const handleRefreshWorkspaceData = () => void workspaceDataStore.refresh();
-    const handleRefreshWorkItems = () => homepageStore.invalidateSnapshot();
+    // Successful reference-data mutations drop the caches they invalidated.
+    const unregisterReferenceDataInvalidation = registerReferenceDataInvalidation();
+    // The homepage only marks its snapshot stale here; the mounted Homepage
+    // component refreshes it. One coordinator owns the event so this is not a
+    // second independent listener.
+    const unsubscribeRefreshWorkItems = onWorkItemRefresh(() => homepageStore.invalidateSnapshot());
 
     window.addEventListener('show-create-modal', handleShowCreateModal);
     window.addEventListener(ADMIN_UI_MUTATION_EVENT, scheduleAdminUIRefresh);
     window.addEventListener('refresh-workspaces', handleRefreshWorkspaces);
-    window.addEventListener('refresh-workspace-data', handleRefreshWorkspaceData);
-    window.addEventListener('refresh-work-items', handleRefreshWorkItems);
 
     return () => {
       window.removeEventListener('show-create-modal', handleShowCreateModal);
       window.removeEventListener(ADMIN_UI_MUTATION_EVENT, scheduleAdminUIRefresh);
       window.removeEventListener('refresh-workspaces', handleRefreshWorkspaces);
-      window.removeEventListener('refresh-workspace-data', handleRefreshWorkspaceData);
-      window.removeEventListener('refresh-work-items', handleRefreshWorkItems);
+      unregisterReferenceDataInvalidation();
+      unsubscribeRefreshWorkItems();
       if (adminUIRefreshTimer) clearTimeout(adminUIRefreshTimer);
     };
   });

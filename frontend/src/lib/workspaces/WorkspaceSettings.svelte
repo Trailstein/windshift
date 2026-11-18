@@ -1,18 +1,28 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
-  import { api } from '../api.js';
+  import { workspaces } from '../api/workspaces.js';
+  import { time } from '../api/time.js';
   import { navigate } from '../router.js';
-  import { workspacePermissions, workspacesStore, currentWorkspace } from '../stores';
-  import { Trash2, AlertTriangle, Clock, Shield } from '@lucide/svelte';
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
+  import { workspacesStore, currentWorkspace } from '../stores/workspaces.svelte.js';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import Clock from '@lucide/svelte/icons/clock';
+  import Shield from '@lucide/svelte/icons/shield';
   import { moduleSettings } from '../stores/moduleSettings.js';
+  import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
+  import { buildDefaultViewOptions } from './defaultViewOptions.js';
   import WorkspaceConfigurationAssigner from './WorkspaceConfigurationAssigner.svelte';
   import WorkspaceConfigurationPreview from './WorkspaceConfigurationPreview.svelte';
   import WorkspaceSCMSettings from './WorkspaceSCMSettings.svelte';
+  import WorkspaceActionCredentials from './WorkspaceActionCredentials.svelte';
   import WorkspaceAgentBindings from './WorkspaceAgentBindings.svelte';
   import WorkspaceAgentSkills from './WorkspaceAgentSkills.svelte';
   import IssueSyncSettings from '../settings/IssueSyncSettings.svelte';
   import RecurrenceManager from '../settings/RecurrenceManager.svelte';
   import WorkspaceItemTemplates from './WorkspaceItemTemplates.svelte';
+import WorkspaceCannedResponses from './WorkspaceCannedResponses.svelte';
+  import ServiceLevels from '../features/sla/ServiceLevels.svelte';
   import Button from '../components/Button.svelte';
   import PageHeader from '../layout/PageHeader.svelte';
   import Input from '../components/Input.svelte';
@@ -21,7 +31,7 @@
   import AlertBox from '../components/AlertBox.svelte';
   import Toggle from '../components/Toggle.svelte';
   import Card from '../components/Card.svelte';
-  import { workspaceSettingsItems } from '../navigation/workspaceNavigation.js';
+  import { workspaceSettingsItems, workspaceSettingsSubtitleKeys } from '../navigation/workspaceNavigation.js';
   import { successToast, errorToast } from '../stores/toasts.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import DescriptionText from '../components/DescriptionText.svelte';
@@ -71,22 +81,19 @@
   const currentModule = $derived(
     workspaceSettingsItems.find((m) => m.id === activeTab) || workspaceSettingsItems[0]
   );
-  // Per-module page-header subtitle keys (id → i18n key).
-  const HEADER_SUBTITLE = {
-    general: 'workspaceSettings.headers.general',
-    categories: 'workspaceSettings.headers.categories',
-    members: 'workspaceSettings.headers.members',
-    configuration: 'workspaceSettings.headers.configuration',
-    'source-control': 'workspaceSettings.headers.sourceControl',
-    'coding-agents': 'workspaceSettings.headers.codingAgents',
-    'issue-sync': 'workspaceSettings.headers.issueSync',
-    recurrence: 'workspaceSettings.headers.recurrence',
-    templates: 'workspaceSettings.headers.templates',
-    danger: 'workspaceSettings.headers.danger',
-  };
 
   // Permission check for workspace admin
   const canAdmin = $derived(workspacePermissions.canAdminWorkspace(workspaceId));
+
+  // The default view must stay within the workspace's enabled views. The
+  // current value is always offered, even when settings drift out of sync.
+  $effect(() => {
+    if (workspaceId) viewSettingsStore.load(workspaceId, null);
+  });
+  const defaultViewOptions = $derived.by(() => {
+    const enabled = viewSettingsStore.enabledViewIds(workspaceId, null);
+    return buildDefaultViewOptions(enabled, formData.default_view, t);
+  });
 
   // MainApp renders one WorkspaceSettings instance for every
   // /workspaces/:id/settings/* view, so `workspaceId` changes under a mounted
@@ -150,7 +157,7 @@
 
   async function loadWorkspace(version) {
     try {
-      const loaded = await api.workspaces.get(workspaceId);
+      const loaded = await workspaces.get(workspaceId);
       // A newer workspace is already loading — its response owns the form.
       if (version !== workspaceLoadVersion) return;
       workspace = loaded;
@@ -175,7 +182,7 @@
 
   async function loadTimeProjects() {
     try {
-      timeProjects = await api.time.projects.getAll() || [];
+      timeProjects = await time.projects.getAll() || [];
     } catch (error) {
       console.error('Failed to load time projects:', error);
       timeProjects = [];
@@ -184,7 +191,7 @@
 
   async function loadTimeProjectCategories() {
     try {
-      timeProjectCategories = await api.time.projectCategories.getAll() || [];
+      timeProjectCategories = await time.projectCategories.getAll() || [];
     } catch (error) {
       console.error('Failed to load time project categories:', error);
       timeProjectCategories = [];
@@ -197,27 +204,44 @@
       return;
     }
 
+    // Workspace key format guard (personal workspaces only — the API rejects
+    // key changes for regular workspaces).
+    const normalizedKey = formData.key.trim().toUpperCase();
+    if (workspace?.is_personal) {
+      if (!/^[A-Z0-9]{2,10}$/.test(normalizedKey)) {
+        errorToast(t('workspaceSettings.invalidWorkspaceKey'));
+        return;
+      }
+    }
+
     // The workspace can change under the component while the request is in
     // flight, so pin what this save is about before awaiting. Effects then
     // split: what the server actually changed is applied unconditionally,
     // what describes the view is applied only if we are still on that target.
-    // The API treats the workspace key as immutable; PATCH rejects it.
+    // The key is editable only for personal workspaces; changes are sent so a
+    // rename re-renders the owner's item keys.
     const targetId = workspaceId;
     const { key: _key, ...patchFields } = formData;
+    /** @type {Record<string, unknown>} */
     const payload = {
       ...patchFields,
       time_project_id: formData.time_project_id ? parseInt(formData.time_project_id, 10) : null,
       time_project_categories: selectedTimeProjectCategories
     };
+    const keyChanged = workspace?.is_personal && normalizedKey !== (workspace.key || '').toUpperCase();
+    if (keyChanged) {
+      payload.key = normalizedKey;
+    }
 
     try {
       saving = true;
-      await api.workspaces.update(targetId, payload);
+      await workspaces.update(targetId, payload);
 
       // Update stores so sidebar dropdown reflects name/description changes immediately
       workspacesStore.updateWorkspace(targetId, {
         name: payload.name,
-        description: payload.description
+        description: payload.description,
+        ...(keyChanged ? { key: normalizedKey } : {})
       });
 
       if (targetId !== workspaceId) return;
@@ -256,7 +280,7 @@
     const targetName = workspace.name;
 
     try {
-      await api.workspaces.delete(targetId);
+      await workspaces.delete(targetId);
       workspacesStore.remove(targetId);
 
       if (targetId !== workspaceId) return;
@@ -288,7 +312,7 @@
     </div>
   </Card>
 {:else if !canAdmin}
-  <Card rounded="xl" shadow padding="loose">
+  <Card rounded="xl" shadow padding="loose" dataTestid="workspace-settings-access-denied">
     <div class="text-center py-8">
       <Shield class="w-12 h-12 mx-auto mb-4 text-ds-icon-warning" />
       <h2 class="text-lg font-semibold mb-2" style="color: var(--ds-text);">{t('workspaceSettings.accessDenied')}</h2>
@@ -303,7 +327,7 @@
     <PageHeader
       icon={currentModule?.icon}
       title={t(currentModule?.labelKey)}
-      subtitle={t(HEADER_SUBTITLE[activeTab])}
+      subtitle={t(workspaceSettingsSubtitleKeys[activeTab] || 'workspaceSettings.title')}
     />
 
     <div class="workspace-settings-content">
@@ -328,12 +352,14 @@
               label={t('workspaceSettings.workspaceKey')}
               id="workspace-key"
               placeholder={t('workspaceSettings.workspaceKeyPlaceholder')}
-              disabled
+              disabled={!workspace?.is_personal}
               dataTestid="workspace-key-input"
               bind:value={formData.key}
             />
             <DescriptionText>
-              {t('workspaceSettings.workspaceKeyImmutable')}
+              {workspace?.is_personal
+                ? t('workspaceSettings.workspaceKeyPersonalHint')
+                : t('workspaceSettings.workspaceKeyImmutable')}
             </DescriptionText>
           </div>
         </div>
@@ -366,14 +392,7 @@
           <SelectField
             label={t('workspaceSettings.defaultView')}
             id="workspace-view"
-            options={[
-            { value: 'board', label: t('workspaceSettings.views.board') },
-            { value: 'backlog', label: t('workspaceSettings.views.backlog') },
-            { value: 'list', label: t('workspaceSettings.views.list') },
-            { value: 'tree', label: t('workspaceSettings.views.tree') },
-            { value: 'map', label: t('workspaceSettings.views.map') },
-            { value: 'overview', label: t('workspaceSettings.views.overview') },
-            ]}
+            options={defaultViewOptions}
             bind:value={formData.default_view}
           />
           <DescriptionText>
@@ -512,6 +531,10 @@
         <!-- Issue Sync Settings -->
         <IssueSyncSettings {workspaceId} />
 
+    {:else if activeTab === 'action-credentials'}
+        <!-- Workspace-scoped action credentials (WI-1433) -->
+        <WorkspaceActionCredentials {workspaceId} />
+
     {:else if activeTab === 'recurrence'}
         <!-- Recurrence Rules -->
         <RecurrenceManager {workspaceId} />
@@ -519,6 +542,14 @@
     {:else if activeTab === 'templates'}
         <!-- Work item templates (WI-438) -->
         <WorkspaceItemTemplates {workspaceId} />
+
+    {:else if activeTab === 'canned-responses'}
+        <!-- Canned responses (WI-1138) -->
+        <WorkspaceCannedResponses {workspaceId} />
+
+    {:else if activeTab === 'service-levels'}
+        <!-- Service levels (SLA) -->
+        <ServiceLevels {workspaceId} />
 
     {:else if activeTab === 'danger'}
         <!-- Remove Workspace -->

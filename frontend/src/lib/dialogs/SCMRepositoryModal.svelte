@@ -1,7 +1,8 @@
 <script>
+  import FormField from '../components/FormField.svelte';
   import { onMount } from 'svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { api } from '../api.js';
+  import { itemSCMLinks } from '../api/scm.js';
   import EmptyState from '../components/EmptyState.svelte';
   import Label from '../components/Label.svelte';
   import BasePicker from '../pickers/BasePicker.svelte';
@@ -33,7 +34,7 @@
     loading = true;
     error = null;
     try {
-      repositories = (await api.itemSCMLinks.getRepositories(itemId)) || [];
+      repositories = (await itemSCMLinks.getRepositories(itemId)) || [];
       if (repositories.length === 1) selectedRepoId = repositories[0].id;
     } catch (loadError) {
       console.error('Failed to load repositories:', loadError);
@@ -65,6 +66,7 @@
       />
     {:else}
       <div>
+        <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-1.5">{t('scm.repository')}</Label>
         <BasePicker
           bind:value={selectedRepoId}
@@ -75,6 +77,7 @@
           getValue={(repo) => repo.id}
           getLabel={(repo) => `${repo.repository_name} (${repo.provider_name})`}
         />
+        </FormField>
       </div>
 
       {@render fields()}

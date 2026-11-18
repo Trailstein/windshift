@@ -4,6 +4,9 @@ export default {
     subtitle: 'Gérez vos espaces de travail et vos projets',
     workspace: 'Espace de travail',
     template: 'Modèle',
+    restricted: 'Restreint',
+    visibility: 'Visibilité',
+    open: 'Ouvert',
     workspaces_one: '{count} espace de travail',
     workspaces_other: '{count} espaces de travail',
     createWorkspace: 'Créer un espace de travail',
@@ -79,7 +82,7 @@ export default {
       failedToLoadCustomer: 'Échec du chargement du client',
       submissions: 'Soumissions',
       channels: 'Canaux',
-      noSubmissions: 'Aucune soumission pour le moment',
+      noSubmissions: 'Aucune soumission visible',
       noChannels: 'Aucun canal pour le moment',
     },
   },
@@ -171,6 +174,13 @@ export default {
     itemCreated: 'Élément créé avec succès',
     itemUpdated: 'Élément mis à jour avec succès',
     itemDeleted: 'Élément supprimé avec succès',
+    deleted: 'Cet élément a été supprimé.',
+    itemTypeChanged: "Type d'élément modifié",
+    subtasksCreated: '{count} sous-tâches créées',
+    subtasksCreated_one: '{count} sous-tâche créée',
+    subtasksCreated_other: '{count} sous-tâches créées',
+    noChildItemType: "Aucun type d'élément enfant disponible",
+    subtasksCreateFailed: 'Échec de la création des sous-tâches',
     assignedToYou: 'Attribué à vous',
     createdByYou: 'Créé par vous',
     recentlyViewed: 'Récemment consultés',
@@ -189,6 +199,8 @@ export default {
     agentRerunBusy: 'Exécution en cours',
     agentRerunTitle: 'Exécuter à nouveau l’agent sur cet élément',
     agentRerunFailed: 'Impossible de démarrer une nouvelle exécution',
+    agentRunning: 'Agent en cours…',
+    agentQueued: 'Agent en file d’attente…',
     agentReviewFlagTitle: 'Nécessite une révision humaine',
     agentReviewFlagBody: 'L’agent a rencontré une erreur lors de l’utilisation d’un outil et n’a pas pu la corriger. Son résultat peut être peu fiable.',
     created: 'Créé',
@@ -319,6 +331,14 @@ export default {
     copyWorkItem: 'Copier l’élément de travail',
     unwatchWorkItem: 'Ne plus suivre l’élément de travail',
     watchWorkItem: 'Suivre l’élément de travail',
+    watchers: 'Observateurs',
+    watchersEmpty: 'Personne ne suit encore cet élément.',
+    watcherAdd: 'Ajouter un observateur',
+    watcherRemove: 'Retirer l’observateur',
+    watcherYou: '(vous)',
+    watcherPickUser: 'Sélectionner un utilisateur à ajouter',
+    watchersAddFailed: 'Impossible d’ajouter l’observateur',
+    watchersRemoveFailed: 'Impossible de retirer l’observateur',
     noSubIssueTypes: 'Aucun type de sous-demande disponible',
     cannotCreateChildItems: 'Impossible de créer des éléments de travail enfants pour ce niveau d’élément.',
 
@@ -359,6 +379,7 @@ export default {
     clickToAddDescription: 'Cliquer pour ajouter une description',
     noDescriptionProvided: 'Aucune description fournie - cliquer pour en ajouter une',
     addLink: 'Ajouter un lien',
+    addPage: 'Ajouter une page',
     createChild: 'Créer un enfant',
     child: 'Enfant',
     attachFile: 'Joindre un fichier',
@@ -399,6 +420,7 @@ export default {
     labels: 'Étiquettes',
     addLabel: '+ Ajouter une étiquette',
     storyPoints: 'Story Points',
+    storyPointsChildRollup: '{points} points cumulés à partir de {count} éléments de travail enfants',
     project: 'Projet',
     clickToViewDetails: 'Cliquer pour afficher les détails de l’élément',
 
@@ -442,6 +464,15 @@ export default {
     newestFirst: 'Plus récents en premier',
     agentAuthored: 'Rédigé par un agent IA',
     agentOwnedBy: 'Agent IA détenu par {owner}',
+    addReaction: 'Ajouter une réaction',
+    reactionFailed: 'Impossible de mettre à jour la réaction',
+    reactedBy: '{reaction} par {names}',
+    reactionThumbsUp: 'Pouce levé',
+    reactionCheck: 'Terminé',
+    reactionEyes: 'Vu',
+    reactionHeart: 'Merci',
+    reactionLaugh: 'Rire',
+    reactionHooray: 'Bravo',
   },
 
   todo: {
@@ -456,6 +487,9 @@ export default {
     noPersonalTasks: 'Aucune tâche personnelle',
     addFirstTask: 'Ajoutez votre première tâche pour garder une trace de ce que vous devez faire.',
     ofPersonalTasksRemaining: '{count} sur {total} tâches personnelles restantes',
+        itemCount: '{count} éléments',
+        itemCount_one: '{count} élément',
+        itemCount_other: '{count} éléments',
     assignedToMe: 'Mes éléments attribués',
     noAssignedWork: 'Aucun travail assigné',
     assignedItemsWillAppear: 'Les éléments de travail qui vous sont assignés apparaîtront ici.',
@@ -471,6 +505,13 @@ export default {
     range30d: 'Les 30 derniers jours',
     range90d: 'Les 90 derniers jours',
     rangeAll: 'Tout le temps',
+    rangeNone: 'Aucun',
+  },
+
+  collectionHierarchy: {
+    selectLevel: 'Sélectionner le niveau hiérarchique',
+    levelN: 'Niveau {level}',
+    itemsCount: '{count} éléments',
   },
 
   collectionTree: {
@@ -491,6 +532,18 @@ export default {
   },
 
   collections: {
+    itemTypeLaneHint: 'Couloir {type}',
+    itemTypeLaneUnassignedHint: 'Éléments sans parent {type}',
+    itemTypeLaneUnassignedVisibleHint: 'Éléments sans parent {type} visible',
+    milestoneLaneHint: 'Couloir de jalon',
+    milestoneLaneUnassignedHint: 'Éléments sans jalon',
+    milestoneLaneHiddenCompletedHint: 'Cartes sur des jalons terminés',
+    milestoneLaneOpenFromCompletedHint: 'Tickets ouverts sur des jalons terminés',
+    milestoneLaneConfirmTitle: 'Supprimer des affectations de jalon ?',
+    milestoneLaneConfirmAssign: 'Déplacer cette carte ne conserve que {milestone} et supprime {milestones}.',
+    milestoneLaneConfirmUnassign: 'Déplacer cette carte vers Non affecté supprime {milestones}.',
+    milestoneLaneConfirmAction: 'Déplacer la carte',
+    milestoneWorkspaceMismatch: "Ce jalon appartient à un autre espace de travail. Créez ou déplacez d’abord la carte dans l’espace de travail du jalon.",
     // Page titles and headers
     title: 'Collections',
     subtitle: 'Requêtes et filtres enregistrés',
@@ -527,6 +580,8 @@ export default {
     saveAssociation: 'Enregistrer l’association',
     workspaceAssociationNote:
       'Un seul espace de travail peut être associé à la fois. Supprimer la sélection retransforme la collection en vue globale.',
+    categoryClearedOnAssociation:
+      'La catégorie sélectionnée sera effacée, car les catégories ne sont disponibles que pour les collections globales.',
     searchWorkspace: 'Rechercher un espace de travail...',
 
     // Categories
@@ -578,6 +633,28 @@ export default {
     map: 'Carte',
     roadmap: 'Feuille de route',
     publicBoard: 'Tableau public',
+    publish: 'Publier',
+
+    // Public board sharing dialog
+    publicBoardSharing: {
+      title: 'Partager le tableau public',
+      subtitle: 'Publiez cette collection sous forme de tableau Kanban en lecture seule.',
+      enable: 'Activer le partage public',
+      enableHint: 'Toute personne disposant du lien peut consulter le tableau sans se connecter.',
+      boardUrl: 'URL du tableau',
+      slugHint: 'Utilisez 3 à 64 lettres minuscules, chiffres et traits d’union.',
+      copyLink: 'Copier le lien public',
+      copied: 'Copié !',
+      openBoard: 'Ouvrir le tableau',
+      milestoneSwimlanes: 'Grouper les cartes par jalon',
+      milestoneSwimlanesHint:
+        'Les visiteurs voient des couloirs de jalons. Ils ne peuvent ni changer le regroupement ni déplacer les cartes.',
+      scopeNote:
+        'La requête de la collection doit inclure une portée workspaceKey. Vous devez être administrateur de chaque espace de travail référencé.',
+      save: 'Enregistrer le partage',
+      disable: 'Désactiver le partage',
+      saveError: 'Échec de l’enregistrement des paramètres de partage public.',
+    },
 
     // Roadmap view
     roadmapSettings: 'Paramètres de la feuille de route',
@@ -650,7 +727,7 @@ export default {
     queryColumn: 'Requête',
     created: 'Créé',
     actions: 'Actions',
-    public: 'Public',
+    public: 'Public', private: 'Privée', shared: 'Partagée',
     workspaceFilter: 'Filtre d’espace de travail',
     allWorkspaces: 'Tous les espaces de travail',
     noCollectionsTitle: 'Aucune collection trouvée.',
@@ -718,7 +795,7 @@ export default {
       configurationSets: 'Ensembles de configuration',
       sourceControl: 'Gestion du code source',
       codingAgents: 'Agents',
-      issueSync: 'Synchronisation des tickets',
+      issueSync: 'Synchronisation des demandes',
       recurrence: 'Récurrence',
       templates: 'Modèles',
       removeWorkspace: 'Supprimer l’espace de travail',
@@ -759,6 +836,8 @@ export default {
     workspaceKeyPlaceholder: 'ex. DEV, TEST, PROD',
     workspaceKeyHelp: 'Utilisé comme préfixe pour les éléments (ex. DEV-123). Lettres majuscules et chiffres uniquement.',
     workspaceKeyImmutable: 'Utilisé comme préfixe pour les éléments (ex. DEV-123). Non modifiable après la création.',
+    workspaceKeyPersonalHint: 'Utilisé comme préfixe pour les éléments (ex. P1-12). Les espaces personnels peuvent le modifier ; les clés des éléments changent en conséquence.',
+    invalidWorkspaceKey: 'La clé d\'espace doit compter de 2 à 10 lettres ou chiffres (A-Z, 0-9).',
     description: 'Description',
     descriptionPlaceholder: 'Description optionnelle pour cet espace de travail',
     defaultTimeProject: 'Projet de suivi du temps par défaut',
@@ -871,6 +950,14 @@ export default {
     uploadLogo: 'Téléverser le logo',
     logoRecommendation:
       'Recommandé : PNG ou SVG avec fond transparent. Hauteur maximale dans l’en-tête : 40-50px.',
+    lightLogo: 'Logo du mode clair',
+    darkLogo: 'Logo du mode sombre',
+    fullLogoLight: 'Logo complet (mode clair)',
+    fullLogoDark: 'Logo complet (mode sombre)',
+    fullLogoHelp:
+      "Logo large ou logotype utilisé dans la barre latérale développée lorsque la disposition est « Logo complet ».",
+    darkLogoFallback:
+      "Affiché en mode sombre. Utilise le logo du mode clair s'il est vide.",
   },
 
   issueSync: {

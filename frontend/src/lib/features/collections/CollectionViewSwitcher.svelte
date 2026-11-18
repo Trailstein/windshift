@@ -1,8 +1,21 @@
 <script>
   import { navigate } from '../../router.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { SquareKanban, Inbox, Settings, Globe } from '@lucide/svelte';
+  import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
+  import { collectionStore } from '../../stores/collectionContext.svelte.js';
+  import { authStore } from '../../stores/auth.svelte.js';
+  import SquareKanban from '@lucide/svelte/icons/square-kanban';
+  import Inbox from '@lucide/svelte/icons/inbox';
+  import Settings from '@lucide/svelte/icons/settings';
+  import Globe from '@lucide/svelte/icons/globe';
+  import ButtonGroup from '../../components/ButtonGroup.svelte';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { isSystemAdmin } from '../../stores/permissions.svelte.js';
+  import Modal from '../../dialogs/Modal.svelte';
+  import ModalHeader from '../../dialogs/ModalHeader.svelte';
+  import BoardSharingEditor from './BoardSharingEditor.svelte';
+  let showSharing = $state(false);
+  let savedSlug = $state(undefined);
 
   // Props
   let {
@@ -12,13 +25,29 @@
     publicSlug = null,
   } = $props();
 
-  // Configure view writes the workspace-default board configuration, which
-  // the backend gates to `workspace.admin` — hide the entry point for
-  // non-admins so they don't reach a page they can't save.
-  let canConfigure = $derived(workspacePermissions.canAdminWorkspace(workspaceId));
+  $effect(() => { collectionId; savedSlug = undefined; showSharing = false; });
+  const visibleSlug = $derived(savedSlug === undefined ? publicSlug : savedSlug);
 
-  // Styles use --ctx-* CSS vars cascaded from parent collection view
-  const containerStyle = 'background-color: var(--ctx-surface, var(--ds-background-neutral)); backdrop-filter: var(--ctx-backdrop, none);';
+  // Keep the enabled-views lookup warm; board/backlog hide when disabled.
+  $effect(() => {
+    if (workspaceId || collectionId) {
+      viewSettingsStore.load(workspaceId, collectionId);
+    }
+  });
+  const boardEnabled = $derived(viewSettingsStore.enabledViewIds(workspaceId, collectionId).includes('board'));
+  const backlogEnabled = $derived(viewSettingsStore.enabledViewIds(workspaceId, collectionId).includes('backlog'));
+
+  // Views follow collection-editing rights: the workspace-default context is
+  // workspace-admin territory, while a collection's views belong to whoever
+  // can edit the collection (its creator) — mirroring the backend gates.
+  const isCollectionCreator = $derived(Boolean(
+    collectionStore.boardCollection &&
+      authStore.currentUser?.id != null &&
+      String(collectionStore.boardCollection.created_by) === String(authStore.currentUser.id)
+  ));
+  let canConfigure = $derived(
+    collectionId ? isCollectionCreator : workspacePermissions.canAdminWorkspace(workspaceId)
+  );
 
   // Navigation functions
   function goToBoard() {
@@ -43,75 +72,71 @@
   }
 </script>
 
-<div class="flex rounded p-1" style={containerStyle}>
-  <!-- Board Button -->
-  <button
-    class="view-btn px-3 py-1.5 text-sm font-medium rounded transition-colors"
-    class:shadow-sm={activeView === 'board'}
-    class:active={activeView === 'board'}
-    onclick={activeView !== 'board' ? goToBoard : undefined}
-  >
-    <div class="flex items-center gap-2">
-      <SquareKanban class="w-4 h-4" />
-      {t('collections.board')}
-    </div>
-  </button>
+<ButtonGroup testid="board-view-switcher">
+  {#snippet children(segment)}
+    <!-- Board Button -->
+    {#if boardEnabled}
+      <button
+        class={segment}
+        data-active={activeView === 'board'}
+        aria-current={activeView === 'board' ? 'page' : undefined}
+        data-testid="switcher-view-board"
+        onclick={activeView !== 'board' ? goToBoard : undefined}
+      >
+        <SquareKanban class="w-4 h-4" />
+        {t('collections.board')}
+      </button>
+    {/if}
 
-  <!-- Backlog Button -->
-  <button
-    class="view-btn px-3 py-1.5 text-sm font-medium rounded transition-colors"
-    class:shadow-sm={activeView === 'backlog'}
-    class:active={activeView === 'backlog'}
-    onclick={activeView !== 'backlog' ? goToBacklog : undefined}
-  >
-    <div class="flex items-center gap-2">
-      <Inbox class="w-4 h-4" />
-      {t('collections.backlog')}
-    </div>
-  </button>
+    <!-- Backlog Button -->
+    {#if backlogEnabled}
+      <button
+        class={segment}
+        data-active={activeView === 'backlog'}
+        aria-current={activeView === 'backlog' ? 'page' : undefined}
+        data-testid="switcher-view-backlog"
+        onclick={activeView !== 'backlog' ? goToBacklog : undefined}
+      >
+        <Inbox class="w-4 h-4" />
+        {t('collections.backlog')}
+      </button>
+    {/if}
 
-  <!-- Configure Button -->
-  {#if canConfigure}
-    <button
-      class="view-btn px-3 py-1.5 text-sm font-medium rounded transition-colors"
-      class:shadow-sm={activeView === 'configure'}
-      class:active={activeView === 'configure'}
-      onclick={activeView !== 'configure' ? goToConfigure : undefined}
-    >
-      <div class="flex items-center gap-2">
+    <!-- Configure Button -->
+    {#if canConfigure}
+      <button
+        class={segment}
+        data-active={activeView === 'configure'}
+        aria-current={activeView === 'configure' ? 'page' : undefined}
+        data-testid="switcher-view-configure"
+        onclick={activeView !== 'configure' ? goToConfigure : undefined}
+      >
         <Settings class="w-4 h-4" />
         {t('collections.configure')}
-      </div>
-    </button>
-  {/if}
+      </button>
+    {/if}
 
-  {#if publicSlug}
-    <a
-      href="/board/{publicSlug}"
-      target="_blank"
-      rel="noopener noreferrer"
-      class="view-btn px-3 py-1.5 text-sm font-medium rounded transition-colors"
-      title={t('collections.publicBoard')}
-      onclick={(e) => { e.stopPropagation(); window.open(`/board/${publicSlug}`, '_blank'); e.preventDefault(); }}
-    >
-      <div class="flex items-center gap-2">
+    {#if collectionId && (isCollectionCreator || $isSystemAdmin)}
+      <button type="button" class={segment} data-testid="board-share" onclick={() => showSharing = true}><Globe class="w-4 h-4" />Share board</button>
+    {/if}
+    {#if visibleSlug}
+      <a
+        href="/board/{visibleSlug}"
+        target="_blank"
+        rel="noopener noreferrer"
+        class={segment}
+        title="Open shared board"
+      >
         <Globe class="w-4 h-4" />
-        {t('collections.publicBoard')}
-      </div>
-    </a>
-  {/if}
-</div>
+        Open shared board
+      </a>
+    {/if}
+  {/snippet}
+</ButtonGroup>
 
-<style>
-  .view-btn {
-    color: var(--ds-text);
-  }
-
-  .view-btn:hover:not(.active) {
-    background-color: var(--ctx-surface, var(--ds-background-neutral-hovered));
-  }
-
-  .view-btn.active {
-    background-color: var(--ctx-surface-raised, var(--ds-surface-raised));
-  }
-</style>
+{#if showSharing}
+  <Modal isOpen={true} onclose={() => showSharing = false} maxWidth="max-w-xl" closeOnBackdropClick={false}>
+    <ModalHeader title="Share board" onclose={() => showSharing = false} />
+    <div class="px-6 py-5"><BoardSharingEditor {collectionId} oncancel={() => showSharing = false} onsaved={(value, close) => { savedSlug = value.enabled && value.standalone_enabled && !value.revoked_at ? value.slug : null; if (close) showSharing = false; }} /></div>
+  </Modal>
+{/if}

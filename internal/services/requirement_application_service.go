@@ -14,6 +14,8 @@ type RequirementView struct {
 	Key             string `json:"key"`
 	PageTitle       string `json:"page_title"`
 	PageID          int    `json:"page_id"`
+	ParentID        *int   `json:"parent_id"`
+	Depth           int    `json:"depth"`
 	LinkedItemCount int    `json:"linked_item_count"`
 	LinkedTestCount int    `json:"linked_test_count"`
 	IsTestCovered   bool   `json:"is_test_covered"`
@@ -32,6 +34,7 @@ type RequirementKeyView struct {
 type RequirementApplicationService struct {
 	requirements *RequirementService
 	pages        *PageService
+	pageApp      *PageApplicationService
 	pageAuth     *PagePermissionService
 	workspaces   *repository.WorkspaceRepository
 	auditor      *logger.Auditor
@@ -41,6 +44,7 @@ type RequirementApplicationService struct {
 func NewRequirementApplicationService(
 	requirements *RequirementService,
 	pages *PageService,
+	pageApp *PageApplicationService,
 	pageAuth *PagePermissionService,
 	workspaces *repository.WorkspaceRepository,
 	auditor *logger.Auditor,
@@ -48,6 +52,7 @@ func NewRequirementApplicationService(
 	return &RequirementApplicationService{
 		requirements: requirements,
 		pages:        pages,
+		pageApp:      pageApp,
 		pageAuth:     pageAuth,
 		workspaces:   workspaces,
 		auditor:      auditor,
@@ -92,6 +97,17 @@ func (s *RequirementApplicationService) List(userID, workspaceID int, filter Req
 		views = append(views, requirementViewFromRow(row, workspaceKey))
 	}
 	return views, total, nil
+}
+
+// ListTree returns every visible requirement in a workspace, unpaginated, so
+// the registry can render the full requirement hierarchy. Ordering follows
+// requirement number; the caller derives the tree from parent_id.
+func (s *RequirementApplicationService) ListTree(userID, workspaceID int) ([]RequirementView, error) {
+	views, _, err := s.List(userID, workspaceID, RequirementListFilter{})
+	if err != nil {
+		return nil, err
+	}
+	return views, nil
 }
 
 // ListKeys returns visible requirement keys for navigation maps.
@@ -258,6 +274,59 @@ func (s *RequirementApplicationService) Update(actor AuditActor, workspaceID, nu
 	return view, nil
 }
 
+// MoveRequirementInput carries a requirement's new position in the
+// requirement tree. ParentID is the backing page of the new parent
+// requirement, or nil for the top level.
+type MoveRequirementInput struct {
+	ParentID      *int
+	PrevSiblingID *int
+	NextSiblingID *int
+}
+
+// Move reparents a requirement's backing page within the workspace after
+// page.edit on the requirement. Only requirement pages can be parents so the
+// registry tree stays self-contained; the page move service rejects cycles.
+func (s *RequirementApplicationService) Move(actor AuditActor, workspaceID, number int, in MoveRequirementInput) (*RequirementView, error) {
+	req, err := s.requirements.GetByWorkspaceAndNumber(workspaceID, number)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requirePageOp(actor.UserID, workspaceID, req.PageID, PageOpEdit); err != nil {
+		return nil, err
+	}
+	if in.ParentID != nil {
+		if *in.ParentID == req.PageID {
+			return nil, ErrRequirementMoveIntoSelf
+		}
+		if _, err := s.requirements.GetByPageID(*in.ParentID); err != nil {
+			if errors.Is(err, ErrRequirementNotFound) {
+				return nil, ErrRequirementParentNotRequirement
+			}
+			return nil, err
+		}
+	}
+	current, err := s.pages.GetByID(req.PageID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.pageApp.Move(actor, workspaceID, req.PageID, nil, in.ParentID, in.PrevSiblingID, in.NextSiblingID); err != nil {
+		return nil, err
+	}
+	if err := s.requirements.RecordParentChange(actor.UserID, req.ID, current.ParentID, in.ParentID); err != nil {
+		return nil, err
+	}
+	view, err := s.buildView(req)
+	if err != nil {
+		return nil, err
+	}
+	s.emitAudit(actor, logger.ActionRequirementUpdate, req.ID, view.Key, map[string]any{
+		"requirement_number": req.RequirementNumber,
+		"page_id":            req.PageID,
+		"parent_id":          in.ParentID,
+	})
+	return view, nil
+}
+
 // ListHistory returns metadata history when the caller can view the backing page.
 func (s *RequirementApplicationService) ListHistory(userID, workspaceID, number int) ([]models.RequirementHistoryEntry, error) {
 	req, err := s.requirements.GetByWorkspaceAndNumber(workspaceID, number)
@@ -288,6 +357,8 @@ func (s *RequirementApplicationService) buildView(req *models.Requirement) (*Req
 		Key:             models.FormatRequirementKey(workspaceKey, req.RequirementNumber),
 		PageTitle:       page.Title,
 		PageID:          req.PageID,
+		ParentID:        page.ParentID,
+		Depth:           page.Depth,
 		LinkedItemCount: counts.LinkedItemCount,
 		LinkedTestCount: counts.LinkedTestCount,
 		IsTestCovered:   counts.LinkedTestCount > 0,
@@ -300,6 +371,8 @@ func requirementViewFromRow(row repository.RequirementListRow, workspaceKey stri
 		Key:             models.FormatRequirementKey(workspaceKey, row.Requirement.RequirementNumber),
 		PageTitle:       row.PageTitle,
 		PageID:          row.Requirement.PageID,
+		ParentID:        row.PageParentID,
+		Depth:           row.PageDepth,
 		LinkedItemCount: row.LinkedItemCount,
 		LinkedTestCount: row.LinkedTestCount,
 		IsTestCovered:   row.LinkedTestCount > 0,

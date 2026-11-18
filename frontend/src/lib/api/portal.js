@@ -1,13 +1,16 @@
-import { fetchAPI } from './core.js';
+import { API_BASE, fetchAPI } from './core.js';
 import { createCrudClient } from './createCrudClient.js';
 
 // Portal Auth API (magic link authentication for portal customers)
 export const portalAuth = {
-  // Request a magic link email
-  requestMagicLink: (slug, email) =>
+  // Request a magic link email. `next` is an optional same-portal path the
+  // emailed verify link should return to after sign-in. `locale` is the portal
+  // UI's current locale; the server stores it once on first contact so the
+  // first email is already localized.
+  requestMagicLink: (slug, email, next, locale) =>
     fetchAPI(`/portal/${slug}/auth/request`, {
       method: 'POST',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, next, locale }),
     }),
 
   // Verify a magic link token (returns session on success)
@@ -16,6 +19,13 @@ export const portalAuth = {
 
   // Get current authenticated portal customer
   getCurrentCustomer: (slug) => fetchAPI(`/portal/${slug}/auth/me`),
+
+  // Update the authenticated customer's own language/timezone preferences.
+  updateCurrentCustomer: (slug, settings) =>
+    fetchAPI(`/portal/${slug}/auth/me`, {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }),
 
   // Logout portal customer
   logout: (slug) =>
@@ -77,8 +87,13 @@ export const portal = {
     }),
 
   /** Fetch one workspace page published through the portal knowledge base. */
-  getKnowledgeBasePage: (slug, pageId) =>
-    fetchAPI(`/portal/${slug}/knowledge-base/pages/${pageId}`),
+  getKnowledgeBasePage: (slug, pageId, source = '') =>
+    fetchAPI(
+      `/portal/${slug}/knowledge-base/pages/${pageId}${source ? `?source=${encodeURIComponent(source)}` : ''}`
+    ),
+
+  /** Browse listing of published knowledge-base pages (titles + hierarchy). */
+  listKnowledgeBasePages: (slug) => fetchAPI(`/portal/${slug}/knowledge-base/pages`),
 
   getMyRequests: (slug) => fetchAPI(`/portal/${slug}/my-requests`),
 
@@ -91,6 +106,23 @@ export const portal = {
       method: 'POST',
       body: JSON.stringify({ content }),
     }),
+
+  getRequestAttachments: (slug, itemId) =>
+    fetchAPI(`/portal/${slug}/requests/${itemId}/attachments`),
+
+  addRequestAttachment: (slug, itemId, file) => {
+    const body = new FormData();
+    body.append('file', file);
+    return fetchAPI(`/portal/${slug}/requests/${itemId}/attachments`, {
+      method: 'POST',
+      body,
+    });
+  },
+
+  // Session-authenticated download URL for one request attachment. Use as an
+  // anchor href; the portal cookie authorizes the GET.
+  requestAttachmentUrl: (slug, itemId, attachmentId) =>
+    `${API_BASE}/portal/${slug}/requests/${itemId}/attachments/${attachmentId}/download`,
 
   // Get request type fields (portal-authenticated)
   getRequestTypeFields: (slug, requestTypeId) =>
@@ -147,6 +179,16 @@ export const portalCustomers = {
       method: 'PUT',
       body: JSON.stringify({ customer_organisation_id: customerOrganisationId }),
     }),
+  deactivate: (id) =>
+    fetchAPI(`/portal-customers/${id}/deactivate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  activate: (id) =>
+    fetchAPI(`/portal-customers/${id}/activate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };
 
 // Contact Roles Management (requires customers.manage permission)
@@ -160,6 +202,13 @@ export const contactRoles = {
 export const customerOrganisations = {
   ...createCrudClient('/customer-organisations'),
   getContacts: (id) => fetchAPI(`/customer-organisations/${id}/contacts`),
-  getTickets: (id) => fetchAPI(`/customer-organisations/${id}/tickets`),
+  getTickets: (id, requestOptions = {}) =>
+    fetchAPI(`/customer-organisations/${id}/tickets`, requestOptions),
   getProjects: (id) => fetchAPI(`/customer-organisations/${id}/projects`),
+  // Portal request-sharing settings (WI-1139).
+  setRequestSharing: (id, data) =>
+    fetchAPI(`/customer-organisations/${id}/request-sharing`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
 };

@@ -1,5 +1,9 @@
 <script>
-  import { XCircle, CircleCheck, AlertTriangle, Info } from '@lucide/svelte';
+  import { overlayAnnouncement } from '../../utils/overlayScope.js';
+  import XCircle from '@lucide/svelte/icons/x-circle';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import Info from '@lucide/svelte/icons/info';
   import { toasts, removeToast } from '../../stores/toasts.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { portal } from '../../actions/portal.js';
@@ -101,6 +105,7 @@
        transient feedback and must never be buried by an open modal. -->
   <div
     use:portal
+    use:overlayAnnouncement
     class="fixed left-1/2 -translate-x-1/2 z-[110] flex flex-col items-center"
     style="
       top: max(3rem, calc(env(safe-area-inset-top, 0px) + 0.75rem));

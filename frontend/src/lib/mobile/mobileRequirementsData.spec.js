@@ -4,15 +4,13 @@ import {
   searchRequirementsAcrossWorkspaces,
 } from './mobileRequirementsData.js';
 
-vi.mock('../api.js', () => ({
-  api: {
-    requirements: {
-      list: vi.fn(),
-    },
+vi.mock('../api/requirements.js', () => ({
+  requirements: {
+    list: vi.fn(),
   },
 }));
 
-import { api } from '../api.js';
+import { requirements } from '../api/requirements.js';
 
 describe('requirementMatchesQuery', () => {
   it('matches key, title, and number case-insensitively', () => {
@@ -26,11 +24,11 @@ describe('requirementMatchesQuery', () => {
 
 describe('searchRequirementsAcrossWorkspaces', () => {
   beforeEach(() => {
-    vi.mocked(api.requirements.list).mockReset();
+    vi.mocked(requirements.list).mockReset();
   });
 
   it('returns capped cross-workspace matches', async () => {
-    vi.mocked(api.requirements.list).mockImplementation(async (workspaceId) => ({
+    vi.mocked(requirements.list).mockImplementation(async (workspaceId) => ({
       items: [
         { key: `WS${workspaceId}-DOC-1`, page_title: `Req ${workspaceId}`, requirement_number: 1 },
       ],
@@ -54,6 +52,6 @@ describe('searchRequirementsAcrossWorkspaces', () => {
   it('returns empty for blank query', async () => {
     const results = await searchRequirementsAcrossWorkspaces([{ id: 1, name: 'A' }], '   ');
     expect(results).toEqual([]);
-    expect(api.requirements.list).not.toHaveBeenCalled();
+    expect(requirements.list).not.toHaveBeenCalled();
   });
 });

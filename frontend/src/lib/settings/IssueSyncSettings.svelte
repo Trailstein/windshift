@@ -1,7 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { api } from '../api.js';
+  import { issueSync } from '../api/scm.js';
+  import { workspaces } from '../api/workspaces.js';
   import Button from '../components/Button.svelte';
   import Card from '../components/Card.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -11,7 +12,12 @@
   import Radio from '../components/Radio.svelte';
   import AlertBox from '../components/AlertBox.svelte';
   import Chip from '../components/Chip.svelte';
-  import { RefreshCw, Trash2, ExternalLink, Plus, X, Layers } from '@lucide/svelte';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Plus from '@lucide/svelte/icons/plus';
+  import X from '@lucide/svelte/icons/x';
+  import Layers from '@lucide/svelte/icons/layers';
   import { successToast, errorToast } from '../stores/toasts.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
@@ -65,7 +71,7 @@
   async function loadData() {
     loading = true;
     try {
-      const data = await loadIssueSyncPageData(api, workspaceDataStore, workspaceId);
+      const data = await loadIssueSyncPageData(workspaceDataStore, workspaceId);
       config = data.config;
       linkedRepos = data.linkedRepositories;
       itemTypes = data.itemTypes;
@@ -88,8 +94,8 @@
     if (!config) return;
     try {
       const [statusRes, itemsRes] = await Promise.all([
-        api.issueSync.getStatus(workspaceId),
-        api.issueSync.getItems(workspaceId),
+        issueSync.getStatus(workspaceId),
+        issueSync.getItems(workspaceId),
       ]);
       syncStatus = statusRes;
       syncedItems = itemsRes || [];
@@ -143,9 +149,9 @@
       };
 
       if (config) {
-        config = await api.issueSync.updateConfig(workspaceId, payload);
+        config = await issueSync.updateConfig(workspaceId, payload);
       } else {
-        config = await api.issueSync.createConfig(workspaceId, payload);
+        config = await issueSync.createConfig(workspaceId, payload);
       }
       if (config) populateForm(config);
       successToast(t('issueSync.saved'));
@@ -160,7 +166,7 @@
     const confirmed = await confirm(t('issueSync.confirmDelete'));
     if (!confirmed) return;
     try {
-      await api.issueSync.deleteConfig(workspaceId);
+      await issueSync.deleteConfig(workspaceId);
       config = null;
       formData = {
         workspace_repository_id: 0,
@@ -187,7 +193,7 @@
   async function triggerSync() {
     syncing = true;
     try {
-      await api.issueSync.triggerSync(workspaceId);
+      await issueSync.triggerSync(workspaceId);
       successToast(t('issueSync.syncTriggered'));
       // Reload status after a brief delay
       setTimeout(async () => {
@@ -236,7 +242,7 @@
   $effect(() => {
     const itemTypeId = formData.default_item_type_id;
     loadingStatuses = true;
-    api.workspaces.getStatuses(workspaceId, itemTypeId).then(res => {
+    workspaces.getStatuses(workspaceId, itemTypeId).then(res => {
       statuses = res || [];
     }).catch(() => {
       statuses = [];
@@ -415,7 +421,7 @@
               value={mode}
               checked={formData.label_sync_mode === mode}
               onchange={() => formData.label_sync_mode = mode}
-              class="accent-blue-600"
+              class="accent-[var(--ds-interactive)]"
             />
             <span class="text-sm" style="color: var(--ds-text);">{t(`issueSync.labelMode${mode.charAt(0).toUpperCase() + mode.slice(1)}`)}</span>
           </label>
@@ -436,7 +442,8 @@
           class="flex-1 px-3 py-1.5 rounded-md border text-sm"
           style="background: var(--ds-surface); color: var(--ds-text); border-color: var(--ds-border);"
         />
-        <Button size="sm" onclick={addFilterLabel}>
+        <!-- shortcut-guard-exempt: Adds the adjacent label; Enter in that input performs the same action. -->
+        <Button size="sm" title={`${t('common.add')}: ${t('issueSync.filterLabels')}`} onclick={addFilterLabel}>
           <Plus class="w-4 h-4" />
         </Button>
       </div>
@@ -479,7 +486,8 @@
           placeholder={t('issueSync.windshiftUser')}
           workspaceId={workspaceId}
         />
-        <Button size="sm" onclick={addAssigneeMapping} disabled={!newAssigneeGH || !newAssigneeWS}>
+        <!-- shortcut-guard-exempt: Contextual mapping-row action; a global Add shortcut would conflict with filter labels. -->
+        <Button size="sm" title={`${t('common.add')}: ${t('common.assignee')}`} onclick={addAssigneeMapping} disabled={!newAssigneeGH || !newAssigneeWS}>
           <Plus class="w-4 h-4" />
         </Button>
       </div>

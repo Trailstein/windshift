@@ -61,6 +61,7 @@ export default {
       transitionItem: 'نقل العنصر',
       roundRobinAssign: 'تعيين بالتناوب',
       createMilestone: 'إنشاء معلم',
+      executeScript: 'تشغيل البرنامج النصي',
     },
 
     aiUpdated: 'تم تحديث الإجراء بواسطة الذكاء الاصطناعي',
@@ -89,14 +90,14 @@ export default {
       commentPlaceholder: 'أدخل نص التعليق. استخدم {{item.title}} للمتغيرات.',
       privateComment: 'تعليق خاص (داخلي فقط)',
       fieldToCheck: 'الحقل للتحقق',
-      operator: 'المشغّل',
+      operator: 'المعامل',
       compareValue: 'قيمة المقارنة',
       private: 'خاص',
       triggerType: 'نوع المشغّل',
       fromStatus: 'من الحالة',
       toStatus: 'إلى الحالة',
       anyStatus: 'أي حالة',
-      recipientType: 'المستلم',
+      recipientType: 'نوع المستلم',
       notifyMessage: 'الرسالة',
       notifyPlaceholder: 'أدخل الرسالة. استخدم {{item.title}} للمتغيرات.',
       includeLink: 'تضمين رابط للعنصر',
@@ -165,6 +166,7 @@ export default {
       completed: 'مكتمل',
       failed: 'فشل',
       skipped: 'تم تخطيه',
+      reconciliationRequired: 'مطلوب تسوية',
       startedAt: 'بدأ في',
       completedAt: 'اكتمل في',
       error: 'خطأ',
@@ -174,6 +176,8 @@ export default {
 
     // Execution trace
     trace: {
+      apiCalls: 'استدعاءات API',
+      consoleTruncated: 'تم اقتطاع مخرجات وحدة التحكم',
       title: 'تفاصيل التنفيذ',
       noSteps: 'لم يتم تسجيل خطوات التنفيذ',
       setStatus: 'تم تغيير الحالة من "{from}" إلى "{to}"',

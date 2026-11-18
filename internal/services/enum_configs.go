@@ -9,6 +9,7 @@ import (
 
 	"windshift/internal/constants"
 	"windshift/internal/database"
+	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/repository"
 )
@@ -88,10 +89,10 @@ func NewStatusCategoryConfig() EnumConfig {
 				[]any{c.Name, c.Color, c.Description, c.IsDefault, c.IsCompleted, now}
 		},
 
-		AuditActionCreate: "status_category.create",
-		AuditActionUpdate: "status_category.update",
-		AuditActionDelete: "status_category.delete",
-		AuditResourceType: "status_category",
+		AuditActionCreate: logger.ActionStatusCategoryCreate,
+		AuditActionUpdate: logger.ActionStatusCategoryUpdate,
+		AuditActionDelete: logger.ActionStatusCategoryDelete,
+		AuditResourceType: logger.ResourceStatusCategory,
 	}
 }
 
@@ -174,10 +175,10 @@ func NewHierarchyLevelConfig() EnumConfig {
 				[]any{h.Level, h.Name, h.Description, now}
 		},
 
-		AuditActionCreate: "hierarchy_level.create",
-		AuditActionUpdate: "hierarchy_level.update",
-		AuditActionDelete: "hierarchy_level.delete",
-		AuditResourceType: "hierarchy_level",
+		AuditActionCreate: logger.ActionHierarchyLevelCreate,
+		AuditActionUpdate: logger.ActionHierarchyLevelUpdate,
+		AuditActionDelete: logger.ActionHierarchyLevelDelete,
+		AuditResourceType: logger.ResourceHierarchyLevel,
 	}
 }
 
@@ -186,13 +187,13 @@ func NewContactRoleConfig() EnumConfig {
 	return EnumConfig{
 		TableName:      "contact_roles",
 		EntityName:     "Contact role",
-		SelectColumns:  "id, name, description, is_system, created_at",
-		DefaultOrderBy: "is_system DESC, name ASC",
+		SelectColumns:  "id, name, description, is_system, sort_order, created_at",
+		DefaultOrderBy: "is_system DESC, sort_order ASC, name ASC",
 
 		ScanRow: func(rows *sql.Rows) (EnumEntity, error) {
 			var c models.ContactRole
 			var createdAtStr string
-			err := rows.Scan(&c.ID, &c.Name, &c.Description, &c.IsSystem, &createdAtStr)
+			err := rows.Scan(&c.ID, &c.Name, &c.Description, &c.IsSystem, &c.SortOrder, &createdAtStr)
 			if err == nil {
 				c.CreatedAt = ParseTimestamp(createdAtStr)
 			}
@@ -202,7 +203,7 @@ func NewContactRoleConfig() EnumConfig {
 		ScanSingleRow: func(row *sql.Row) (EnumEntity, error) {
 			var c models.ContactRole
 			var createdAtStr string
-			err := row.Scan(&c.ID, &c.Name, &c.Description, &c.IsSystem, &createdAtStr)
+			err := row.Scan(&c.ID, &c.Name, &c.Description, &c.IsSystem, &c.SortOrder, &createdAtStr)
 			if err == nil {
 				c.CreatedAt = ParseTimestamp(createdAtStr)
 			}
@@ -235,21 +236,21 @@ func NewContactRoleConfig() EnumConfig {
 		InsertArgs: func(entity any, now time.Time) (string, string, []any) {
 			c := entity.(*models.ContactRole) //nolint:errcheck // type assertion is safe here
 			// Force is_system to false for user-created roles
-			return "name, description, is_system, created_at",
-				"?, ?, false, ?",
-				[]any{c.Name, c.Description, now}
+			return "name, description, is_system, sort_order, created_at",
+				"?, ?, false, ?, ?",
+				[]any{c.Name, c.Description, c.SortOrder, now}
 		},
 
 		UpdateArgs: func(entity any, now time.Time) (string, []any) {
 			c := entity.(*models.ContactRole) //nolint:errcheck // type assertion is safe here
-			return "name = ?, description = ?",
-				[]any{c.Name, c.Description}
+			return "name = ?, description = ?, sort_order = ?",
+				[]any{c.Name, c.Description, c.SortOrder}
 		},
 
-		AuditActionCreate: "contact_role.create",
-		AuditActionUpdate: "contact_role.update",
-		AuditActionDelete: "contact_role.delete",
-		AuditResourceType: "contact_role",
+		AuditActionCreate: logger.ActionContactRoleCreate,
+		AuditActionUpdate: logger.ActionContactRoleUpdate,
+		AuditActionDelete: logger.ActionContactRoleDelete,
+		AuditResourceType: logger.ResourceContactRole,
 	}
 }
 

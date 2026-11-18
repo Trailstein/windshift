@@ -1,14 +1,18 @@
 <script>
   import { onMount } from 'svelte';
   import { currentRoute, navigate } from '../../router.js';
-  import { api } from '../../api.js';
-  import { ArrowLeft, Save, X, Plus, Trash2 } from '@lucide/svelte';
-  import Button from '../../components/Button.svelte';
+  import { statusCategories as statusCategoriesApi, statuses as statusesApi, workflows } from '../../api/workflows.js';
+  import Save from '@lucide/svelte/icons/save';
+  import X from '@lucide/svelte/icons/x';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import BackButton from '../../components/BackButton.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
 
   let workflow = $state(null);
   let statuses = $state([]);
+  let statusCategories = $state([]);
   let loading = $state(true);
   let loadingFlow = $state(false);
   let SvelteFlowDesigner = $state(null);
@@ -26,14 +30,16 @@
     try {
       loading = true;
       
-      // Load workflow and statuses in parallel
-      const [workflowData, statusesData] = await Promise.all([
-        api.workflows.get(workflowId),
-        api.statuses.getAll()
+      // Load workflow, statuses, and status categories in parallel
+      const [workflowData, statusesData, categoriesData] = await Promise.all([
+        workflows.get(workflowId),
+        statusesApi.getAll(),
+        statusCategoriesApi.getAll()
       ]);
       
       workflow = workflowData;
       statuses = statusesData || [];
+      statusCategories = categoriesData || [];
       
     } catch (error) {
       console.error('Failed to load workflow data:', error);
@@ -58,12 +64,13 @@
   }
 
   async function handleSave(allTransitions) {
-    try {
-      await api.workflows.updateTransitions(workflow.id, allTransitions);
-      navigate('/admin/workflows');
-    } catch (error) {
-      throw error;
-    }
+    // Return the persisted transitions so the designer can bind screens staged
+    // on edges that did not have a row id before this save.
+    return workflows.updateTransitions(workflow.id, allTransitions);
+  }
+
+  function handleSaved() {
+    navigate('/admin/workflows');
   }
 
   function handleCancel() {
@@ -78,13 +85,10 @@
     <div class="max-w-full px-6 py-4">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-4">
-          <Button
-            variant="default"
-            icon={ArrowLeft}
+          <BackButton
             onclick={() => navigate('/admin/workflows')}
-          >
-            {t('workflows.backToWorkflows')}
-          </Button>
+            label={t('workflows.backToWorkflows')}
+          />
           <div>
             <h1 class="text-xl font-medium" style="color: var(--ds-text);">
               {workflow?.name || t('nav.loading')} - {t('workflows.workflowDesigner')}
@@ -111,7 +115,9 @@
       <SvelteFlowDesigner
         {workflow}
         {statuses}
+        {statusCategories}
         onSave={handleSave}
+        onSaved={handleSaved}
         onCancel={handleCancel}
       />
     </div>

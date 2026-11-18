@@ -1,5 +1,10 @@
 <script>
-  import { Link2, Trash2, Plus, GripVertical, FileText, ClipboardList } from '@lucide/svelte';
+  import Link2 from '@lucide/svelte/icons/link-2';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Plus from '@lucide/svelte/icons/plus';
+  import GripVertical from '@lucide/svelte/icons/grip-vertical';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import ClipboardList from '@lucide/svelte/icons/clipboard-list';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
   import Button from '../../components/Button.svelte';
   import LinkComponent from '../../components/Link.svelte';
@@ -7,13 +12,16 @@
   import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
   import { attachClosestEdge, extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
   import DropIndicator from '../../layout/DropIndicator.svelte';
-  import { api } from '../../api.js';
+  import { items } from '../../api/items.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import ItemKey from './ItemKey.svelte';
+  import ItemKey from '../../components/ItemKey.svelte';
   import StatusBadge from '../../components/StatusBadge.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
   import { buildRequirementKeyByPageId, pageHref } from '../requirements/requirementKeyMap.js';
   import { linkTypeDisplayValue } from '../../utils/systemLabels.js';
+  import ItemStatusPicker from '../../pickers/ItemStatusPicker.svelte';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { errorToast } from '../../stores/toasts.svelte.js';
 
   let {
     item,
@@ -35,6 +43,7 @@
     onremovelink = undefined,
     onshowlinkmodal = undefined,
     onreorderchildren = undefined,
+    onstatuschanged = undefined,
   } = $props();
 
   const TEST_LINK_TYPE_ID = 1;
@@ -95,7 +104,7 @@
   function handleLinkClick(event, linkedItemType, linkedItemId, linkedItemWorkspaceId, linkedItemHref) {
     if (linkedItemType === 'test_case') {
       event.preventDefault();
-      onviewtestcase?.({ testCaseId: linkedItemId });
+      onviewtestcase?.({ testCaseId: linkedItemId, workspaceId: linkedItemWorkspaceId });
       return;
     }
 
@@ -117,6 +126,25 @@
 
   function handleShowLinkModal(preselectLinkTypeId = null) {
     onshowlinkmodal?.({ preselectLinkTypeId });
+  }
+
+  // Rows with a status transition in flight; their picker stays locked until
+  // the refreshed list arrives.
+  let pendingStatusItemIds = $state(new Set());
+
+  async function changeStatus(rowItemId, statusId, kind) {
+    if (pendingStatusItemIds.has(rowItemId)) return;
+    pendingStatusItemIds = new Set(pendingStatusItemIds).add(rowItemId);
+    try {
+      await items.transition(rowItemId, statusId);
+      await onstatuschanged?.({ itemId: rowItemId, kind });
+    } catch (error) {
+      errorToast(t('dialogs.alerts.failedToUpdate', { error: `status: ${error.message || error}` }));
+    } finally {
+      const next = new Set(pendingStatusItemIds);
+      next.delete(rowItemId);
+      pendingStatusItemIds = next;
+    }
   }
 
   // Drag and drop state for child items
@@ -257,7 +285,7 @@
         }
       }
 
-      await api.items.updateFracIndex(draggedItem.id, {
+      await items.updateFracIndex(draggedItem.id, {
         previous_item_id: prevItemId,
         next_item_id: nextItemId
       });
@@ -280,6 +308,24 @@
   });
 </script>
 
+<!-- Linked and child items can live in another workspace, so the edit
+     permission and status options follow the row's own workspace. -->
+{#snippet statusControl(rowItemId, rowWorkspaceId, statusId, statusName, statusBuiltinKey, statusColor, kind)}
+  {#if statusId && rowWorkspaceId}
+    <span data-testid="{kind}-status">
+      <ItemStatusPicker
+        workspaceId={rowWorkspaceId}
+        {statusId}
+        {statusName}
+        {statusBuiltinKey}
+        {statusColor}
+        canEdit={workspacePermissions.canEdit(rowWorkspaceId) && !pendingStatusItemIds.has(rowItemId)}
+        onselect={(nextStatusId) => changeStatus(rowItemId, nextStatusId, kind)}
+      />
+    </span>
+  {/if}
+{/snippet}
+
 <!-- Links Section (work items, test cases, assets) -->
 {#if workItemLinks.length > 0}
   <div class="mt-6">
@@ -288,7 +334,7 @@
       <div class="flex items-center justify-between mb-4">
         <div class="flex items-center gap-2">
           <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-          <h3 class="text-sm font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle); font-size: 11px;">{t('items.linkedItems')}</h3>
+          <h3 class="ds-text-metadata font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle);">{t('items.linkedItems')}</h3>
         </div>
         <button
           type="button"
@@ -328,6 +374,7 @@
           {@const linkedItemTypeColor = isCurrentSource ? link.target_item_type_color : link.source_item_type_color}
           {@const linkedItemStatusName = isCurrentSource ? link.target_status_name : link.source_status_name}
           {@const linkedItemStatusColor = isCurrentSource ? link.target_status_color : link.source_status_color}
+          {@const linkedItemStatusId = isCurrentSource ? link.target_status_id : link.source_status_id}
           {@const linkTypeName = linkTypeDisplayValue(link, linkTypes)}
           {@const linkTypeLabel = getLinkLabel(link)}
           {@const linkTypeColor = link.link_type_color || 'var(--ds-text-subtle)'}
@@ -356,6 +403,7 @@
               <!-- Item title -->
               <LinkComponent
                 href={linkedItemHref}
+                data-testid="linked-item-title"
                 class="text-sm hover:text-ds-text-link cursor-pointer truncate"
                 onClick={(event) => handleLinkClick(event, linkedItemType, linkedItemId, linkedItemWorkspaceId, linkedItemHref)}
                 style="color: var(--ds-text);"
@@ -380,7 +428,9 @@
                   {linkTypeLabel}
                 </span>
               {/if}
-              {#if linkedItemStatusName}
+              {#if linkedItemType === 'item'}
+                {@render statusControl(linkedItemId, linkedItemWorkspaceId, linkedItemStatusId, linkedItemStatusName, '', linkedItemStatusColor, 'linked-item')}
+              {:else if linkedItemStatusName}
                 <StatusBadge
                   status={{ label: linkedItemStatusName, categoryColor: linkedItemStatusColor }}
                   uppercase={false}
@@ -412,7 +462,7 @@
       <div class="flex items-center justify-between mb-4">
         <div class="flex items-center gap-2">
           <GroupIcon class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-          <h3 class="text-sm font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle); font-size: 11px;">{group.title}</h3>
+          <h3 class="ds-text-metadata font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle);">{group.title}</h3>
         </div>
         {#if group.linkTypeId != null}
           <button
@@ -505,7 +555,7 @@
     <div class="pt-2">
       <div class="flex items-center gap-2 mb-4">
         <FileText class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-        <h3 class="text-sm font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle); font-size: 11px;">{t('items.childWorkItems')}</h3>
+        <h3 class="ds-text-metadata font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle);">{t('items.childWorkItems')}</h3>
       </div>
 
       {#if loadingChildItems}
@@ -550,15 +600,9 @@
                   {childItem.title}
                 </LinkComponent>
               </div>
-              <!-- Right side: status badge -->
+              <!-- Right side: status picker -->
               <div class="flex items-center gap-2 flex-shrink-0">
-                {#if childItem.status_name}
-                  <StatusBadge
-                    status={{ label: childItem.status_name, categoryColor: childItem.status_color }}
-                    uppercase={false}
-                    showDot={false}
-                  />
-                {/if}
+                {@render statusControl(childItem.id, childItem.workspace_id || workspaceId, childItem.status_id, childItem.status_name, childItem.status_builtin_key, childItem.status_color, 'child-item')}
               </div>
             </div>
           {/each}

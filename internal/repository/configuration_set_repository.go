@@ -13,6 +13,12 @@ import (
 	"windshift/internal/utils"
 )
 
+// FallbackScreenID is the absolute worst-case screen used when neither the
+// assigned nor the default configuration set resolves a screen for a mode. It
+// points at the full edit/view screen, which carries more fields than the lean
+// create screen, so an unresolved mode never hides data.
+const FallbackScreenID = 1
+
 // ConfigurationSetRepository provides data access methods for configuration sets
 type ConfigurationSetRepository struct {
 	db database.Database
@@ -164,7 +170,7 @@ func (r *ConfigurationSetRepository) findByIDBasic(id int) (*models.Configuratio
 	var approvalSetName sql.NullString
 
 	query := fmt.Sprintf(`
-		SELECT cs.id, COALESCE(cs.builtin_key, ''), cs.name, cs.description, cs.is_default, cs.differentiate_by_item_type, cs.workflow_id,
+		SELECT cs.id, COALESCE(cs.builtin_key, ''), cs.name, COALESCE(cs.description, ''), cs.is_default, cs.differentiate_by_item_type, cs.workflow_id,
 		       cs.default_item_type_id, cs.condition_set_id, cs.approval_set_id,
 		       %s,
 		       cs.created_at, cs.updated_at,
@@ -235,7 +241,7 @@ func (r *ConfigurationSetRepository) List(page, limit int, search string) ([]mod
 	// Build data query with pagination
 	offset := (page - 1) * limit
 	query := fmt.Sprintf(`
-		SELECT cs.id, COALESCE(cs.builtin_key, ''), cs.name, cs.description, cs.is_default, cs.differentiate_by_item_type, cs.workflow_id,
+		SELECT cs.id, COALESCE(cs.builtin_key, ''), cs.name, COALESCE(cs.description, ''), cs.is_default, cs.differentiate_by_item_type, cs.workflow_id,
 		       cs.default_item_type_id, cs.condition_set_id, cs.approval_set_id,
 		       %s,
 		       cs.created_at, cs.updated_at,
@@ -299,15 +305,20 @@ func (r *ConfigurationSetRepository) List(page, limit int, search string) ([]mod
 		cs.ConditionSetID = utils.NullInt64ToPtr(conditionSetID)
 		cs.ApprovalSetID = utils.NullInt64ToPtr(approvalSetID)
 
-		// Load related data for each config set
-		if err := r.loadRelations(&cs); err != nil {
-			return nil, 0, err
-		}
-
 		configSets = append(configSets, cs)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("failed to iterate configuration sets: %w", err)
+	}
+	// Release the cursor before loading relations: holding it while the
+	// per-set queries run deadlocks a one-connection read pool.
+	if err := rows.Close(); err != nil {
+		return nil, 0, fmt.Errorf("failed to close configuration sets: %w", err)
+	}
+	for i := range configSets {
+		if err := r.loadRelations(&configSets[i]); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	if configSets == nil {
@@ -621,6 +632,34 @@ func (r *ConfigurationSetRepository) WorkspaceExists(workspaceID int) (bool, err
 	return exists, nil
 }
 
+// AssignWorkspace atomically attaches a workspace to one configuration set,
+// detaching it from any previous set. A nil configSetID clears the assignment.
+// Used by the workspace-scoped assignment endpoint (WI-1359); it deliberately
+// touches no other configuration-set state.
+func (r *ConfigurationSetRepository) AssignWorkspace(workspaceID int, configSetID *int) error {
+	tx, err := r.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin assignment transaction: %w", err)
+	}
+	if _, err := tx.ExecWrite(`DELETE FROM workspace_configuration_sets WHERE workspace_id = ?`, workspaceID); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to detach workspace from configuration sets: %w", err)
+	}
+	if configSetID != nil {
+		if _, err := tx.ExecWrite(`
+			INSERT INTO workspace_configuration_sets (workspace_id, configuration_set_id, created_at)
+			VALUES (?, ?, ?)
+		`, workspaceID, *configSetID, time.Now()); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed to attach workspace to configuration set: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit configuration set assignment: %w", err)
+	}
+	return nil
+}
+
 // ListWorkspaceIDsForConfigSet returns all workspace IDs currently attached to a
 // configuration set. Used to snapshot state before reassignment so cache
 // invalidation can target both the workspaces being detached and those being
@@ -680,7 +719,9 @@ func (r *ConfigurationSetRepository) ResolveForWorkspace(ctx context.Context, wo
 			SELECT w.is_personal, cs.id, cs.workflow_id, cs.condition_set_id, cs.approval_set_id
 			FROM workspaces w
 			LEFT JOIN workspace_configuration_sets wcs ON wcs.workspace_id = w.id
-			LEFT JOIN configuration_sets cs ON cs.id = wcs.configuration_set_id
+			LEFT JOIN configuration_sets cs
+			  ON cs.id = COALESCE(wcs.configuration_set_id,
+			    (SELECT id FROM configuration_sets WHERE is_default = true ORDER BY id LIMIT 1))
 			WHERE w.id = ?
 		`
 		args = append(args, workspaceID)
@@ -692,7 +733,9 @@ func (r *ConfigurationSetRepository) ResolveForWorkspace(ctx context.Context, wo
 			       COALESCE(csit.approval_set_id, cs.approval_set_id)
 			FROM workspaces w
 			LEFT JOIN workspace_configuration_sets wcs ON wcs.workspace_id = w.id
-			LEFT JOIN configuration_sets cs ON cs.id = wcs.configuration_set_id
+			LEFT JOIN configuration_sets cs
+			  ON cs.id = COALESCE(wcs.configuration_set_id,
+			    (SELECT id FROM configuration_sets WHERE is_default = true ORDER BY id LIMIT 1))
 			LEFT JOIN configuration_set_item_types csit
 			  ON csit.configuration_set_id = cs.id AND csit.item_type_id = ?
 			WHERE w.id = ?
@@ -760,6 +803,126 @@ func (r *ConfigurationSetRepository) ResolveDefault(ctx context.Context, itemTyp
 		return nil, fmt.Errorf("resolve default configuration: %w", err)
 	}
 	return &resolved, nil
+}
+
+// EffectiveConfig is the canonical workspace+item-type resolution for the
+// dimensions that follow the assigned→default config-set fallback chain.
+// Workflows are resolved separately by WorkflowService and are not included.
+type EffectiveConfig struct {
+	IsPersonal        bool
+	ConfigSetID       *int
+	ConditionSetID    *int
+	ApprovalSetID     *int
+	CreateScreenID    *int
+	EditScreenID      *int
+	ViewScreenID      *int
+	ItemTypeIDs       []int
+	DefaultItemTypeID *int
+	Priorities        []models.PriorityDisplay
+}
+
+// ResolveEffective resolves the effective configuration for a workspace and
+// optional item type. Resolution order: the config set assigned to the
+// workspace, else the global default config set; per dimension, the item-type
+// override wins, then the config-set-level value; edit/view screens fall back
+// to the create screen. Nil screen IDs mean nothing is configured and callers
+// should use FallbackScreenID. Returns nil when the workspace does not exist.
+func (r *ConfigurationSetRepository) ResolveEffective(ctx context.Context, workspaceID int, itemTypeID *int) (*EffectiveConfig, error) {
+	var isPersonal bool
+	var assigned sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `
+		SELECT w.is_personal, wcs.configuration_set_id
+		FROM workspaces w
+		LEFT JOIN workspace_configuration_sets wcs ON wcs.workspace_id = w.id
+		WHERE w.id = ?
+	`, workspaceID).Scan(&isPersonal, &assigned)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace configuration: %w", err)
+	}
+
+	resolved := &EffectiveConfig{IsPersonal: isPersonal}
+	if isPersonal {
+		return resolved, nil
+	}
+
+	configSetID := utils.NullInt64ToPtr(assigned)
+	if configSetID == nil {
+		configSetID, err = r.defaultConfigSetID(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if configSetID == nil {
+		return resolved, nil
+	}
+
+	cs, err := r.FindByID(*configSetID)
+	if err != nil {
+		return nil, fmt.Errorf("load effective configuration set: %w", err)
+	}
+	applyEffectiveConfig(resolved, cs, itemTypeID)
+	return resolved, nil
+}
+
+func (r *ConfigurationSetRepository) defaultConfigSetID(ctx context.Context) (*int, error) {
+	var id sql.NullInt64
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id FROM configuration_sets WHERE is_default = true ORDER BY id LIMIT 1
+	`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve default configuration set: %w", err)
+	}
+	return utils.NullInt64ToPtr(id), nil
+}
+
+// applyEffectiveConfig projects a configuration set onto the resolved shape,
+// applying the item-type override and the edit/view → create screen chain.
+func applyEffectiveConfig(resolved *EffectiveConfig, cs *models.ConfigurationSet, itemTypeID *int) {
+	id := cs.ID
+	resolved.ConfigSetID = &id
+
+	var itc *models.ItemTypeConfig
+	if itemTypeID != nil {
+		for i := range cs.ItemTypeConfigs {
+			if cs.ItemTypeConfigs[i].ItemTypeID == *itemTypeID {
+				itc = &cs.ItemTypeConfigs[i]
+				break
+			}
+		}
+	}
+
+	first := func(ids ...*int) *int {
+		for _, id := range ids {
+			if id != nil {
+				return id
+			}
+		}
+		return nil
+	}
+
+	var itcCondition, itcApproval, itcCreate, itcEdit, itcView *int
+	if itc != nil {
+		itcCondition, itcApproval = itc.ConditionSetID, itc.ApprovalSetID
+		itcCreate, itcEdit, itcView = itc.CreateScreenID, itc.EditScreenID, itc.ViewScreenID
+	}
+
+	resolved.ConditionSetID = first(itcCondition, cs.ConditionSetID)
+	resolved.ApprovalSetID = first(itcApproval, cs.ApprovalSetID)
+	resolved.CreateScreenID = first(itcCreate, cs.CreateScreenID)
+	resolved.EditScreenID = first(itcEdit, itcCreate, cs.EditScreenID, cs.CreateScreenID)
+	resolved.ViewScreenID = first(itcView, itcCreate, cs.ViewScreenID, cs.CreateScreenID)
+	resolved.ItemTypeIDs = make([]int, 0, len(cs.ItemTypeConfigs))
+	for _, config := range cs.ItemTypeConfigs {
+		resolved.ItemTypeIDs = append(resolved.ItemTypeIDs, config.ItemTypeID)
+	}
+	resolved.DefaultItemTypeID = cs.DefaultItemTypeID
+	resolved.Priorities = cs.PrioritiesDetailed
 }
 
 // ItemTypeAllowed reports whether a workspace's configuration allows an item

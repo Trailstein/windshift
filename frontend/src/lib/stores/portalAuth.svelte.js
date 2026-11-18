@@ -1,10 +1,11 @@
 import { derived, writable } from 'svelte/store';
-import { api } from '../api.js';
+import { portal, portalAuth, portalPasskey } from '../api/portal.js';
 import {
   isWebAuthnSupported,
   prepareCredentialRequestOptions,
   processCredentialRequestResponse,
 } from '../utils/webauthn-utils.js';
+import { i18n } from './i18n.svelte.js';
 import { clearStores, getStoreValue } from './storeUtils.js';
 
 /**
@@ -16,9 +17,12 @@ import { clearStores, getStoreValue } from './storeUtils.js';
  */
 
 function createPortalAuthStore() {
-  let userBootstrap = null;
+  // userBootstrap is a store so consumers can react to request_sharing changes
+  // (WI-1139) as well as read it through the combined store value.
+  const userBootstrap = writable(null);
   const customer = writable(null);
   const user = writable(null); // internal user
+  let authCheckId = 0;
   const isAuthenticated = writable(false);
   const isInternal = writable(false); // true if authenticated via internal session
   const loading = writable(false);
@@ -31,7 +35,17 @@ function createPortalAuthStore() {
 
   // Create a combined derived store for easy subscription
   const combined = derived(
-    [customer, user, isAuthenticated, isInternal, loading, error, emailSent, showPasskeyBanner],
+    [
+      customer,
+      user,
+      isAuthenticated,
+      isInternal,
+      loading,
+      error,
+      emailSent,
+      showPasskeyBanner,
+      userBootstrap,
+    ],
     ([
       $customer,
       $user,
@@ -41,6 +55,7 @@ function createPortalAuthStore() {
       $error,
       $emailSent,
       $showPasskeyBanner,
+      $userBootstrap,
     ]) => ({
       customer: $customer,
       user: $user,
@@ -50,6 +65,7 @@ function createPortalAuthStore() {
       error: $error,
       emailSent: $emailSent,
       showPasskeyBanner: $showPasskeyBanner,
+      userBootstrap: $userBootstrap,
     })
   );
 
@@ -99,7 +115,7 @@ function createPortalAuthStore() {
     },
 
     get userBootstrap() {
-      return userBootstrap;
+      return getStoreValue(userBootstrap);
     },
 
     /**
@@ -107,12 +123,14 @@ function createPortalAuthStore() {
      * @param {string} slug - Portal slug
      */
     async checkAuth(slug) {
+      const checkId = ++authCheckId;
       loading.set(true);
       error.set(null);
 
       try {
-        const response = await api.portal.getUserBootstrap(slug);
-        userBootstrap = response;
+        const response = await portal.getUserBootstrap(slug);
+        if (checkId !== authCheckId) return null;
+        userBootstrap.set(response);
         if (response.authenticated) {
           if (response.is_internal) {
             // Internal user authenticated
@@ -137,16 +155,17 @@ function createPortalAuthStore() {
         }
         return response;
       } catch (_err) {
+        if (checkId !== authCheckId) return null;
         // Not authenticated is not an error
         customer.set(null);
         user.set(null);
         isAuthenticated.set(false);
         isInternal.set(false);
         showPasskeyBanner.set(false);
-        userBootstrap = { authenticated: false, my_requests: [], my_approvals: [] };
-        return userBootstrap;
+        userBootstrap.set({ authenticated: false, my_requests: [], my_approvals: [] });
+        return getStoreValue(userBootstrap);
       } finally {
-        loading.set(false);
+        if (checkId === authCheckId) loading.set(false);
       }
     },
 
@@ -163,14 +182,14 @@ function createPortalAuthStore() {
       loading.set(true);
       error.set(null);
       try {
-        const startResponse = await api.portalPasskey.startLogin(slug);
+        const startResponse = await portalPasskey.startLogin(slug);
         const requestOptions = prepareCredentialRequestOptions(startResponse);
         const credential = await navigator.credentials.get(requestOptions);
         if (!credential) {
           throw new Error('No credential returned from authenticator');
         }
         const processed = processCredentialRequestResponse(/** @type {any} */ (credential));
-        const completeResponse = await api.portalPasskey.completeLogin(slug, {
+        const completeResponse = await portalPasskey.completeLogin(slug, {
           sessionId: startResponse.sessionId,
           response: processed,
         });
@@ -201,7 +220,7 @@ function createPortalAuthStore() {
      */
     async dismissPasskeyPrompt(slug) {
       try {
-        await api.portalPasskey.dismissPrompt(slug);
+        await portalPasskey.dismissPrompt(slug);
       } catch (err) {
         console.warn('Failed to persist passkey prompt dismissal:', err);
       }
@@ -225,17 +244,28 @@ function createPortalAuthStore() {
     },
 
     /**
+     * Merge fields into the cached customer without a /auth/me round-trip.
+     * Used after the profile updates the customer's own language/timezone.
+     */
+    patchCustomer(patch) {
+      const c = getStoreValue(customer);
+      if (!c) return;
+      customer.set({ ...c, ...patch });
+    },
+
+    /**
      * Request a magic link email
      * @param {string} slug - Portal slug
      * @param {string} email - Customer email
+     * @param {string} [next] - Same-portal path to resume after sign-in
      */
-    async requestMagicLink(slug, email) {
+    async requestMagicLink(slug, email, next) {
       loading.set(true);
       error.set(null);
       emailSent.set(false);
 
       try {
-        await api.portalAuth.requestMagicLink(slug, email);
+        await portalAuth.requestMagicLink(slug, email, next, i18n.locale);
         // Always show success (prevents email enumeration)
         emailSent.set(true);
         return { success: true };
@@ -257,7 +287,7 @@ function createPortalAuthStore() {
       error.set(null);
 
       try {
-        const response = await api.portalAuth.verifyMagicLink(slug, token);
+        const response = await portalAuth.verifyMagicLink(slug, token);
         if (response.success) {
           // The caller dismisses the one-time-token UI before checkAuth updates
           // reactive auth state. Updating it here can remount the verifier and
@@ -297,7 +327,7 @@ function createPortalAuthStore() {
       loading.set(true);
 
       try {
-        await api.portalAuth.logout(slug);
+        await portalAuth.logout(slug);
       } catch (err) {
         console.warn('Logout API call failed:', err);
       }
@@ -308,7 +338,7 @@ function createPortalAuthStore() {
       isInternal.set(false);
       loading.set(false);
       emailSent.set(false);
-      userBootstrap = null;
+      userBootstrap.set(null);
     },
 
     /**
@@ -329,12 +359,13 @@ function createPortalAuthStore() {
      * Clear all state (used when navigating away from portal)
      */
     reset() {
+      authCheckId++;
       clearStores(customer, user, error);
       isAuthenticated.set(false);
       isInternal.set(false);
       loading.set(false);
       emailSent.set(false);
-      userBootstrap = null;
+      userBootstrap.set(null);
     },
   };
 }

@@ -2,22 +2,32 @@
   import UserPicker from '../../pickers/UserPicker.svelte';
   import AssetPicker from '../../pickers/AssetPicker.svelte';
   import ItemPicker from '../../pickers/ItemPicker.svelte';
-  import PersonalLabelCombobox from '../../pickers/PersonalLabelCombobox.svelte';
   import BasePicker from '../../pickers/BasePicker.svelte';
   import PortalCustomerPicker from '../../pickers/PortalCustomerPicker.svelte';
   import CustomerOrganisationPicker from '../../pickers/CustomerOrganisationPicker.svelte';
   import LinkingFieldPicker from '../../pickers/LinkingFieldPicker.svelte';
-  import { Box, Globe, Building2, Calendar, User, Target, Link2, Mail, ExternalLink, CheckSquare } from '@lucide/svelte';
+  import Box from '@lucide/svelte/icons/box';
+  import Globe from '@lucide/svelte/icons/globe';
+  import Building2 from '@lucide/svelte/icons/building-2';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import User from '@lucide/svelte/icons/user';
+  import Target from '@lucide/svelte/icons/target';
+  import Link2 from '@lucide/svelte/icons/link-2';
+  import Mail from '@lucide/svelte/icons/mail';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import CheckSquare from '@lucide/svelte/icons/square-check';
   import ColorDot from '../../components/ColorDot.svelte';
   import Checkbox from '../../components/Checkbox.svelte';
   import Input from '../../components/Input.svelte';
   import Textarea from '../../components/Textarea.svelte';
+  import TruncatedFieldValue from '../../components/TruncatedFieldValue.svelte';
   import { onDestroy } from 'svelte';
   import { referenceDisplayCache } from '../../stores/referenceDisplayCache.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { formatCustomFieldDate } from '../../utils/dateFormatter.js';
   import { fieldOptionsObject, parseFieldOptions, resolveOptionLabel, resolveOptionLabels } from '../../utils/optionUtils.js';
   import { safeHref } from '../../utils/sanitize';
+  import { customFieldLinkHref } from '../../utils/customFieldLinks.js';
   import { booleanCustomFieldChecked, isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
   import {
     milestonePickerConfig as milestoneConfig,
@@ -39,15 +49,39 @@
   let {
     field, value = $bindable(''), onChange = () => {}, onCommit = null, milestones = [], iterations = [],
     isDarkMode = false, required = false, readonly = true, disabled = false,
-    onStartEdit = null, onCancel = null, showSelectedInTrigger = true, autoOpenPickers = true,
+    onStartEdit = null, onCancel = null, showSelectedInTrigger = true,
     noPadding = false, itemId = null, users: providedUsers = null, fieldLinks = null,
     onFieldLinksChanged = null,
     optionData = {}, optionLoading = {}, onRequestOptions = null, loadAssetOptions = null,
-    displayAlignment = 'start', truncateDisplay = false, displayTestId = undefined
+    displayAlignment = 'start', truncateDisplay = false, displayTestId = undefined,
+    // Workspace scope for the user/multi-user pickers. When set, the pickers
+    // load the workspace-scoped roster instead of the global directory.
+    workspaceId = null,
+    // Row mode: the caller passes the field label and the component renders the
+    // label/value row used by the item detail sidebar, swapping it for a
+    // full-width editor. rowTestIdPrefix builds the row's stable test ids:
+    // `<prefix>-<field id>` for the row, `<prefix>-<part>-<field id>` for its
+    // label, value, edit and display hooks.
+    label = null, rowTestIdPrefix = undefined,
+    // Bare display hands layout to the caller: no padding, hover, or rounding.
+    bare = false,
+    // Self-editing mode: the component owns the display→editor toggle, the way
+    // list cells need it. Callers that drive editing externally (item detail
+    // sidebar) keep using onStartEdit + readonly and leave this off.
+    selfEditing = false
   } = $props();
 
   const users = $derived(providedUsers ?? referenceDisplayCache.users);
   const usersLoading = $derived(providedUsers === null && referenceDisplayCache.usersLoading);
+
+  // User and multi-user custom fields are free pickers. When the caller knows
+  // the workspace, prefer the workspace-scoped roster (assignable-users) over
+  // the global directory, which non-admins cannot read (GH #420). A caller
+  // that supplies its own options keeps ownership of loading them.
+  const userPickerWorkspaceId = $derived(workspaceId ?? null);
+  const userPickerUsers = $derived(
+    providedUsers ?? (userPickerWorkspaceId ? null : users.length ? users : null)
+  );
   const displayHydration = new AbortController();
   onDestroy(() => displayHydration.abort());
 
@@ -137,18 +171,18 @@
         return v;
       case 'multi_user':
         return multiUserNames().join(', ');
-      case 'iteration':
-        if (v && iterations) {
-          const iteration = iterations.find(i => i.id === parseInt(v));
-          return iteration ? iteration.name : v;
-        }
-        return v;
-      case 'milestone':
-        if (v && milestones) {
-          const milestone = milestones.find(m => m.id === parseInt(v));
-          return milestone ? milestone.name : v;
-        }
-        return v;
+      case 'iteration': {
+        const iterationId = v && typeof v === 'object' ? v.id : v;
+        const iteration = iterations?.find((i) => i.id === parseInt(iterationId));
+        return iteration ? iteration.name : (v?.name ?? v);
+      }
+      case 'milestone': {
+        const milestoneId = v && typeof v === 'object' ? v.id : v;
+        const milestone = milestones?.find((m) => m.id === parseInt(milestoneId));
+        return milestone ? milestone.name : (v?.name ?? v);
+      }
+      case 'multi_milestone':
+        return normalizedMilestoneIDs().map((id) => milestoneName(id) ?? id).join(', ');
       case 'asset':
         if (Array.isArray(v)) {
           return v.map(assetDisplayName).join(', ');
@@ -193,25 +227,79 @@
 
 	function hasDisplayValue() {
 	  if (value === null || value === undefined || value === '') return false;
-	  return !(field.field_type === 'multiselect' && Array.isArray(value) && value.length === 0);
+	  return !((field.field_type === 'multiselect' || field.field_type === 'multi_milestone') && Array.isArray(value) && value.length === 0);
 	}
+
+  const rowMode = $derived(label !== null);
+  // The row right-aligns and truncates its value; standalone displays keep the
+  // caller's layout choices.
+  const valueAlignment = $derived(rowMode ? 'end' : displayAlignment);
+  const valueTruncate = $derived(rowMode ? true : truncateDisplay);
+  // References keep the rich display (avatar, asset tag) inside the row.
+  const rowRichDisplay = $derived(['user', 'multi_user', 'asset'].includes(field.field_type));
+  const rowValueHref = $derived(rowRichDisplay ? null : customFieldLinkHref(field.field_type, value));
+
+  // Icon shown when the field is empty but interactive (prompts the user).
+  const fieldIcon = $derived.by(() => {
+    if (isBooleanCustomFieldType(field.field_type)) return CheckSquare;
+    return {
+      user: User,
+      milestone: Target,
+      asset: Box,
+      portalcustomer: User,
+      customerorganisation: Building2,
+      email: Mail,
+      url: ExternalLink,
+    }[field.field_type] ?? null;
+  });
+
+  // Row values are plain text: the per-type icons of the rich display do not
+  // fit the sidebar's label/value row. Everything the shared display already
+  // covers delegates to it; the rest is a text-safe fallback for arrays and
+  // objects.
+  function rowDisplayValue() {
+    if (!hasDisplayValue()) return t('common.none');
+    const v = /** @type {any} */ (value);
+    switch (field.field_type) {
+      case 'date':
+      case 'milestone':
+      case 'multi_milestone':
+      case 'iteration':
+      case 'select':
+      case 'multiselect':
+      case 'boolean':
+      case 'checkbox':
+        return renderDisplayValue();
+      default:
+        if (Array.isArray(v)) {
+          return v
+            .map((entry) => (entry && typeof entry === 'object'
+              ? entry.title || entry.name || entry.label || entry.value
+              : entry))
+            .join(', ');
+        }
+        if (v && typeof v === 'object') {
+          return v.title || v.name || v.label || v.value || JSON.stringify(v);
+        }
+        return v;
+    }
+  }
 
   // Handle keydown for text/number inputs
   function handleKeydown(event) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      onCommit?.(/** @type {HTMLInputElement} */ (event.currentTarget).value);
+      commitFromInput(/** @type {HTMLInputElement} */ (event.currentTarget).value);
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      onCancel?.();
+      handleEditorCancel();
     }
   }
 
-  // Handle click on read mode to start editing
-  function handleClick() {
-    if (!disabled && onStartEdit) {
-      onStartEdit();
-    }
+  // Free-form inputs keep focus while typing; commit once focus leaves so a
+  // partially typed value is never saved.
+  function handleCommitBlur(event) {
+    commitFromInput(/** @type {HTMLInputElement | HTMLTextAreaElement} */ (event.currentTarget).value);
   }
 
   // Get iteration data for icon rendering
@@ -302,22 +390,194 @@
     return milestone || null;
   })());
 
-  // Get combobox labels array
-  function getComboboxLabels(val) {
-    if (!val) return [];
-    return val.split(',').map(v => v.trim()).filter(v => v);
+  function normalizedMilestoneIDs() {
+    const raw = /** @type {any} */ (value);
+    if (!raw) return [];
+    const entries = Array.isArray(raw) ? raw : [raw];
+    return entries.map((entry) => {
+      if (entry && typeof entry === 'object') return parseInt(entry.id, 10);
+      return parseInt(entry, 10);
+    }).filter((id) => Number.isFinite(id) && id > 0);
   }
+
+  function milestoneName(id) {
+    const milestone = milestones?.find((m) => m.id === parseInt(id, 10));
+    return milestone ? milestone.name : null;
+  }
+
+  // --- Self-editing plumbing ------------------------------------------------
+  // In self-editing mode the component starts in display form and swaps to
+  // the editor on click, commit-on-change for single-value types and commit
+  // on Enter/blur for free-form inputs, Escape or outside click to cancel.
+  let editorOpen = $state(false);
+  let lastExitAt = 0;
+  // Free-form inputs stage keystrokes in a draft so self-editing surfaces
+  // commit once (Enter/blur) instead of on every character.
+  let draftValue = $state(null);
+
+  const isSelfEditing = $derived(selfEditing && !disabled && readonly);
+  // Booleans edit in place — render the checkbox directly instead of routing
+  // through a display→editor swap.
+  const renderLiveEditor = $derived(isSelfEditing && isBooleanCustomFieldType(field.field_type));
+  // An editor only exists after the user activated the field, either through
+  // self-editing or an external onStartEdit/readonly swap, so its picker opens
+  // right away. Forms mount every field in editor mode up front and stay closed.
+  const pickerAutoOpen = $derived(editorOpen || (onStartEdit !== null && !readonly));
+  const editorValue = $derived(draftValue !== null ? draftValue : value);
+
+  function enterEdit() {
+    // The blur-commit that exits the editor re-renders the display under the
+    // pointer; swallow that stray click so the cell does not re-open.
+    if (Date.now() - lastExitAt < 200) return;
+    draftValue = null;
+    editorOpen = true;
+  }
+
+  function exitEditing() {
+    if (!editorOpen && draftValue === null) return;
+    lastExitAt = Date.now();
+    editorOpen = false;
+    draftValue = null;
+  }
+
+  function handleActivate() {
+    if (disabled) return;
+    if (onStartEdit) {
+      onStartEdit();
+      return;
+    }
+    if (isSelfEditing) enterEdit();
+  }
+
+  function handleEditorChange(newValue) {
+    onChange(newValue);
+    // Multi-value editors stay open so several entries can be picked in a
+    // row; everything else returns to display right after the commit.
+    const multiValue = ['multi_user', 'multiselect', 'multi_milestone'].includes(field.field_type)
+      || (field.field_type === 'asset' && isMultiAssetField);
+    if (!multiValue) exitEditing();
+  }
+
+  function handleEditorCancel() {
+    onCancel?.();
+    exitEditing();
+  }
+
+  function commitFromInput(rawValue) {
+    if (isSelfEditing) {
+      // Blur fires even when nothing changed — only commit real edits. Both
+      // sides stringify first: inputs hand back strings while stored number
+      // or boolean values keep their type, and 5 !== "5" would commit on
+      // every untouched blur.
+      if (stringifyValue(rawValue) !== stringifyValue(value)) onChange(rawValue);
+      exitEditing();
+      return;
+    }
+    onCommit?.(rawValue);
+  }
+
+  function stringifyValue(v) {
+    if (v === null || v === undefined) return '';
+    return String(v);
+  }
+
+  // Edit-input keystrokes: free-form fields stage a draft in self-editing
+  // mode and keep the live onChange behavior everywhere else.
+  function handleEditorInput(newValue) {
+    if (!isSelfEditing) {
+      onChange(newValue);
+      return;
+    }
+    if (field.field_type === 'date') {
+      // A date is committed as a whole — there is no useful partial state.
+      handleEditorChange(newValue);
+      return;
+    }
+    draftValue = newValue;
+  }
+
+  // Labels a selected value that is missing from a picker's option list.
+  // Options load lazily in list cells, so the stored value object or the
+  // shared display cache is the only reliable source for the label.
+  const storedObjectByID = $derived.by(() => {
+    const byID = new Map();
+    const raw = /** @type {any} */ (value);
+    if (!raw) return byID;
+    const entries = Array.isArray(raw) ? raw : [raw];
+    entries.forEach((entry) => {
+      if (entry && typeof entry === 'object' && entry.id != null) byID.set(String(entry.id), entry);
+    });
+    return byID;
+  });
+
+  function resolveMissingLabel(missingValue) {
+    if (missingValue == null || missingValue === '') return '';
+    switch (field.field_type) {
+      case 'asset': {
+        const id = assetID(missingValue);
+        const stored = id ? storedObjectByID.get(String(id)) : null;
+        if (stored) return assetDisplayName(stored);
+        const cached = id ? referenceDisplayCache.getAsset(id) : null;
+        if (cached) return assetDisplayName(cached);
+        return `Asset #${id ?? missingValue}`;
+      }
+      case 'portalcustomer':
+      case 'customerorganisation': {
+        if (typeof missingValue === 'object') return missingValue.name || '';
+        const stored = storedObjectByID.get(String(missingValue));
+        if (stored?.name) return stored.name;
+        const noun = field.field_type === 'portalcustomer' ? 'Customer' : 'Organisation';
+        return `${noun} #${missingValue}`;
+      }
+      case 'user': {
+        const user = users.find((u) => u.id === parseInt(missingValue));
+        return user ? `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.username : '';
+      }
+      case 'milestone':
+        return milestoneData?.name || '';
+      case 'multi_milestone':
+        return milestoneName(missingValue) || '';
+      case 'iteration': {
+        const iteration = iterations?.find((i) => i.id === parseInt(missingValue));
+        return iteration ? iteration.name : '';
+      }
+      case 'select':
+        return field.options ? resolveOptionLabel(field.options, missingValue) : '';
+      case 'multiselect': {
+        if (!field.options) return '';
+        const values = Array.isArray(missingValue) ? missingValue : [missingValue];
+        return values.map((entry) => resolveOptionLabel(field.options, entry)).filter(Boolean).join(', ');
+      }
+      default:
+        return '';
+    }
+  }
+  // --------------------------------------------------------------------------
 </script>
+
+{#snippet displayWithIcon(Icon)}
+  <div class="flex min-w-0 items-center gap-2 {valueAlignment === 'end' ? 'justify-end' : ''}">
+    <Icon class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
+    <span class={valueTruncate ? 'min-w-0 truncate' : ''} style="color: var(--ds-text);">{renderDisplayValue()}</span>
+  </div>
+{/snippet}
+
+{#snippet displayWithIconPlain(Icon)}
+  <div class="flex items-center gap-2 {valueAlignment === 'end' ? 'justify-end' : ''}">
+    <Icon class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
+    <span style="color: var(--ds-text);">{renderDisplayValue()}</span>
+  </div>
+{/snippet}
 
 {#snippet readOnlyContent(interactive)}
   {#if hasDisplayValue()}
     {#if field.field_type === 'user'}
       {#if userData}
-        <div class="flex min-w-0 items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
+        <div class="flex min-w-0 items-center gap-2 {valueAlignment === 'end' ? 'justify-end' : ''}">
           <div class="w-4 h-4 rounded-full bg-ds-accent-blue flex items-center justify-center text-ds-text-inverse text-[9px] font-medium flex-shrink-0">
             {userData.name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)}
           </div>
-          <span class={truncateDisplay ? 'min-w-0 truncate' : ''} style="color: var(--ds-text);">{userData.name}</span>
+          <span class={valueTruncate ? 'min-w-0 truncate' : ''} style="color: var(--ds-text);">{userData.name}</span>
         </div>
       {:else if usersLoading}
         <span style="color: var(--ds-text-subtle);">{t('common.loading')}</span>
@@ -336,8 +596,10 @@
           <span style="color: var(--ds-text-subtle);">{t('items.notSet')}</span>
         {/if}
       </div>
+    {:else if field.field_type === 'multi_milestone'}
+      {@render displayWithIcon(Target)}
     {:else if field.field_type === 'iteration'}
-      <div class="flex items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
+      <div class="flex items-center gap-2 {valueAlignment === 'end' ? 'justify-end' : ''}">
         {#if iterationData}
           {#if iterationData.is_global}
             <Globe class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
@@ -347,25 +609,16 @@
         {:else}
           <Calendar class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
         {/if}
-        <span class={truncateDisplay ? 'min-w-0 truncate' : ''} style="color: var(--ds-text);">{renderDisplayValue()}</span>
+        <span class={valueTruncate ? 'min-w-0 truncate' : ''} style="color: var(--ds-text);">{renderDisplayValue()}</span>
       </div>
     {:else if field.field_type === 'asset'}
-      <div class="flex min-w-0 items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
-        <Box class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-        <span class={truncateDisplay ? 'min-w-0 truncate' : ''} style="color: var(--ds-text);">{renderDisplayValue()}</span>
-      </div>
+      {@render displayWithIcon(Box)}
     {:else if field.field_type === 'portalcustomer'}
-      <div class="flex items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
-        <User class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-        <span style="color: var(--ds-text);">{renderDisplayValue()}</span>
-      </div>
+      {@render displayWithIconPlain(User)}
     {:else if field.field_type === 'customerorganisation'}
-      <div class="flex items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
-        <Building2 class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-        <span style="color: var(--ds-text);">{renderDisplayValue()}</span>
-      </div>
+      {@render displayWithIconPlain(Building2)}
     {:else if field.field_type === 'linking'}
-      <div class="flex items-center gap-1 {displayAlignment === 'end' ? 'justify-end' : ''}">
+      <div class="flex items-center gap-1 {valueAlignment === 'end' ? 'justify-end' : ''}">
         <Link2 class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
         <span style="color: var(--ds-text);">
           {#if Array.isArray(value) && value.length > 0}
@@ -377,21 +630,10 @@
           {/if}
         </span>
       </div>
-    {:else if field.field_type === 'combobox'}
-      <div class="flex items-center gap-1 flex-wrap {displayAlignment === 'end' ? 'justify-end' : ''}">
-        {#each getComboboxLabels(value) as labelName}
-          <span class="inline-flex items-center px-2 py-0.5 bg-ds-accent-blue-subtle text-ds-text-accent-blue text-xs rounded-full">
-            {labelName}
-          </span>
-        {/each}
-      </div>
     {:else if isBooleanCustomFieldType(field.field_type)}
-      <div class="flex items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
-        <CheckSquare class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-        <span style="color: var(--ds-text);">{booleanCustomFieldChecked(value) ? t('common.yes') : t('common.no')}</span>
-      </div>
+      {@render displayWithIconPlain(CheckSquare)}
     {:else if field.field_type === 'email'}
-      <div class="flex items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
+      <div class="flex items-center gap-2 {valueAlignment === 'end' ? 'justify-end' : ''}">
         <Mail class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
         {#if interactive}
           <span style="color: var(--ds-text);">{value}</span>
@@ -400,7 +642,7 @@
         {/if}
       </div>
     {:else if field.field_type === 'url'}
-      <div class="flex min-w-0 items-center gap-2 {displayAlignment === 'end' ? 'justify-end' : ''}">
+      <div class="flex min-w-0 items-center gap-2 {valueAlignment === 'end' ? 'justify-end' : ''}">
         <ExternalLink class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
         {#if interactive}
           <span style="color: var(--ds-text);" class="truncate">{value}</span>
@@ -411,54 +653,68 @@
     {:else if field.field_type === 'number'}
       <span class="tabular-nums" style="color: var(--ds-text);">{renderDisplayValue()}</span>
     {:else}
-      <span class={truncateDisplay ? 'block min-w-0 truncate' : ''} style="color: var(--ds-text);">{renderDisplayValue()}</span>
+      <span class={valueTruncate ? 'block min-w-0 truncate' : ''} dir="auto" style="color: var(--ds-text);">{renderDisplayValue()}</span>
     {/if}
   {:else if interactive}
-    {#if field.field_type === 'user'}
-      <User class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if field.field_type === 'milestone'}
-      <Target class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if field.field_type === 'asset'}
-      <Box class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if field.field_type === 'portalcustomer'}
-      <User class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if field.field_type === 'customerorganisation'}
-      <Building2 class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if isBooleanCustomFieldType(field.field_type)}
-      <CheckSquare class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if field.field_type === 'email'}
-      <Mail class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
-    {:else if field.field_type === 'url'}
-      <ExternalLink class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
+    {#if fieldIcon}
+      {@const EmptyIcon = fieldIcon}
+      <EmptyIcon class="w-4 h-4 flex-shrink-0" style="color: var(--ds-text-subtle);" />
     {/if}
-    <span class={truncateDisplay ? 'min-w-0 truncate' : ''} style="color: var(--ds-text-subtle);">{t('items.setField', { field: field.name.toLowerCase() })}</span>
+    <span class={valueTruncate ? 'min-w-0 truncate' : ''} style="color: var(--ds-text-subtle);">{t('items.setField', { field: field.name.toLowerCase() })}</span>
   {:else}
-    <span class={truncateDisplay ? 'block min-w-0 truncate' : ''} style="color: var(--ds-text-subtle);">{t('items.notSet')}</span>
+    <span class={valueTruncate ? 'block min-w-0 truncate' : ''} style="color: var(--ds-text-subtle);">{t('items.notSet')}</span>
   {/if}
 {/snippet}
 
-{#if readonly}
-  <div>
-    {#if onStartEdit && !disabled}
-      <button
-        type="button"
-        class="flex w-full min-w-0 items-center gap-2 {displayAlignment === 'end' ? 'justify-end text-right' : 'justify-start text-left'} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {noPadding ? '' : 'px-3'} py-2 text-sm hover:bg-ds-background-neutral-hovered transition-colors rounded"
-        onclick={handleClick}
-        data-testid={displayTestId}
-      >
-        {@render readOnlyContent(true)}
-      </button>
+{#snippet freeTextEditor({ type = 'text', multiline = false, step = undefined, numeric = false } = {})}
+  <div use:clickOutside onclickOutside={handleEditorCancel}>
+    <!-- svelte-ignore a11y_autofocus -->
+    {#if multiline}
+      <Textarea
+        value={editorValue}
+        data-testid={`custom-field-input-${field.id}`}
+        oninput={(e) => handleEditorInput(e.target.value)}
+        class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-ds-background-input border border-ds-border rounded text-ds-text"
+        placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
+        rows={3}
+        {disabled}
+        required={isRequired}
+        autofocus
+        size="small"
+        onblur={handleCommitBlur}
+      />
+    {:else if type === 'date'}
+      <Input
+        type="date"
+        value={formatDateForInput(editorValue)}
+        dataTestid={`custom-field-input-${field.id}`}
+        oninput={(e) => handleEditorInput(formatDateFromInput(e.target.value))}
+        class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-ds-background-input border border-ds-border rounded text-ds-text"
+        onkeydown={handleKeydown}
+        {disabled}
+        required={isRequired}
+        autofocus
+      />
     {:else}
-      <div
-        class="min-w-0 {displayAlignment === 'end' ? 'text-right' : ''} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {noPadding ? '' : 'px-3'} py-2 text-sm {disabled ? 'opacity-50' : ''}"
-        data-testid={displayTestId}
-      >
-        {@render readOnlyContent(false)}
-      </div>
+      <Input
+        {type}
+        {step}
+        value={editorValue}
+        dataTestid={`custom-field-input-${field.id}`}
+        oninput={(e) => handleEditorInput(e.target.value)}
+        class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-ds-background-input border border-ds-border rounded text-ds-text{numeric ? ' tabular-nums' : ''}"
+        placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
+        onkeydown={handleKeydown}
+        onblur={handleCommitBlur}
+        {disabled}
+        required={isRequired}
+        autofocus
+      />
     {/if}
   </div>
-{:else}
-  <!-- Edit mode -->
+{/snippet}
+
+{#snippet editorContent()}
   <div class="{disabled ? 'opacity-50 pointer-events-none' : ''}">
     {#if field.field_type === 'milestone'}
       <ItemPicker
@@ -468,11 +724,32 @@
         placeholder={t('pickers.selectMilestone')}
         showUnassigned={true}
         unassignedLabel={t('pickers.noMilestone')}
-        autoOpen={autoOpenPickers}
+        autoOpen={pickerAutoOpen}
         class="w-full"
         {disabled}
-        onSelect={(item) => onChange(item?.id || null)}
-        onCancel={() => onCancel?.()}
+        {resolveMissingLabel}
+        onSelect={(item) => handleEditorChange(item?.id || null)}
+        onCancel={handleEditorCancel}
+      />
+    {:else if field.field_type === 'multi_milestone'}
+      <ItemPicker
+        value={normalizedMilestoneIDs()}
+        values={normalizedMilestoneIDs()}
+        items={milestones}
+        config={milestoneConfig}
+        placeholder={t('pickers.selectMilestones')}
+        showUnassigned={false}
+        multiSelect={true}
+        autoOpen={pickerAutoOpen}
+        class="w-full"
+        {disabled}
+        {resolveMissingLabel}
+        onSelect={(selected) => handleEditorChange(
+          Array.isArray(selected)
+            ? selected.map((entry) => (entry && typeof entry === 'object' ? entry.id : entry)).filter((entry) => entry != null)
+            : []
+        )}
+        onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'user'}
       {@const userValue = value && typeof value === 'object' ? /** @type {any} */ (value).id : (value ?? null)}
@@ -483,16 +760,19 @@
         {showSelectedInTrigger}
         class="w-full"
         {disabled}
-        users={providedUsers}
+        workspaceId={userPickerWorkspaceId}
+        users={userPickerUsers}
         loading={optionLoading.users ?? false}
+        autoOpen={pickerAutoOpen}
+        {resolveMissingLabel}
         onOpen={() => onRequestOptions?.('users')}
         onSelect={(selectedUser) => {
-          onChange(selectedUser ? {
+          handleEditorChange(selectedUser ? {
             id: selectedUser.id,
             name: `${selectedUser.first_name} ${selectedUser.last_name}`.trim() || selectedUser.username
           } : null);
         }}
-        onCancel={() => onCancel?.()}
+        onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'multi_user'}
       <div class="space-y-2">
@@ -513,11 +793,13 @@
           showSelectedInTrigger={false}
           class="w-full"
           {disabled}
-          users={providedUsers}
+          workspaceId={userPickerWorkspaceId}
+          users={userPickerUsers}
           loading={optionLoading.users ?? false}
+          autoOpen={pickerAutoOpen}
           onOpen={() => onRequestOptions?.('users')}
           onSelect={addMultiUser}
-          onCancel={() => onCancel?.()}
+          onCancel={handleEditorCancel}
         />
       </div>
     {:else if field.field_type === 'iteration'}
@@ -528,11 +810,12 @@
         placeholder={t('items.selectIteration')}
         showUnassigned={true}
         unassignedLabel={t('items.noIteration')}
-        autoOpen={autoOpenPickers}
+        autoOpen={pickerAutoOpen}
         class="w-full"
         {disabled}
-        onSelect={(item) => onChange(item?.id || null)}
-        onCancel={() => onCancel?.()}
+        {resolveMissingLabel}
+        onSelect={(item) => handleEditorChange(item?.id || null)}
+        onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'asset'}
       {@const assetValue = isMultiAssetField ? normalizedAssetIDs() : (value && typeof value === 'object' ? /** @type {any} */ (value).id : (value ?? null))}
@@ -542,10 +825,11 @@
         cqlQuery={assetConfig.cql_query || assetConfig.ql_query}
         placeholder={t('pickers.selectAsset')}
         showUnassigned={!isMultiAssetField}
-        autoOpen={autoOpenPickers}
+        autoOpen={pickerAutoOpen}
         multiple={isMultiAssetField}
         class="w-full"
         {disabled}
+        {resolveMissingLabel}
         optionLoader={loadAssetOptions
           ? (search) => loadAssetOptions(
               assetConfig.asset_set_id,
@@ -554,14 +838,14 @@
             )
           : null}
         onSelect={(asset) => {
-          onChange(asset ? {
+          handleEditorChange(asset ? {
             id: asset.id,
             title: asset.title,
             asset_tag: asset.asset_tag || ''
           } : null);
         }}
-        onChange={(assets) => onChange(assets)}
-        onCancel={() => onCancel?.()}
+        onChange={(assets) => handleEditorChange(assets)}
+        onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'portalcustomer'}
       {@const customerValue = value && typeof value === 'object' ? /** @type {any} */ (value).id : (value ?? null)}
@@ -571,17 +855,19 @@
         showUnassigned={true}
         class="w-full"
         {disabled}
+        autoOpen={pickerAutoOpen}
+        {resolveMissingLabel}
         customers={optionData.portalCustomers ?? null}
         loading={optionLoading.portalCustomers ?? false}
         onOpen={() => onRequestOptions?.('portalCustomers')}
         onSelect={(customer) => {
-          onChange(customer ? {
+          handleEditorChange(customer ? {
             id: customer.id,
             name: customer.name,
             email: customer.email
           } : null);
         }}
-        onCancel={() => onCancel?.()}
+        onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'customerorganisation'}
       {@const orgValue = value && typeof value === 'object' ? /** @type {any} */ (value).id : (value ?? null)}
@@ -591,42 +877,28 @@
         showUnassigned={true}
         class="w-full"
         {disabled}
+        autoOpen={pickerAutoOpen}
+        {resolveMissingLabel}
         organisations={optionData.customerOrganisations ?? null}
         loading={optionLoading.customerOrganisations ?? false}
         onOpen={() => onRequestOptions?.('customerOrganisations')}
         onSelect={(org) => {
-          onChange(org ? {
+          handleEditorChange(org ? {
             id: org.id,
             name: org.name
           } : null);
         }}
-        onCancel={() => onCancel?.()}
+        onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'linking'}
       <LinkingFieldPicker
         fieldId={field.id}
         {itemId}
         fieldOptions={field.options}
-        {readonly}
+        readonly={false}
         {disabled}
         links={fieldLinks}
         onChanged={(change) => onFieldLinksChanged?.(change)}
-      />
-    {:else if field.field_type === 'combobox'}
-      <PersonalLabelCombobox
-        {value}
-        placeholder={t('items.selectOrCreateLabels')}
-        class="w-full"
-        userId={null}
-        {disabled}
-        labels={optionData.personalLabels ?? null}
-        loading={optionLoading.personalLabels ?? false}
-        onOpen={() => onRequestOptions?.('personalLabels')}
-        onSelect={(result) => {
-          const labelArray = result.value || [];
-          onChange(labelArray.join(','));
-        }}
-        onCancel={() => onCancel?.()}
       />
     {:else if field.field_type === 'select'}
       <BasePicker
@@ -637,8 +909,10 @@
         unassignedLabel={t('items.selectField', { field: field.name.toLowerCase() })}
         getValue={(item) => item.id}
         getLabel={(item) => item.label}
+        autoOpen={pickerAutoOpen}
         {disabled}
-        onSelect={(item) => onChange(item ? item.id : null)}
+        {resolveMissingLabel}
+        onSelect={(item) => handleEditorChange(item ? item.id : null)}
       />
     {:else if field.field_type === 'multiselect'}
       <BasePicker
@@ -648,64 +922,21 @@
         getValue={(item) => item.id}
         getLabel={(item) => item.label}
         multiple={true}
+        autoOpen={pickerAutoOpen}
         {disabled}
-        onChange={(selected) => onChange(selected)}
+        {resolveMissingLabel}
+        onChange={(selected) => handleEditorChange(selected)}
       />
     {:else if field.field_type === 'date'}
-      <div use:clickOutside onclickOutside={() => onCancel?.()}>
-        <!-- svelte-ignore a11y_autofocus -->
-        <Input
-          type="date"
-          value={formatDateForInput(value)}
-          dataTestid={`custom-field-input-${field.id}`}
-          oninput={(e) => onChange(formatDateFromInput(/** @type {HTMLInputElement} */ (e.target).value))}
-          class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-transparent border rounded"
-          style="background-color: {isDarkMode ? '#1e293b' : 'var(--ds-background-input)'}; border-color: {isDarkMode ? '#475569' : 'var(--ds-border)'}; color: {isDarkMode ? '#e2e8f0' : 'var(--ds-text)'};"
-          onkeydown={handleKeydown}
-          {disabled}
-          required={isRequired}
-          autofocus
-        />
-      </div>
+      {@render freeTextEditor({ type: 'date' })}
     {:else if field.field_type === 'textarea'}
-      <div use:clickOutside onclickOutside={() => onCancel?.()}>
-        <!-- svelte-ignore a11y_autofocus -->
-        <Textarea
-          {value}
-          data-testid={`custom-field-input-${field.id}`}
-          oninput={(e) => onChange(/** @type {HTMLTextAreaElement} */ (e.target).value)}
-          class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-transparent border rounded"
-          style="background-color: {isDarkMode ? '#1e293b' : 'var(--ds-background-input)'}; border-color: {isDarkMode ? '#475569' : 'var(--ds-border)'}; color: {isDarkMode ? '#e2e8f0' : 'var(--ds-text)'};"
-          placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
-          rows={3}
-          {disabled}
-          required={isRequired}
-          autofocus
-          size="small"
-        />
-      </div>
+      {@render freeTextEditor({ multiline: true })}
     {:else if field.field_type === 'number'}
-      <div use:clickOutside onclickOutside={() => onCancel?.()}>
-        <!-- svelte-ignore a11y_autofocus -->
-        <Input
-          type="number"
-          step="any"
-          {value}
-          dataTestid={`custom-field-input-${field.id}`}
-          oninput={(e) => onChange(/** @type {HTMLInputElement} */ (e.target).value)}
-          class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-transparent border rounded tabular-nums"
-          style="background-color: {isDarkMode ? '#1e293b' : 'var(--ds-background-input)'}; border-color: {isDarkMode ? '#475569' : 'var(--ds-border)'}; color: {isDarkMode ? '#e2e8f0' : 'var(--ds-text)'};"
-          placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
-          onkeydown={handleKeydown}
-          {disabled}
-          required={isRequired}
-          autofocus
-        />
-      </div>
+      {@render freeTextEditor({ type: 'number', step: 'any', numeric: true })}
     {:else if isBooleanCustomFieldType(field.field_type)}
       <div
         use:clickOutside
-        onclickOutside={() => onCancel?.()}
+        onclickOutside={handleEditorCancel}
         class="px-3 py-2"
         data-testid={`custom-field-input-${field.id}`}
       >
@@ -716,57 +947,90 @@
         />
       </div>
     {:else if field.field_type === 'email'}
-      <div use:clickOutside onclickOutside={() => onCancel?.()}>
-        <!-- svelte-ignore a11y_autofocus -->
-        <Input
-          type="email"
-          {value}
-          dataTestid={`custom-field-input-${field.id}`}
-          oninput={(e) => onChange(/** @type {HTMLInputElement} */ (e.target).value)}
-          class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-transparent border rounded"
-          style="background-color: {isDarkMode ? '#1e293b' : 'var(--ds-background-input)'}; border-color: {isDarkMode ? '#475569' : 'var(--ds-border)'}; color: {isDarkMode ? '#e2e8f0' : 'var(--ds-text)'};"
-          placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
-          onkeydown={handleKeydown}
-          {disabled}
-          required={isRequired}
-          autofocus
-        />
-      </div>
+      {@render freeTextEditor({ type: 'email' })}
     {:else if field.field_type === 'url'}
-      <div use:clickOutside onclickOutside={() => onCancel?.()}>
-        <!-- svelte-ignore a11y_autofocus -->
-        <Input
-          type="url"
-          {value}
-          dataTestid={`custom-field-input-${field.id}`}
-          oninput={(e) => onChange(/** @type {HTMLInputElement} */ (e.target).value)}
-          class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-transparent border rounded"
-          style="background-color: {isDarkMode ? '#1e293b' : 'var(--ds-background-input)'}; border-color: {isDarkMode ? '#475569' : 'var(--ds-border)'}; color: {isDarkMode ? '#e2e8f0' : 'var(--ds-text)'};"
-          placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
-          onkeydown={handleKeydown}
-          {disabled}
-          required={isRequired}
-          autofocus
-        />
-      </div>
+      {@render freeTextEditor({ type: 'url' })}
     {:else}
-      <!-- Default: text input -->
-      <div use:clickOutside onclickOutside={() => onCancel?.()}>
-        <!-- svelte-ignore a11y_autofocus -->
-        <Input
-          type="text"
-          {value}
-          dataTestid={`custom-field-input-${field.id}`}
-          oninput={(e) => onChange(/** @type {HTMLInputElement} */ (e.target).value)}
-          class="w-full px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-transparent border rounded"
-          style="background-color: {isDarkMode ? '#1e293b' : 'var(--ds-background-input)'}; border-color: {isDarkMode ? '#475569' : 'var(--ds-border)'}; color: {isDarkMode ? '#e2e8f0' : 'var(--ds-text)'};"
-          placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
-          onkeydown={handleKeydown}
-          {disabled}
-          required={isRequired}
-          autofocus
-        />
-      </div>
+      {@render freeTextEditor()}
     {/if}
   </div>
+{/snippet}
+
+{#snippet rowValue()}
+  {#if rowRichDisplay}
+    <button
+      type="button"
+      class="flex w-full min-w-0 items-center justify-end gap-2 text-right whitespace-nowrap overflow-hidden"
+      onclick={handleActivate}
+      data-testid={`${rowTestIdPrefix}-display-${field.id}`}
+      {disabled}
+    >
+      {@render readOnlyContent(true)}
+    </button>
+  {:else}
+    <TruncatedFieldValue
+      value={rowDisplayValue()}
+      href={rowValueHref}
+      onactivate={rowValueHref ? null : handleActivate}
+      {disabled}
+      subtle={!hasDisplayValue()}
+      testId={rowValueHref
+        ? `${rowTestIdPrefix}-value-${field.id}`
+        : `${rowTestIdPrefix}-edit-${field.id}`}
+    />
+  {/if}
+{/snippet}
+
+{#if readonly && !editorOpen && !renderLiveEditor}
+  {#if rowMode}
+    <!-- Row mode: label on the left, value on the right; the row owns its
+         padding and hover chrome. -->
+    <div
+      class="hover-bg group flex w-full min-w-0 items-center justify-between gap-2 rounded px-2 py-1.5 text-sm transition-colors"
+      data-testid={`${rowTestIdPrefix}-${field.id}`}
+    >
+      <button
+        type="button"
+        onclick={handleActivate}
+        data-testid={rowValueHref
+          ? `${rowTestIdPrefix}-edit-${field.id}`
+          : `${rowTestIdPrefix}-label-${field.id}`}
+        class="max-w-[45%] shrink-0 truncate rounded-sm text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default"
+        style="outline-color: var(--ds-border-focused);"
+        {disabled}
+      >
+        {@render label(field.name)}
+      </button>
+      <div class="min-w-0 flex-1 text-right">
+        {@render rowValue()}
+      </div>
+    </div>
+  {:else}
+    <div>
+      {#if (onStartEdit || isSelfEditing) && !disabled}
+        <button
+          type="button"
+          class="flex w-full min-w-0 items-center gap-2 {displayAlignment === 'end' ? 'justify-end text-right' : 'justify-start text-left'} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {bare || noPadding ? '' : 'px-3'} {bare ? '' : 'py-2'} text-sm {bare ? '' : 'hover:bg-ds-background-neutral-hovered transition-colors rounded'}"
+          onclick={handleActivate}
+          data-testid={displayTestId}
+        >
+          {@render readOnlyContent(true)}
+        </button>
+      {:else}
+        <div
+          class="min-w-0 {displayAlignment === 'end' ? 'text-right' : ''} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {bare || noPadding ? '' : 'px-3'} {bare ? '' : 'py-2'} text-sm {disabled ? 'opacity-50' : ''}"
+          data-testid={displayTestId}
+        >
+          {@render readOnlyContent(false)}
+        </div>
+      {/if}
+    </div>
+  {/if}
+{:else if rowMode}
+  <div class="w-full" data-testid={`${rowTestIdPrefix}-${field.id}`}>
+    {@render editorContent()}
+  </div>
+{:else}
+  <!-- Edit mode -->
+  {@render editorContent()}
 {/if}

@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"windshift/internal/authz"
 	"windshift/internal/database"
@@ -39,6 +40,12 @@ func NewWorkspaceHandler(db database.Database, permissionService *services.Permi
 	}
 }
 
+// SetPackProvisioner forwards the create-from-template-pack provisioner to the
+// handler's workspace service.
+func (h *WorkspaceHandler) SetPackProvisioner(provisioner services.WorkspacePackProvisioner) {
+	h.workspaceService.SetPackProvisioner(provisioner)
+}
+
 // WorkspaceResponse is the public API representation of a Workspace.
 // Warnings carries user-facing strings for any field the handler had
 // to sanitize at decode time; the frontend toasts them at info
@@ -71,11 +78,13 @@ type WorkspaceCreateRequest struct {
 	Icon                string `json:"icon,omitempty"`
 	Color               string `json:"color,omitempty"`
 	TemplateWorkspaceID *int   `json:"template_workspace_id,omitempty"`
+	TemplatePack        string `json:"template_pack,omitempty"`
 }
 
 // WorkspaceUpdateRequest is the request body for updating a workspace
 type WorkspaceUpdateRequest struct {
 	Name        *string `json:"name,omitempty"`
+	Key         *string `json:"key,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Active      *bool   `json:"active,omitempty"`
 	Icon        *string `json:"icon,omitempty"`
@@ -122,6 +131,7 @@ func toWorkspaceResponse(ws *models.Workspace) WorkspaceResponse {
 // @Security     BearerAuth
 // @Param        page   query     int     false  "Page number (1-based)"
 // @Param        limit  query     int     false  "Items per page (max 100)"
+// @Param        search query     string  false  "Case-insensitive substring match on name, key, and description"
 // @Param        sort   query     string  false  "Sort field"
 // @Param        order  query     string  false  "Sort order: asc or desc"
 // @Success      200    {object}  handlers.PaginatedResponse{data=[]handlers.WorkspaceResponse}
@@ -144,6 +154,7 @@ func (h *WorkspaceHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	results, total, err := h.workspaceService.List(services.WorkspaceListParams{
 		WorkspaceIDs: accessibleWorkspaceIDs,
+		Search:       r.URL.Query().Get("search"),
 		Limit:        pagination.Limit,
 		Offset:       pagination.Offset,
 	})
@@ -249,6 +260,7 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Color:               req.Color,
 		CreatorID:           user.ID,
 		TemplateWorkspaceID: req.TemplateWorkspaceID,
+		TemplatePack:        req.TemplatePack,
 	})
 	if err != nil {
 		if errors.Is(err, repository.ErrDuplicateEntry) {
@@ -265,6 +277,14 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, services.ErrWorkspaceTemplateTooLarge) {
 			h.RespondError(w, r, restapi.NewAPIError(http.StatusUnprocessableEntity, restapi.ErrCodeWorkspaceTemplateTooLarge, "Template workspace exceeds the seed item limit"))
+			return
+		}
+		if errors.Is(err, services.ErrWorkspacePackNotFound) {
+			h.RespondError(w, r, restapi.NewAPIError(http.StatusUnprocessableEntity, "unknown_pack", "Template pack was not found"))
+			return
+		}
+		if errors.Is(err, services.ErrWorkspacePackProvisioning) {
+			h.RespondError(w, r, restapi.NewAPIError(http.StatusUnprocessableEntity, "pack_provisioning_failed", err.Error()))
 			return
 		}
 		h.RespondInternalError(w, r)
@@ -336,8 +356,17 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if !h.DecodeBodyOrRespond(w, r, &req) {
 		return
 	}
+	if req.Key != nil {
+		*req.Key = strings.ToUpper(strings.TrimSpace(*req.Key))
+		if !services.ValidWorkspaceKey(*req.Key) {
+			h.RespondError(w, r, restapi.NewAPIError(http.StatusBadRequest, restapi.ErrCodeInvalidInput,
+				"Workspace key must contain 2 to 10 alphanumeric characters"))
+			return
+		}
+	}
 	warnings := sanitize.ApplyAllWithWarnings(
 		sanitize.Pair{Target: req.Name, Policy: sanitize.PlainTextField, Label: "Workspace name"},
+		sanitize.Pair{Target: req.Key, Policy: sanitize.ShortIdentifier, Label: "Workspace key"},
 		sanitize.Pair{Target: req.Description, Policy: sanitize.RichText, Label: "Description"},
 		sanitize.Pair{Target: req.Icon, Policy: sanitize.ShortIdentifier, Label: "Icon"},
 		sanitize.Pair{Target: req.Color, Policy: sanitize.ShortIdentifier, Label: "Color"},
@@ -352,6 +381,7 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 	ws, err := h.workspaceService.Update(services.UpdateWorkspaceParams{
 		ID:          wsID,
 		Name:        req.Name,
+		Key:         req.Key,
 		Description: req.Description,
 		Active:      req.Active,
 		Icon:        req.Icon,
@@ -367,12 +397,25 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 			h.RespondError(w, r, restapi.NewAPIError(http.StatusUnprocessableEntity, restapi.ErrCodeInvalidWorkspaceTemplate, "Personal workspaces cannot be templates"))
 			return
 		}
+		if errors.Is(err, services.ErrPersonalWorkspaceDeactivation) {
+			h.RespondError(w, r, restapi.NewAPIError(http.StatusUnprocessableEntity, restapi.ErrCodeInvalidInput, "Personal workspaces cannot be deactivated"))
+			return
+		}
+		if errors.Is(err, services.ErrWorkspaceKeyImmutable) {
+			h.RespondError(w, r, restapi.NewAPIError(http.StatusUnprocessableEntity, restapi.ErrCodeInvalidInput, "Workspace keys can only be changed for personal workspaces"))
+			return
+		}
+		if errors.Is(err, repository.ErrDuplicateEntry) {
+			h.RespondError(w, r, restapi.NewAPIError(http.StatusConflict, restapi.ErrCodeConflict, "A workspace with this key already exists"))
+			return
+		}
 		h.RespondInternalError(w, r)
 		return
 	}
 	if err := h.cacheInvalidator.Apply(services.AuthorizationInvalidation{
 		ResetPermissions:        before.Active != ws.Active,
 		ActiveWorkspacesChanged: before.Active != ws.Active,
+		WorkspaceKeysChanged:    before.Key != ws.Key,
 	}); err != nil {
 		h.RespondInternalError(w, r)
 		return

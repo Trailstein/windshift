@@ -1,14 +1,20 @@
 <script>
-  import Label from './Label.svelte';
+  import FormField from './FormField.svelte';
   import Input from './Input.svelte';
 
   /**
    * @type {{
-   *   label?: string,
+    *   label?: string,
+    *   helper?: string,
+    *   error?: string,
+    *   ariaDescribedby?: string,
+    *   ariaInvalid?: boolean,
+   *   labelSnippet?: import('svelte').Snippet | null,
    *   value?: any,
    *   type?: string,
    *   placeholder?: string,
    *   required?: boolean,
+   *   requiredMark?: boolean,
    *   disabled?: boolean,
    *   autofocus?: boolean,
    *   id?: string,
@@ -25,6 +31,8 @@
    *   title?: string,
    *   labelColor?: 'default' | 'subtle',
    *   labelClass?: string,
+   *   labelSize?: 'xs' | 'sm' | 'md',
+   *   inputClass?: string,
    *   dataTestid?: string,
    *   inputRef?: any,
    *   oninput?: (e?: any) => void,
@@ -38,10 +46,19 @@
    */
   let {
     label = '',
+    helper = '',
+    error = '',
+    ariaDescribedby = undefined,
+    ariaInvalid = undefined,
+    // Renders rich label content (icons, helper spans) in place of `label`.
+    labelSnippet = null,
     value = $bindable(''),
     type = 'text',
     placeholder = '',
     required = false,
+    // Shows the required asterisk without setting the input's `required`
+    // attribute, for fields the form validates itself.
+    requiredMark = false,
     disabled = false,
     autofocus = false,
     id = undefined,
@@ -58,6 +75,8 @@
     title = undefined,
     labelColor = 'subtle', // 'default' | 'subtle'
     labelClass = 'mb-2',
+    labelSize = 'sm',
+    inputClass = '',
     dataTestid = undefined,
     inputRef = $bindable(null),
     oninput = undefined,
@@ -70,12 +89,11 @@
   } = $props();
 </script>
 
-<div class={className}>
-  {#if label}
-    <Label for={id} {required} color={labelColor} class={labelClass}>{label}</Label>
-  {/if}
+<FormField {label} {labelSnippet} {id} {required} {requiredMark} {helper} {error} {labelColor} {labelSize} {labelClass} labelTestid={dataTestid ? `${dataTestid}-label` : undefined} class="mb-0 {className}">
   <Input
     {type}
+    {ariaDescribedby}
+    {ariaInvalid}
     {id}
     bind:value
     bind:inputRef
@@ -84,6 +102,7 @@
     {disabled}
     {autofocus}
     {size}
+    class={inputClass}
     {min}
     {max}
     {step}
@@ -102,4 +121,4 @@
     {onkeydown}
     {onkeyup}
   />
-</div>
+</FormField>

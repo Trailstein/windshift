@@ -4,14 +4,16 @@ import (
 	"net/http"
 
 	"windshift/internal/auth"
+	"windshift/internal/blobstore"
 	"windshift/internal/database"
 	"windshift/internal/objecttranslation"
 	"windshift/internal/services"
+	"windshift/internal/utils"
 )
 
 // Deps carries the dependencies v1 (and future versions) need so we can add
-// services without churning every call site. New fields go at the end with
-// nil-safe defaults so unrelated callers compile unchanged.
+// services without churning every call site. Optional fields have nil-safe
+// defaults; security-critical dependencies are documented as required.
 type Deps struct {
 	Mux               *http.ServeMux
 	DB                database.Database
@@ -21,10 +23,9 @@ type Deps struct {
 	// surface. v1 falls back to "next periodic refresh" when nil, which is
 	// fine for cold-start tooling but worth wiring for production.
 	ActionService *services.ActionService
-	// AttachmentPath is the base directory where attachment blobs are stored.
-	// Empty when attachments are disabled — the v1 download route falls back
-	// to a not-enabled response in that case.
-	AttachmentPath string
+	// Storage is the configured attachment blob backend. A nil/disabled store
+	// makes the v1 attachment routes report "not enabled".
+	Storage *blobstore.Store
 	// ItemLinkService is the fully-wired link orchestration service
 	// (asset/page permission checkers, notification + action emitters)
 	// shared with the cookie-auth handler. Required for the v1 link
@@ -79,6 +80,9 @@ type Deps struct {
 	// AuthorizationCacheInvalidator is the shared post-commit invalidation
 	// boundary used by every authorization-affecting mutation surface.
 	AuthorizationCacheInvalidator *services.AuthorizationCacheInvalidator
+	// PackProvisioner provisions built-in packs during workspace creation from
+	// a template pack. Optional: nil disables template_pack on the v1 surface.
+	PackProvisioner services.WorkspacePackProvisioner
 	// AI is the AI-tier surface (agentic chat, daily briefing) shared with
 	// the cookie-auth /api mount. Typed as a narrow interface because
 	// internal/handlers imports this package — the concrete
@@ -86,9 +90,16 @@ type Deps struct {
 	// surface.
 	AI AIHandler
 	// AIRateLimiter bounds expensive AI calls, user-keyed. Satisfied by
-	// *middleware.RateLimiter (same import-cycle reasoning as AI). Optional:
+	// *ratelimit.Limiter (same import-cycle reasoning as AI). Optional:
 	// nil falls back to the group rate limiter alone.
 	AIRateLimiter Limiter
+	// IPExtractor resolves the client IP for the v1 IP-keyed rate-limit
+	// fallback with trusted-proxy handling. Optional: nil ignores forwarded
+	// headers and uses RemoteAddr.
+	IPExtractor *utils.IPExtractor
+	// UserDeactivationService is required for admin user mutations; production
+	// shares its token/session/permission invalidators with every transport.
+	UserDeactivationService *services.UserDeactivationService
 }
 
 // AIHandler is the subset of the AI tier the bearer surface exposes.
@@ -97,8 +108,8 @@ type AIHandler interface {
 	GetDailyBriefing(w http.ResponseWriter, r *http.Request)
 }
 
-// Limiter wraps a request with a rate limit. Satisfied by the core
-// *middleware.RateLimiter.
+// Limiter wraps a request with a rate limit. Satisfied by the shared
+// *ratelimit.Limiter.
 type Limiter interface {
 	Limit(next http.Handler) http.Handler
 }

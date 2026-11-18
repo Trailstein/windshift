@@ -106,6 +106,12 @@ var recurringTasksSchemaPostgres string
 //go:embed schema/jira_import_postgres.sql
 var jiraImportSchemaPostgres string
 
+//go:embed schema/plane_import_postgres.sql
+var planeImportSchemaPostgres string
+
+//go:embed schema/custom_widgets_postgres.sql
+var customWidgetsSchemaPostgres string
+
 //go:embed schema/actions_postgres.sql
 var actionsSchemaPostgres string
 
@@ -136,6 +142,18 @@ var dailyBriefingsSchemaPostgres string
 //go:embed schema/teams_postgres.sql
 var teamsSchemaPostgres string
 
+//go:embed schema/sla_postgres.sql
+var slaSchemaPostgres string
+
+//go:embed schema/sla_warning_thresholds_postgres.sql
+var slaWarningThresholdsSchemaPostgres string
+
+//go:embed schema/sla_import_postgres.sql
+var slaImportSchemaPostgres string
+
+//go:embed schema/incidents_postgres.sql
+var incidentsSchemaPostgres string
+
 //go:embed schema/condition_sets_postgres.sql
 var conditionSetsSchemaPostgres string
 
@@ -156,6 +174,27 @@ var pageLabelsSchemaPostgres string
 
 //go:embed schema/requirements_postgres.sql
 var requirementsSchemaPostgres string
+
+//go:embed schema/canned_responses_postgres.sql
+var cannedResponsesSchemaPostgres string
+
+//go:embed schema/queues_postgres.sql
+var queuesSchemaPostgres string
+
+//go:embed schema/item_participants_postgres.sql
+var itemParticipantsSchemaPostgres string
+
+//go:embed schema/item_support_events_postgres.sql
+var itemSupportEventsSchemaPostgres string
+
+//go:embed schema/action_trigger_marks_postgres.sql
+var actionTriggerMarksSchemaPostgres string
+
+//go:embed schema/milestone_comments_postgres.sql
+var milestoneCommentsSchemaPostgres string
+
+//go:embed schema/milestone_history_postgres.sql
+var milestoneHistorySchemaPostgres string
 
 //go:embed schema/agents_postgres.sql
 var agentsSchemaPostgres string
@@ -185,6 +224,31 @@ type schemaFile struct {
 	content string
 }
 
+// minimumPostgresVersionNum is the lowest supported PostgreSQL version, encoded
+// the way the server reports server_version_num (15.0 => 150000).
+const minimumPostgresVersionNum = 150000
+
+// requirePostgresVersion refuses a server older than the supported minimum.
+// Kept separate from the query so the comparison is unit-testable.
+func requirePostgresVersion(versionNum int) error {
+	if versionNum < minimumPostgresVersionNum {
+		return fmt.Errorf(
+			"unsupported PostgreSQL %d.%d; Windshift requires PostgreSQL %d or newer",
+			versionNum/10000, versionNum%10000, minimumPostgresVersionNum/10000,
+		)
+	}
+	return nil
+}
+
+// checkPostgresVersion reads the server version and applies the minimum gate.
+func checkPostgresVersion(db *sql.DB) error {
+	var versionNum int
+	if err := db.QueryRow(`SELECT current_setting('server_version_num')::int`).Scan(&versionNum); err != nil {
+		return fmt.Errorf("read postgres server version: %w", err)
+	}
+	return requirePostgresVersion(versionNum)
+}
+
 // NewPostgresDB creates a new PostgreSQL database connection.
 // maxConns sizes the pool (idle pool = maxConns/2, min 1).
 func NewPostgresDB(connectionString string, maxConns int) (Database, error) {
@@ -199,6 +263,12 @@ func NewPostgresDB(connectionString string, maxConns int) (Database, error) {
 
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("failed to ping postgres database: %w", err)
+	}
+
+	// Refuse an unsupported server before any schema or migration work runs.
+	if err := checkPostgresVersion(db); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 
 	idle := maxConns / 2
@@ -544,6 +614,8 @@ func (p *PostgresDB) getPostgresSchemaFiles() []schemaFile {
 		{"asset_reports_postgres.sql", assetReportsSchemaPostgres},
 		{"recurring_tasks_postgres.sql", recurringTasksSchemaPostgres},
 		{"jira_import_postgres.sql", jiraImportSchemaPostgres},
+		{"plane_import_postgres.sql", planeImportSchemaPostgres},
+		{"custom_widgets_postgres.sql", customWidgetsSchemaPostgres},
 		{"actions_postgres.sql", actionsSchemaPostgres},
 		{"asset_actions_postgres.sql", assetActionsSchemaPostgres},
 		{"labels_postgres.sql", labelsSchemaPostgres},
@@ -552,277 +624,33 @@ func (p *PostgresDB) getPostgresSchemaFiles() []schemaFile {
 		{"ldap_postgres.sql", ldapSchemaPostgres},
 		{"daily_briefings_postgres.sql", dailyBriefingsSchemaPostgres},
 		{"teams_postgres.sql", teamsSchemaPostgres},
+		{"sla_postgres.sql", slaSchemaPostgres},
+		{"sla_warning_thresholds_postgres.sql", slaWarningThresholdsSchemaPostgres},
+		{"sla_import_postgres.sql", slaImportSchemaPostgres},
+		{"incidents_postgres.sql", incidentsSchemaPostgres},
 		{"condition_sets_postgres.sql", conditionSetsSchemaPostgres},
 		{"approvals_postgres.sql", approvalsSchemaPostgres},
 		{"integrations_postgres.sql", integrationsSchemaPostgres},
 		{"pages_postgres.sql", pagesSchemaPostgres},
 		{"page_labels_postgres.sql", pageLabelsSchemaPostgres},
 		{"requirements_postgres.sql", requirementsSchemaPostgres},
+		{"canned_responses_postgres.sql", cannedResponsesSchemaPostgres},
+		{"queues_postgres.sql", queuesSchemaPostgres},
+		{"item_participants_postgres.sql", itemParticipantsSchemaPostgres},
+		{"item_support_events_postgres.sql", itemSupportEventsSchemaPostgres},
+		{"action_trigger_marks_postgres.sql", actionTriggerMarksSchemaPostgres},
+		{"milestone_comments_postgres.sql", milestoneCommentsSchemaPostgres},
+		{"milestone_history_postgres.sql", milestoneHistorySchemaPostgres},
 		{"agents_postgres.sql", agentsSchemaPostgres},
 		{"events_postgres.sql", eventsSchemaPostgres},
 		{"action_event_targets_postgres.sql", actionEventTargetsSchemaPostgres},
 	}
 }
 
-// initializePostgresDefaultData initializes default data for a fresh PostgreSQL installation
+// initializePostgresDefaultData initializes default data for a fresh
+// PostgreSQL installation.
 func (p *PostgresDB) initializePostgresDefaultData() error {
-	// Check if we already have default data by looking for status categories
-	var categoryCount int
-	err := p.db.QueryRow("SELECT COUNT(*) FROM status_categories").Scan(&categoryCount)
-	if err != nil {
-		return fmt.Errorf("failed to check existing status categories: %w", err)
-	}
-
-	// If we already have status categories, assume default data exists
-	if categoryCount > 0 {
-		return nil
-	}
-
-	// Begin transaction for atomic initialization
-	tx, err := p.db.Begin()
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	// 1. Create default status categories
-	categoryIDs := make(map[string]int64)
-	for _, cat := range defaultStatusCategories {
-		var id int64
-		err = tx.QueryRow(
-			"INSERT INTO status_categories (builtin_key, name, color, description, is_default, is_completed) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-			cat.builtinKey, cat.name, cat.color, cat.description, cat.isDefault, cat.isCompleted,
-		).Scan(&id)
-		if err != nil {
-			return fmt.Errorf("failed to create status category %s: %w", cat.name, err)
-		}
-		categoryIDs[cat.name] = id
-	}
-
-	// 2. Create default statuses
-	statusIDs := make(map[string]int64)
-	for _, status := range defaultStatuses {
-		categoryID := categoryIDs[status.category]
-		var id int64
-		err = tx.QueryRow(
-			"INSERT INTO statuses (builtin_key, name, description, category_id, is_default) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-			status.builtinKey, status.name, status.description, categoryID, status.isDefault,
-		).Scan(&id)
-		if err != nil {
-			return fmt.Errorf("failed to create status %s: %w", status.name, err)
-		}
-		statusIDs[status.name] = id
-	}
-
-	// 3. Create default workflow
-	var workflowID int64
-	err = tx.QueryRow(
-		"INSERT INTO workflows (builtin_key, name, description, is_default) VALUES ($1, $2, $3, $4) RETURNING id",
-		"default", "Default Workflow", "Basic workflow for getting work done", true,
-	).Scan(&workflowID)
-	if err != nil {
-		return fmt.Errorf("failed to create default workflow: %w", err)
-	}
-
-	// 4. Create workflow transitions
-	for i, transition := range defaultTransitions {
-		var fromStatusID *int64
-		if transition.from != "" {
-			id := statusIDs[transition.from]
-			fromStatusID = &id
-		}
-		toStatusID := statusIDs[transition.to]
-
-		_, err = tx.Exec(
-			"INSERT INTO workflow_transitions (workflow_id, from_status_id, to_status_id, display_order) VALUES ($1, $2, $3, $4)",
-			workflowID, fromStatusID, toStatusID, i,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create transition from %s to %s: %w", transition.from, transition.to, err)
-		}
-	}
-
-	// 5. Create default screen with basic fields
-	var screenID int64
-	err = tx.QueryRow(
-		"INSERT INTO screens (builtin_key, name, description) VALUES ($1, $2, $3) RETURNING id",
-		"default", "Default Screen", "Default screen with essential work item fields",
-	).Scan(&screenID)
-	if err != nil {
-		return fmt.Errorf("failed to create default screen: %w", err)
-	}
-
-	// 6. Add default fields to the screen
-	for _, field := range defaultScreenFields {
-		_, err = tx.Exec(
-			"INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width) VALUES ($1, $2, $3, $4, $5, $6)",
-			screenID, field.fieldType, field.fieldIdentifier, field.displayOrder, field.isRequired, field.fieldWidth,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to add field %s to default screen: %w", field.fieldIdentifier, err)
-		}
-	}
-
-	// 7. Create default configuration set
-	var configSetID int64
-	err = tx.QueryRow(
-		"INSERT INTO configuration_sets (builtin_key, name, description, workflow_id, is_default) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-		"default", "Default Configuration", "Default configuration set with basic workflow and screen", workflowID, true,
-	).Scan(&configSetID)
-	if err != nil {
-		return fmt.Errorf("failed to create default configuration set: %w", err)
-	}
-
-	// 8. Assign default screen to configuration set for all contexts
-	for _, context := range defaultScreenContexts {
-		_, err = tx.Exec(
-			"INSERT INTO configuration_set_screens (configuration_set_id, screen_id, context) VALUES ($1, $2, $3)",
-			configSetID, screenID, context,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to assign screen to configuration set for %s context: %w", context, err)
-		}
-	}
-
-	// 9. Create default link types
-	for _, linkType := range defaultLinkTypes {
-		_, err = tx.Exec(
-			"INSERT INTO link_types (builtin_key, name, description, forward_label, reverse_label, color, is_system, allowed_entity_types) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-			linkType.builtinKey, linkType.name, linkType.description, linkType.forwardLabel, linkType.reverseLabel, linkType.color, linkType.isSystem, linkType.allowedEntityTypes,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create link type %s: %w", linkType.name, err)
-		}
-	}
-
-	// 11. Create default system settings
-	for _, setting := range defaultSystemSettings {
-		_, err = tx.Exec(
-			"INSERT INTO system_settings (key, value, value_type, description, category) VALUES ($1, $2, $3, $4, $5)",
-			setting.key, setting.value, setting.valueType, setting.description, setting.category,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create system setting %s: %w", setting.key, err)
-		}
-	}
-
-	// 12. Create default hierarchy levels
-	for _, hl := range defaultHierarchyLevels {
-		_, err = tx.Exec(
-			"INSERT INTO hierarchy_levels (builtin_key, level, name, description) VALUES ($1, $2, $3, $4)",
-			hl.builtinKey, hl.level, hl.name, hl.description,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create hierarchy level %s: %w", hl.name, err)
-		}
-	}
-
-	// 13. Create default item types with icons and colors
-	for _, itemType := range defaultItemTypes {
-		_, err = tx.Exec(
-			"INSERT INTO item_types (builtin_key, configuration_set_id, name, description, icon, color, hierarchy_level, sort_order, is_default) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-			itemType.builtinKey, configSetID, itemType.name, itemType.description, itemType.icon, itemType.color, itemType.hierarchyLevel, itemType.sortOrder, true,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create default item type %s: %w", itemType.name, err)
-		}
-	}
-
-	// 13b. Bind selected item types to the default configuration set (excluding Initiative for simplified setup)
-	for _, typeName := range defaultItemTypeBindings {
-		var itemTypeID int64
-		err = tx.QueryRow("SELECT id FROM item_types WHERE name = $1", typeName).Scan(&itemTypeID)
-		if err != nil {
-			return fmt.Errorf("failed to get item type ID for %s: %w", typeName, err)
-		}
-		_, err = tx.Exec(
-			"INSERT INTO configuration_set_item_types (configuration_set_id, item_type_id) VALUES ($1, $2)",
-			configSetID, itemTypeID,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to bind item type %s to default configuration set: %w", typeName, err)
-		}
-	}
-
-	// 14. Create default Notification Mail channel
-	_, err = tx.Exec(
-		"INSERT INTO channels (name, type, direction, description, status, is_default, config) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-		"Notification Mail", "smtp", "outbound", "Default SMTP channel for sending notification emails", "pending", true, defaultNotificationChannelConfig,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to create default notification mail channel: %w", err)
-	}
-
-	// 14. Create default themes with dual light/dark nav colors
-	for _, theme := range defaultThemes {
-		_, err = tx.Exec(
-			"INSERT INTO themes (builtin_key, name, description, is_default, is_active, nav_background_color_light, nav_text_color_light, nav_background_color_dark, nav_text_color_dark) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-			theme.builtinKey, theme.name, theme.description, theme.isDefault, theme.isActive, theme.navBackgroundColorLight, theme.navTextColorLight, theme.navBackgroundColorDark, theme.navTextColorDark,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create theme %s: %w", theme.name, err)
-		}
-	}
-
-	// 12. Create default priorities if none exist
-	var priorityCount int
-	err = tx.QueryRow("SELECT COUNT(*) FROM priorities").Scan(&priorityCount)
-	if err != nil {
-		return fmt.Errorf("failed to check existing priorities: %w", err)
-	}
-
-	if priorityCount == 0 {
-		_, err = tx.Exec(defaultDataPostgresSQL)
-		if err != nil {
-			return fmt.Errorf("failed to create default priorities: %w", err)
-		}
-	}
-
-	// 16. Create default notification settings
-	// (built-in email templates are seeded by emailutil.SeedTemplates from
-	// the server bootstrap after Initialize completes — keeps the database
-	// layer free of email-domain imports.)
-	var notificationSettingID int64
-	err = tx.QueryRow(
-		"INSERT INTO notification_settings (builtin_key, name, description, is_active, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-		"default", "Default Notifications", "Standard notification rules for work item updates", true, nil,
-	).Scan(&notificationSettingID)
-	if err != nil {
-		return fmt.Errorf("failed to create default notification setting: %w", err)
-	}
-
-	// 17. Create default notification event rules
-	// NOTE: mention.created intentionally absent — mentions are NOT
-	// configurable; they always notify the mentioned user (subject to the
-	// workspace-visibility check enforced in mention_service.go).
-
-	for _, rule := range defaultNotificationEventRules {
-		_, err = tx.Exec(
-			`INSERT INTO notification_event_rules
-			 (notification_setting_id, event_type, is_enabled, notify_assignee, notify_creator,
-			  notify_watchers, notify_workspace_admins)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			notificationSettingID, rule.eventType, true, rule.notifyAssignee,
-			rule.notifyCreator, rule.notifyWatchers, false,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to create notification rule for %s: %w", rule.eventType, err)
-		}
-	}
-
-	// 18. Link notification setting to default configuration set
-	_, err = tx.Exec(
-		"INSERT INTO configuration_set_notification_settings (configuration_set_id, notification_setting_id) VALUES ($1, $2)",
-		configSetID, notificationSettingID,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to link notification setting to configuration set: %w", err)
-	}
-
-	// Commit the transaction
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit default data: %w", err)
-	}
-
-	return nil
+	return seedFreshInstall(p.db, func(tx *sql.Tx) seedWriter {
+		return postgresSeedWriter{NewPostgresTx(tx)}
+	})
 }

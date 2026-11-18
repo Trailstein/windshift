@@ -1,14 +1,13 @@
 <script>
-  import {
-    IconPlus,
-    IconChevronLeft,
-    IconExternalLink,
-    IconHistory,
-    IconCopy,
-    IconChevronDown,
-    IconUser,
-  } from '@tabler/icons-svelte-runes';
-  import { api } from '../../api.js';
+  import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
+import IconChevronLeft from '@tabler/icons-svelte-runes/icons/chevron-left';
+import IconExternalLink from '@tabler/icons-svelte-runes/icons/external-link';
+import IconHistory from '@tabler/icons-svelte-runes/icons/history';
+import IconCopy from '@tabler/icons-svelte-runes/icons/copy';
+import IconChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
+import IconUser from '@tabler/icons-svelte-runes/icons/user';
+import { requirements } from '../../api/requirements.js';
+import { getAssignableUsers } from '../../api/users.js';
   import { navigate } from '../../router.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
@@ -29,6 +28,10 @@
   import { canEditRequirement } from './requirementFormHelpers.js';
   import { formatDateShort } from '../../utils/dateFormatter.js';
   import { successToast } from '../../stores/toasts.svelte.js';
+  import RequirementTree from './RequirementTree.svelte';
+  import RequirementMoveDialog from './RequirementMoveDialog.svelte';
+  import IconList from '@tabler/icons-svelte-runes/icons/list';
+  import IconSitemap from '@tabler/icons-svelte-runes/icons/sitemap';
 
   let { workspaceId, requirementNumber = null } = $props();
 
@@ -54,6 +57,11 @@
   let detailError = $state('');
   let historyOpen = $state(false);
   let savingMeta = $state(false);
+  let viewMode = $state('list');
+  let treeRows = $state([]);
+  let treeLoading = $state(false);
+  let moveOpen = $state(false);
+  let moveTarget = $state(null);
 
   const canCreate = $derived(
     workspacePermissions.isSystemAdmin ||
@@ -93,7 +101,7 @@
 
   $effect(() => {
     assignableUsersLoading = true;
-    void api.getAssignableUsers(workspaceId)
+    void getAssignableUsers(workspaceId)
       .then((users) => { assignableUsers = users || []; })
       .finally(() => { assignableUsersLoading = false; });
   });
@@ -103,14 +111,40 @@
       void loadDetail();
       return;
     }
+    if (viewMode === 'tree') {
+      void loadTree();
+      return;
+    }
     void loadList();
   });
+
+  async function loadTree() {
+    treeLoading = true;
+    error = '';
+    try {
+      treeRows = (await requirements.listTree(workspaceId)) ?? [];
+    } catch (err) {
+      error = err?.message || t('requirements.loadError');
+      treeRows = [];
+    } finally {
+      treeLoading = false;
+    }
+  }
+
+  function openMove(requirement) {
+    moveTarget = requirement;
+    moveOpen = true;
+  }
+
+  function onMoved() {
+    void loadTree();
+  }
 
   async function loadList() {
     loading = true;
     error = '';
     try {
-      const result = await api.requirements.list(workspaceId, {
+      const result = await requirements.list(workspaceId, {
         q: searchQuery.trim() || undefined,
         requirement_type: filterType || undefined,
         status: filterStatus || undefined,
@@ -137,7 +171,7 @@
     detailLoading = true;
     detailError = '';
     try {
-      detail = await api.requirements.get(workspaceId, requirementNumber);
+      detail = await requirements.get(workspaceId, requirementNumber);
     } catch (err) {
       detailError = err?.message || t('requirements.loadError');
       detail = null;
@@ -185,7 +219,7 @@
     savingMeta = true;
     detailError = '';
     try {
-      detail = await api.requirements.update(workspaceId, detail.requirement_number, patch);
+      detail = await requirements.update(workspaceId, detail.requirement_number, patch);
     } catch (err) {
       detailError = err?.message || t('requirements.updateError');
       metaType = detail.requirement_type;
@@ -349,6 +383,32 @@
   <div class="requirements-list flex h-full min-h-0 flex-col min-w-0 p-4">
     <PageHeader title={t('requirements.navTitle')}>
       {#snippet actions()}
+        <div class="view-toggle" role="group" aria-label={t('requirements.navTitle')}>
+          <button
+            type="button"
+            class="view-toggle__btn"
+            class:active={viewMode === 'list'}
+            aria-pressed={viewMode === 'list'}
+            title={t('requirements.viewList')}
+            aria-label={t('requirements.viewList')}
+            data-testid="requirements-view-list"
+            onclick={() => (viewMode = 'list')}
+          >
+            <IconList size={16} />
+          </button>
+          <button
+            type="button"
+            class="view-toggle__btn"
+            class:active={viewMode === 'tree'}
+            aria-pressed={viewMode === 'tree'}
+            title={t('requirements.viewTree')}
+            aria-label={t('requirements.viewTree')}
+            data-testid="requirements-view-tree"
+            onclick={() => (viewMode = 'tree')}
+          >
+            <IconSitemap size={16} />
+          </button>
+        </div>
         {#if canCreate}
           <Button onclick={openCreate}>
             <IconPlus size={16} />
@@ -358,23 +418,34 @@
       {/snippet}
     </PageHeader>
 
-    <RequirementListFilters
-      {workspaceId}
-      bind:searchQuery
-      bind:filterType
-      bind:filterStatus
-      bind:filterOwnerId
-      bind:filterItemLinks
-      bind:filterTestLinks
-      bind:selectedLabelIds
-      onchange={applyFilters}
-    />
+    {#if viewMode === 'list'}
+      <RequirementListFilters
+        {workspaceId}
+        bind:searchQuery
+        bind:filterType
+        bind:filterStatus
+        bind:filterOwnerId
+        bind:filterItemLinks
+        bind:filterTestLinks
+        bind:selectedLabelIds
+        onchange={applyFilters}
+      />
+    {/if}
 
     {#if error}
       <p class="mb-3 text-sm text-[var(--ds-text-danger)]">{error}</p>
     {/if}
 
     <div class="requirements-list__table min-h-0 min-w-0 flex-1">
+    {#if viewMode === 'tree'}
+      <RequirementTree
+        rows={treeRows}
+        loading={treeLoading}
+        {canEdit}
+        onSelect={openRow}
+        onMove={openMove}
+      />
+    {:else}
     <DataTable
       {columns}
       data={rows}
@@ -409,24 +480,62 @@
         {formatDateShort(item.updated_at)}
       {/snippet}
     </DataTable>
+    {/if}
     </div>
 
-    <div class="mt-4 flex items-center justify-end gap-2">
-      <Button variant="secondary" size="sm" onclick={prevPage} disabled={pageIndex === 0 || loading}>
-        {t('common.previous')}
-      </Button>
-      <span class="text-sm text-[var(--ds-text-subtle)]">
-        {t('requirements.pageRange', { start: pageStart, end: pageEnd, total: totalItems })}
-      </span>
-      <Button variant="secondary" size="sm" onclick={nextPage} disabled={!hasNextPage || loading}>
-        {t('common.next')}
-      </Button>
-    </div>
+    {#if viewMode === 'list'}
+      <div class="mt-4 flex items-center justify-end gap-2">
+        <Button variant="secondary" size="sm" onclick={prevPage} disabled={pageIndex === 0 || loading}>
+          {t('common.previous')}
+        </Button>
+        <span class="text-sm text-[var(--ds-text-subtle)]">
+          {t('requirements.pageRange', { start: pageStart, end: pageEnd, total: totalItems })}
+        </span>
+        <Button variant="secondary" size="sm" onclick={nextPage} disabled={!hasNextPage || loading}>
+          {t('common.next')}
+        </Button>
+      </div>
+    {/if}
 
+    <RequirementMoveDialog
+      {workspaceId}
+      requirement={moveTarget}
+      allRequirements={treeRows}
+      bind:open={moveOpen}
+      onMoved={onMoved}
+    />
   </div>
 {/if}
 
 <style>
+  .view-toggle {
+    display: inline-flex;
+    overflow: hidden;
+    border: 1px solid var(--ds-border);
+    border-radius: 0.375rem;
+  }
+  .view-toggle__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border: none;
+    background: transparent;
+    color: var(--ds-text-subtle);
+    cursor: pointer;
+  }
+  .view-toggle__btn + .view-toggle__btn {
+    border-left: 1px solid var(--ds-border);
+  }
+  .view-toggle__btn:hover {
+    background: var(--ds-background-neutral-hovered);
+    color: var(--ds-text);
+  }
+  .view-toggle__btn.active {
+    background: var(--ds-surface-selected);
+    color: var(--ds-text);
+  }
   .requirements-detail {
     min-width: 0;
   }

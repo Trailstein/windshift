@@ -1,14 +1,22 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
   import { currentRoute } from '../router.js';
-  import { authStore } from '../stores';
-  import { AlertCircle, Check } from '@lucide/svelte';
+  import { authStore } from '../stores/auth.svelte.js';
+  import AlertCircle from '@lucide/svelte/icons/alert-circle';
+  import Check from '@lucide/svelte/icons/check';
   import { t } from '../stores/i18n.svelte.js';
 
   // Components
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
   import Spinner from '../components/Spinner.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import LazyRootView from '../components/LazyRootView.svelte';
+  import Link from '../components/Link.svelte';
+  import { portalBoards } from '../api/portalBoards.js';
+  let { experience = null } = $props();
+  const loadLinkedBoard = () => import('../pages/PublicBoard.svelte');
+  const linkedPlacementId = $derived($currentRoute.params?.placementId || null);
+  const linkedBoardClient = $derived(linkedPlacementId ? portalBoards.client($currentRoute.params.slug, linkedPlacementId) : null);
   import Button from '../components/Button.svelte';
   import PortalHeader from '../portal/PortalHeader.svelte';
   import PortalHero from '../portal/PortalHero.svelte';
@@ -17,6 +25,8 @@
   import PortalMyApprovals from '../portal/PortalMyApprovals.svelte';
   import PortalMyDrafts from '../portal/PortalMyDrafts.svelte';
   import PortalSections from '../portal/PortalSections.svelte';
+  import PortalKBBrowse from '../portal/PortalKBBrowse.svelte';
+  import PortalKBArticle from '../portal/PortalKBArticle.svelte';
   import PortalCustomizePanel from '../portal/PortalCustomizePanel.svelte';
 
   // Modals
@@ -29,6 +39,7 @@
   import RequestTypeModal from '../dialogs/RequestTypeModal.svelte';
   import AssetReportModal from '../dialogs/AssetReportModal.svelte';
   import AssetReportFormModal from '../dialogs/AssetReportFormModal.svelte';
+  import GlobalConfirmDialog from '../dialogs/GlobalConfirmDialog.svelte';
 
   /** @type {any} */
   const AlertCircleIcon = AlertCircle;
@@ -44,7 +55,9 @@
     portalRequestsStore,
   } from '../stores/portalActivity.svelte.js';
   import { portalAuthStore } from '../stores/portalAuth.svelte.js';
-  import { api } from '../api.js';
+  import { itemTypes } from '../api/configuration.js';
+  import { portal } from '../api/portal.js';
+  import { assetReports } from '../api/channels.js';
   import { navigate } from '../router.js';
 
   // Modal states (kept local since they are component-specific)
@@ -112,11 +125,30 @@
   let approvalIdParam = $derived($currentRoute.query?.id);
   let requestTypeParam = $derived($currentRoute.query?.['request-type']);
 
+  // Prefill values for a route-bound request form, keyed by field_identifier.
+  let requestPrefill = $state({});
+
+  // Parse ?prefill.<field_identifier>=<value> from the current URL. The
+  // optional .label suffix carries display text only and is never a value.
+  function parsePrefill(query) {
+    const prefill = {};
+    for (const [key, value] of Object.entries(query || {})) {
+      if (!key.startsWith('prefill.')) continue;
+      const field = key.slice('prefill.'.length);
+      if (!field || field.endsWith('.label')) continue;
+      prefill[field] = value;
+    }
+    return prefill;
+  }
+
   // Track auth check completion to prevent flash of unauthenticated content
   let authCheckComplete = $state(false);
 
-  // Track if we've synced the URL state (to avoid re-syncing on every change)
-  let urlStateSynced = $state(false);
+  // Track the auth state we last synced the URL view state for. A deep link
+  // followed while signed out resolves its target only after sign-in, so the
+  // sync has to run once more when auth flips. It must not re-run on every
+  // route change, which would re-fetch a request the store already selected.
+  let urlStateSyncedForAuth = $state(/** @type {boolean|null} */ (null));
 
   // Track previous auth state to detect login events
   let previousAuthState = $state(false);
@@ -132,6 +164,22 @@
     typeof $currentRoute?.path === 'string' && $currentRoute.path.endsWith('/profile')
   );
 
+  // Knowledge-base routes share the 'portal' view too: /kb lists the
+  // published articles, /kb/{pageId} shows one. Discriminated on path the
+  // same way as /profile; the article id comes from the route params.
+  let isKBBrowseRoute = $derived(/\/kb\/?$/.test($currentRoute?.path ?? ''));
+  let isKBArticleRoute = $derived(/\/kb\/\d+$/.test($currentRoute?.path ?? ''));
+
+  // Request-type routes mirror the KB routes: /request/{requestTypeId} opens
+  // that form, optionally with prefill.* query params.
+  let isRequestRoute = $derived(/\/request\/\d+$/.test($currentRoute?.path ?? ''));
+  let requestTypeIdFromRoute = $derived(
+    isRequestRoute ? Number($currentRoute.params?.requestTypeId) : null
+  );
+  let kbPageId = $derived(
+    isKBArticleRoute ? Number($currentRoute.params?.pageId) : null
+  );
+
   onMount(async () => {
     window.addEventListener('hashchange', captureMagicLinkHash);
 
@@ -143,9 +191,6 @@
     portalStore.hydrateUserBootstrap(userBootstrap);
     previousAuthState = userBootstrap?.authenticated === true;
     authCheckComplete = true;
-
-    // Apply theme CSS variables
-    applyThemeStyles();
   });
 
   onDestroy(() => {
@@ -154,63 +199,63 @@
     portalAuthStore.reset();
   });
 
-  // Sync portal view state from URL after auth check completes
+  // Sync portal view state from URL once the auth check completes and again
+  // when the customer signs in, so magic-link deep links land on their target.
   $effect(() => {
-    if (!authCheckComplete || urlStateSynced) return;
-
-    // Only sync once on initial load
-    urlStateSynced = true;
+    if (!authCheckComplete || urlStateSyncedForAuth === isUserAuthenticated) return;
+    urlStateSyncedForAuth = isUserAuthenticated;
 
     if (viewParam === 'requests') {
       // Set showMyRequests directly (don't toggle, which would navigate again)
       portalRequestsStore.setVisible(true);
 
-      // If a specific request ID is in URL, load and view it
-      if (requestIdParam) {
+      // If a specific request ID is in URL, load and view it. Signed-out
+      // visitors cannot read it yet; the post-login pass retries.
+      if (requestIdParam && isUserAuthenticated) {
         portalRequestsStore.loadAndView(requestIdParam);
       }
     } else if (viewParam === 'approvals') {
       portalApprovalsStore.setVisible(true);
 
       // Deep-link to a specific approval (magic-link `&next=` lands here).
-      if (approvalIdParam) {
+      if (approvalIdParam && isUserAuthenticated) {
         portalApprovalsStore.loadAndView(approvalIdParam);
       }
     } else {
       portalRequestsStore.setVisible(false);
       portalApprovalsStore.setVisible(false);
 
-      // Check for request-type param to auto-open form
+      // The legacy ?request-type= deep link is now an alias for the real
+      // request route.
       if (requestTypeParam) {
         const requestTypeId = parseInt(requestTypeParam, 10);
         if (!isNaN(requestTypeId)) {
-          // Wait for request types to load, then open the form
-          const checkAndOpenForm = () => {
-            const rt = portalCatalogStore.requestTypes.find(t => t.id === requestTypeId);
-            if (rt) {
-              openRequestForm(rt);
-              // Clear the query param from URL without reload
-              const slug = $currentRoute.params?.slug;
-              window.history.replaceState({}, '', `/portal/${slug}`);
-            }
-          };
-          // If request types already loaded, open immediately; otherwise wait
-          if (portalCatalogStore.requestTypes.length > 0) {
-            checkAndOpenForm();
-          } else {
-            // Poll briefly for request types to load
-            const interval = setInterval(() => {
-              if (portalCatalogStore.requestTypes.length > 0) {
-                clearInterval(interval);
-                checkAndOpenForm();
-              }
-            }, 100);
-            // Clear interval after 5 seconds to prevent infinite polling
-            setTimeout(() => clearInterval(interval), 5000);
-          }
+          navigate(`/portal/${$currentRoute.params?.slug}/request/${requestTypeId}`, {
+            replace: true,
+          });
         }
       }
     }
+  });
+
+  // Open the request form for a /request/{id} route once request types are
+  // loaded, applying any prefill.* values. The URL stays authoritative so
+  // refresh/back/forward reopen the same form. Signed-out visitors get the
+  // login dialog and the URL is preserved for after login.
+  $effect(() => {
+    if (!authCheckComplete || !isRequestRoute || !requestTypeIdFromRoute) return;
+    if (!isUserAuthenticated) {
+      portalStore.showLoginDialog = true;
+      return;
+    }
+    // Already showing this form (e.g. from a card click) — don't reopen.
+    if (showRequestFormModal && selectedRequestTypeForForm?.id === requestTypeIdFromRoute) return;
+
+    const rt = portalCatalogStore.requestTypes.find((t) => t.id === requestTypeIdFromRoute);
+    if (!rt) return;
+    selectedRequestTypeForForm = rt;
+    requestPrefill = parsePrefill($currentRoute.query);
+    showRequestFormModal = true;
   });
 
   // Replace the anonymous sign-in shell with the protected portal after login,
@@ -232,16 +277,6 @@
     previousAuthState = currentAuth;
   });
 
-  // Apply theme CSS variables when isDarkMode changes
-  $effect(() => {
-    applyThemeStyles();
-  });
-
-  function applyThemeStyles() {
-    if (typeof document === 'undefined') return;
-    document.documentElement.dataset.colorMode = portalStore.isDarkMode ? 'dark' : 'light';
-  }
-
   // Handle ESC key to close customize panel
   function handleKeydown(event) {
     if (event.key === 'Escape') {
@@ -254,7 +289,7 @@
   // Load item types when opening request type modal
   async function loadItemTypes() {
     try {
-      availableItemTypes = await api.itemTypes.getAll();
+      availableItemTypes = await itemTypes.getAll();
     } catch (err) {
       console.error('Failed to load item types:', err);
     }
@@ -322,8 +357,19 @@
       return;
     }
 
+    requestPrefill = {};
     selectedRequestTypeForForm = requestType;
     showRequestFormModal = true;
+  }
+
+  // Closing a route-bound form returns to the portal home so the URL does not
+  // keep pointing at a form that is no longer open.
+  function handleRequestFormClose() {
+    showRequestFormModal = false;
+    requestPrefill = {};
+    if (isRequestRoute) {
+      navigate(`/portal/${$currentRoute.params?.slug}`, { replace: true });
+    }
   }
 
   function handleRequestSubmitted(itemId) {
@@ -336,7 +382,7 @@
 
   // Resume from the Drafts view: switch back to portal home, then open the
   // request form modal for the requested type. The modal's load effect picks
-  // up the existing draft via api.portal.drafts.getForRequestType and jumps
+  // up the existing draft via portal.drafts.getForRequestType and jumps
   // to the saved step automatically — no extra plumbing required here.
   function handleResumeDraft({ requestType }) {
     if (!requestType) return;
@@ -430,9 +476,14 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <!-- Portal Page - Standalone, no Windshift navigation -->
+<!-- The portal theme is a channel look-and-feel setting, independent of the
+     signed-in user's app color mode. Scope it to this subtree with
+     data-ds-color-mode so it never mutates the document root, which would
+     otherwise leak into the app on Back to App. -->
 <div
   class="min-h-screen flex flex-col"
   style="background-color: var(--ds-surface, #ffffff);"
+  data-ds-color-mode={portalStore.isDarkMode ? 'dark' : 'light'}
   data-testid="portal-page"
   data-ready={!!portalStore.portalData && authCheckComplete && !portalStore.loading}
 >
@@ -462,7 +513,7 @@
           <p style="color: var(--ds-text-subtle);">{t('portal.checkingAuth')}</p>
         </div>
       </div>
-    {:else if isUserAuthenticated}
+    {:else if isUserAuthenticated || linkedPlacementId}
       <!-- AUTHENTICATED: Show full portal -->
       <div class="flex-1 flex flex-col">
         <!-- Edit Mode Top Bar -->
@@ -483,17 +534,32 @@
 
         <!-- Stable portal navigation -->
         <PortalHeader />
+        {#if experience?.boards?.length}
+          <nav class="flex gap-2 overflow-x-auto px-6 py-2" aria-label="Portal boards" data-testid="portal-board-navigation">
+            {#each experience.boards as board (board.id)}<Link href={`/portal/${experience.slug}/boards/${board.id}`} active={linkedPlacementId === board.id} data-testid={`portal-board-link-${board.id}`}>{board.label}</Link>{/each}
+          </nav>
+        {/if}
 
-        <!-- Branded search hero on the portal home. -->
-        {#if !portalRequestsStore.visible && !portalApprovalsStore.visible && !portalDraftsStore.visible && !isProfileRoute}
+        <!-- Branded search hero on the portal home. Hidden on the
+             knowledge-base routes, which are full sections of their own. -->
+        {#if !linkedPlacementId && !portalRequestsStore.visible && !portalApprovalsStore.visible && !portalDraftsStore.visible && !isProfileRoute && !isKBBrowseRoute && !isKBArticleRoute}
           <PortalHero />
         {/if}
 
         <!-- Portal work area -->
         <main class="flex-1" style="background-color: var(--ds-surface);">
           <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-            {#if isProfileRoute}
+            {#if linkedPlacementId}
+              {#key linkedPlacementId}<LazyRootView loader={loadLinkedBoard} label="Board" componentProps={{ slug: $currentRoute.params.slug, client: linkedBoardClient, embedded: true, initialItemKey: $currentRoute.params?.itemKey || null,
+                onitemchange: key => navigate(`/portal/${experience.slug}/boards/${linkedPlacementId}${key ? `/items/${encodeURIComponent(key)}` : ''}`),
+                onaccessdenied: status => { if (status === 401) portalStore.showLoginDialog = true; },
+              }} />{/key}
+            {:else if isProfileRoute}
               <PortalProfile />
+            {:else if isKBArticleRoute}
+              <PortalKBArticle pageId={kbPageId} />
+            {:else if isKBBrowseRoute}
+              <PortalKBBrowse />
             {:else if portalApprovalsStore.visible}
               <PortalMyApprovals />
             {:else if portalDraftsStore.visible}
@@ -530,8 +596,9 @@
           requestType={selectedRequestTypeForForm}
           portalSlug={portalStore.portalData.slug}
           isDarkMode={portalStore.isDarkMode}
+          prefill={requestPrefill}
           onsubmitted={handleRequestSubmitted}
-          onclose={() => showRequestFormModal = false}
+          onclose={handleRequestFormClose}
         />
       {/if}
 
@@ -582,9 +649,9 @@
           resourceId={selectedAssetReportForFields.id}
           resourceName={selectedAssetReportForFields.name}
           apiHandlers={{
-            getFields: (id) => api.assetReports.getFields(id),
-            getAvailableFields: (id) => api.assetReports.getAvailableFields(id),
-            updateFields: (id, fields) => api.assetReports.updateFields(portalStore.portalData?.channel_id, id, fields)
+            getFields: (id) => assetReports.getFields(id),
+            getAvailableFields: (id) => assetReports.getAvailableFields(id),
+            updateFields: (id, fields) => assetReports.updateFields(portalStore.portalData?.channel_id, id, fields)
           }}
           isDarkMode={portalStore.isDarkMode}
           onsaved={handleAssetReportFieldsSaved}
@@ -695,4 +762,9 @@
       </div>
     </ModalBackdrop>
   {/if}
+
+  <!-- Shared confirm() composable target — the portal does not mount the
+       main app overlays, so the dialog must live here too. Mounted outside
+       the portal-state branches so confirm() works in every state. -->
+  <GlobalConfirmDialog />
 </div>

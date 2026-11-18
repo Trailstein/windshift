@@ -1,12 +1,24 @@
 <script>
+  import FormField from '../components/FormField.svelte';
   import { onMount } from 'svelte';
   import { t } from '../stores/i18n.svelte.js';
   import { errorToast, successToast } from '../stores/toasts.svelte.js';
   import { currentRoute, navigate } from '../router.js';
-  import { api } from '../api.js';
+  import { statuses, workflows as workflowsApi } from '../api/workflows.js';
+  import { groups as groupsApi } from '../api/permissions.js';
+  import { getUsers } from '../api/users.js';
+  import { workspaceRoles } from '../api/workspaces.js';
+  import { customFields } from '../api/configuration.js';
+  import { approvalSets } from '../api/approvalSets.js';
   import { confirm } from '../composables/useConfirm.js';
-  import { ArrowLeft, Plus, Trash2, ChevronDown, ChevronUp, AlertTriangle } from '@lucide/svelte';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
   import Button from '../components/Button.svelte';
+  import BackButton from '../components/BackButton.svelte';
+  import SetDetailActions from './SetDetailActions.svelte';
   import Checkbox from '../components/Checkbox.svelte';
   import Radio from '../components/Radio.svelte';
   import Input from '../components/Input.svelte';
@@ -17,6 +29,8 @@
   import BasePicker from '../pickers/BasePicker.svelte';
   import TransitionOverrideWarning from '../components/TransitionOverrideWarning.svelte';
   import { toHotkeyString } from '../utils/keyboardShortcuts.js';
+  import { transitionFromLabel } from './transitionLabels.js';
+  import { transitionsFromStatus } from './transitionSelection.js';
 	import TextField from '../components/TextField.svelte';
 	import TextareaField from '../components/TextareaField.svelte';
 
@@ -124,12 +138,12 @@
   async function loadReferenceData() {
     try {
       const [wf, st, gr, us, rs, cf] = await Promise.all([
-        api.workflows.getAll().catch(() => []),
-        api.statuses.getAll().catch(() => []),
-        api.groups.getAll().catch(() => []),
-        api.getUsers().catch(() => []),
-        api.workspaceRoles.getAll().catch(() => []),
-        api.customFields.getAll().catch(() => []),
+        workflowsApi.getAll().catch(() => []),
+        statuses.getAll().catch(() => []),
+        groupsApi.getAll().catch(() => []),
+        getUsers().catch(() => []),
+        workspaceRoles.getAll().catch(() => []),
+        customFields.getAll().catch(() => []),
       ]);
       workflows = wf || [];
       statusesAll = st || [];
@@ -151,7 +165,7 @@
     }
     try {
       loading = true;
-      const data = await api.approvalSets.get(approvalSetId);
+      const data = await approvalSets.get(approvalSetId);
       formData = {
         name: data.name || '',
         description: data.description || '',
@@ -181,7 +195,7 @@
       return;
     }
     try {
-      transitions = (await api.workflows.getTransitions(workflowId)) || [];
+      transitions = (await workflowsApi.getTransitions(workflowId)) || [];
     } catch (error) {
       console.error('Failed to load transitions:', error);
       transitions = [];
@@ -243,13 +257,7 @@
 
   function transitionLabel(tr) {
     if (!tr) return '—';
-    const from = tr.from_status_id ? statusName(tr.from_status_id) : '(initial)';
-    return `${from} → ${statusName(tr.to_status_id)}`;
-  }
-
-  // Transitions originating from a given status — usable as approve/deny targets.
-  function transitionsFromStatus(statusId) {
-    return transitions.filter(tr => tr.from_status_id === statusId);
+    return `${transitionFromLabel(tr)} → ${statusName(tr.to_status_id)}`;
   }
 
   function addSetStatus() {
@@ -330,7 +338,7 @@
         return `Approval status #${i + 1}: select approve and deny transitions.`;
       if (ass.approve_transition_id === ass.deny_transition_id)
         return t('approvalSets.transitionsMustDiffer');
-      const allowedIDs = new Set(transitionsFromStatus(ass.status_id).map(tr => tr.id));
+      const allowedIDs = new Set(transitionsFromStatus(transitions, ass.status_id).map(tr => tr.id));
       if (!allowedIDs.has(ass.approve_transition_id) || !allowedIDs.has(ass.deny_transition_id))
         return t('approvalSets.transitionsMustExitStatus');
       if (ass.steps.length === 0)
@@ -366,11 +374,11 @@
       };
 
       if (isNewMode) {
-        const created = await api.approvalSets.create(payload);
+        const created = await approvalSets.create(payload);
         successToast('Approval set created');
         navigate(`/admin/approval-sets/${created.id}`);
       } else {
-        await api.approvalSets.update(approvalSetId, payload);
+        await approvalSets.update(approvalSetId, payload);
         await loadData();
         successToast('Approval set saved');
       }
@@ -387,11 +395,10 @@
   }
 </script>
 
-<div class="p-6 max-w-5xl mx-auto">
+<div class="flex-1 min-h-0 overflow-y-auto p-6" style="background-color: var(--ds-surface);" data-testid="approval-set-detail-scroll">
+  <div class="max-w-5xl mx-auto">
   <div class="mb-4">
-    <Button variant="ghost" icon={ArrowLeft} onclick={back}>
-      {t('approvalSets.backToList')}
-    </Button>
+    <BackButton onclick={back} label={t('approvalSets.backToList')} />
   </div>
 
   {#if loading}
@@ -474,11 +481,12 @@
 
       <div class="space-y-3">
         {#each formData.set_statuses as ass, idx (idx)}
-          {@const fromStatusTransitions = transitionsFromStatus(ass.status_id)}
+          {@const fromStatusTransitions = transitionsFromStatus(transitions, ass.status_id)}
           {@const isExpanded = expandedStatuses.has(idx)}
           <div class="border rounded" style="border-color: var(--ds-border); background: var(--ds-surface-raised);">
+            <div class="flex items-center gap-2 pr-4">
             <button type="button"
-                    class="w-full flex items-center justify-between p-4 text-left"
+                    class="ds-focus-ring flex-1 flex items-center justify-between p-4 text-left"
                     onclick={() => toggleStatusExpand(idx)}>
               <div class="flex items-center gap-3 min-w-0">
                 {#if isExpanded}<ChevronUp class="w-4 h-4" />{:else}<ChevronDown class="w-4 h-4" />{/if}
@@ -489,17 +497,20 @@
                   {ass.steps.length} {ass.steps.length === 1 ? 'step' : 'steps'} · {ass.step_mode}
                 </div>
               </div>
+            </button>
               <Button
                 variant="danger-ghost"
                 size="small"
                 icon={Trash2}
+                title={`${t('common.delete')}: ${statusName(ass.status_id) || idx + 1}`}
                 onclick={(e) => { e.stopPropagation(); removeSetStatus(idx); }}
               ></Button>
-            </button>
+            </div>
 
             {#if isExpanded}
               <div class="px-4 pb-4 space-y-4 border-t pt-4" style="border-color: var(--ds-border);">
                 <div>
+                  <FormField class="contents" requiredMark>
                   <Label required>{t('approvalSets.status')}</Label>
                   <BasePicker
                     items={statusesAll}
@@ -513,10 +524,12 @@
                       ass.deny_transition_id = null;
                     }}
                   />
+                  </FormField>
                 </div>
 
                 <div class="grid grid-cols-2 gap-3">
                   <div>
+                    <FormField class="contents" requiredMark>
                     <Label required>{t('approvalSets.approveTransition')}</Label>
                     <BasePicker
                       items={fromStatusTransitions}
@@ -527,8 +540,10 @@
                       getLabel={(tr) => transitionLabel(tr)}
                       onSelect={(tr) => ass.approve_transition_id = tr?.id || null}
                     />
+                    </FormField>
                   </div>
                   <div>
+                    <FormField class="contents" requiredMark>
                     <Label required>{t('approvalSets.denyTransition')}</Label>
                     <BasePicker
                       items={fromStatusTransitions}
@@ -539,6 +554,7 @@
                       getLabel={(tr) => transitionLabel(tr)}
                       onSelect={(tr) => ass.deny_transition_id = tr?.id || null}
                     />
+                    </FormField>
                   </div>
                 </div>
 
@@ -592,7 +608,8 @@
                       {@const sk = stepKey(idx, sIdx)}
                       {@const stepExpanded = expandedSteps.has(sk)}
                       <div class="border rounded" style="border-color: var(--ds-border);">
-                        <button type="button" class="w-full flex items-center justify-between p-3 text-left"
+                        <div class="flex items-center gap-2 pr-3">
+                        <button type="button" class="ds-focus-ring flex-1 flex items-center justify-between p-3 text-left"
                                 onclick={() => toggleStepExpand(idx, sIdx)}>
                           <div class="flex items-center gap-2 min-w-0">
                             {#if stepExpanded}<ChevronUp class="w-4 h-4" />{:else}<ChevronDown class="w-4 h-4" />{/if}
@@ -603,9 +620,10 @@
                               {step.approver_source} · {step.quorum_mode}
                             </span>
                           </div>
-                          <Button variant="danger-ghost" size="small" icon={Trash2}
-                                  onclick={(e) => { e.stopPropagation(); removeStep(idx, sIdx); }}></Button>
                         </button>
+                          <Button variant="danger-ghost" size="small" icon={Trash2} title={`${t('common.delete')}: ${step.name || sIdx + 1}`}
+                                  onclick={(e) => { e.stopPropagation(); removeStep(idx, sIdx); }}></Button>
+                        </div>
 
                         {#if stepExpanded}
                           <div class="p-3 border-t space-y-3" style="border-color: var(--ds-border);">
@@ -622,12 +640,14 @@
 
                             <div class="grid grid-cols-2 gap-3">
                               <div>
+                                <FormField class="contents">
                                 <Label>{t('approvalSets.quorum')}</Label>
                                 <NativeSelect
                                   bind:value={step.quorum_mode}
                                   options={QUORUM_MODES.map((mode) => ({ value: mode.id, label: mode.name }))}
                                   size="small"
                                 />
+                                </FormField>
                                 {#if step.quorum_mode === 'count'}
                                   <Input
                                     type="number"
@@ -650,59 +670,73 @@
                                 {/if}
                               </div>
                               <div>
+                                <FormField class="contents">
                                 <Label>{t('approvalSets.rejectionPolicy')}</Label>
                                 <NativeSelect
                                   bind:value={step.rejection_policy}
                                   options={REJECTION_POLICIES.map((policy) => ({ value: policy.id, label: policy.name }))}
                                   size="small"
                                 />
+                                </FormField>
                               </div>
                             </div>
 
                             <div class="grid grid-cols-2 gap-3">
                               <div>
+                                <FormField class="contents">
                                 <Label>{t('approvalSets.approverSource')}</Label>
                                 <NativeSelect
                                   bind:value={step.approver_source}
                                   options={APPROVER_SOURCES.map((source) => ({ value: source.id, label: source.name }))}
                                   size="small"
                                 />
+                                </FormField>
                               </div>
                               <div>
                                 {#if step.approver_source === 'regular_field'}
+                                  <FormField class="contents">
                                   <Label>{t('approvalSets.approverFieldIdentifier')}</Label>
                                   <NativeSelect
                                     bind:value={step.approver_field_identifier}
                                     options={[{ value: '', label: '…' }, ...REGULAR_FIELD_OPTIONS.map((field) => ({ value: field.id, label: field.name }))]}
                                     size="small"
                                   />
+                                  </FormField>
                                 {:else if step.approver_source === 'custom_field'}
+                                  <FormField class="contents">
                                   <Label>{t('approvalSets.approverFieldId')}</Label>
                                   <NativeSelect
                                     bind:value={step.approver_field_id}
                                     options={[{ value: null, label: '…' }, ...userCustomFields.map((field) => ({ value: field.id, label: field.name }))]}
                                     size="small"
                                   />
+                                  </FormField>
                                 {:else if step.approver_source === 'role'}
+                                  <FormField class="contents">
                                   <Label>{t('approvalSets.approverRole')}</Label>
                                   <NativeSelect
                                     bind:value={step.approver_role_id}
                                     options={[{ value: null, label: '…' }, ...roles.map((role) => ({ value: role.id, label: role.name }))]}
                                     size="small"
                                   />
+                                  </FormField>
                                 {:else if step.approver_source === 'group'}
+                                  <FormField class="contents">
                                   <Label>{t('approvalSets.approverGroup')}</Label>
                                   <NativeSelect
                                     bind:value={step.approver_group_id}
                                     options={[{ value: null, label: '…' }, ...groups.map((group) => ({ value: group.id, label: group.name }))]}
                                     size="small"
                                   />
+                                  </FormField>
                                 {:else if step.approver_source === 'user'}
+                                  <FormField class="contents">
                                   <Label>{t('approvalSets.approverUser')}</Label>
                                   <UserPicker
                                     bind:value={step.approver_user_id}
                                     {users}
                                   />
+                                  </FormField>
                                 {/if}
                               </div>
                             </div>
@@ -797,12 +831,14 @@
                                     {#if step.escalation_action === 'reassign'}
                                       <div class="grid grid-cols-2 gap-3">
                                         <div>
+                                          <FormField class="contents">
                                           <Label>{t('approvalSets.escalationTarget')}</Label>
                                           <NativeSelect
                                             bind:value={step.escalation_target_source}
                                             options={[{ value: '', label: '…' }, ...APPROVER_SOURCES.map((source) => ({ value: source.id, label: source.name }))]}
                                             size="small"
                                           />
+                                          </FormField>
                                         </div>
                                         <div>
                                           <TextField
@@ -844,16 +880,16 @@
     </section>
 
     <div class="flex justify-end gap-3">
-      <Button variant="ghost" onclick={back}>{t('common.cancel')}</Button>
-      <Button
-        variant="primary"
-        onclick={save}
-        disabled={saving || !hasUnsavedChanges}
-        hotkeyConfig={{ key: toHotkeyString('approvalSets', 'save'), guard: () => !saving && hasUnsavedChanges }}
-        dataTestid="approval-set-save"
-      >
-        {saving ? t('common.saving') : t('common.save')}
-      </Button>
+      <SetDetailActions
+        {hasUnsavedChanges}
+        showUnsaved={false}
+        {saving}
+        onCancel={back}
+        onSave={save}
+        saveTestid="approval-set-save"
+        saveHotkey={{ key: toHotkeyString('approvalSets', 'save'), guard: () => !saving && hasUnsavedChanges }}
+      />
     </div>
   {/if}
+  </div>
 </div>

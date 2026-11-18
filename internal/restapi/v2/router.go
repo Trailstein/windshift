@@ -20,9 +20,11 @@ import (
 	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/objecttranslation"
+	"windshift/internal/ratelimit"
 	"windshift/internal/repository"
 	"windshift/internal/services"
 	"windshift/internal/services/actioncatalog"
+	"windshift/internal/sla"
 )
 
 const (
@@ -63,17 +65,43 @@ const (
 	ResponseEmpty        ResponseShape = "empty"
 )
 
+// AuditKind classifies how a mutating route reaches the audit log. Every
+// mutating route must be classified; TestMutatingRoutesHaveAuditSpec enforces
+// it against auditSpecRegistry.
+type AuditKind string
+
+const (
+	// AuditUnspecified means the route is not classified. The coverage test
+	// fails on it.
+	AuditUnspecified AuditKind = ""
+	// AuditRecorder means the handler records the event with logger.Record and
+	// the request middleware flushes it.
+	AuditRecorder AuditKind = "recorder"
+	// AuditService means the application service emits the central audit event
+	// with the request actor.
+	AuditService AuditKind = "service"
+	// AuditExempt means the mutation was reviewed and intentionally does not
+	// write a central audit event; the registry comment records why.
+	AuditExempt AuditKind = "exempt"
+)
+
 // Route describes one canonical operation and its authentication boundaries.
 type Route struct {
-	Method            string
-	Path              string
-	OperationID       string
-	Tag               string
-	Summary           string
-	Description       string
-	Auth              AuthClass
-	Exposure          Exposure
-	Scopes            []string
+	Method      string
+	Path        string
+	OperationID string
+	Tag         string
+	Summary     string
+	Description string
+	Auth        AuthClass
+	Exposure    Exposure
+	Scopes      []string
+	// ScopesAny lists alternative token scopes: a bearer token satisfies the
+	// route when it satisfies every scope in Scopes and at least one scope in
+	// ScopesAny. Empty means Scopes is the whole requirement. It exists for
+	// shared resources whose owning entity type is only known after the handler
+	// resolves it (e.g. attachment binaries that may belong to an item or a page).
+	ScopesAny         []string
 	RequestType       reflect.Type
 	ResponseType      reflect.Type
 	MetadataType      reflect.Type
@@ -83,6 +111,9 @@ type Route struct {
 	ResponseShape     ResponseShape
 	Parameters        []ParameterMetadata
 	DocumentedErrors  []int
+	// Audit classifies how a mutating route reaches the audit log. It is set
+	// from auditSpecRegistry for mutating methods and empty for reads.
+	Audit AuditKind
 }
 
 // ParameterMetadata is the public contract for one operation parameter.
@@ -216,7 +247,18 @@ func (b *routeBuilder) JSON[Request, Response any](method, path string, status i
 // RawResponse registers a handler that writes a direct response without the
 // standard data envelope while retaining its public contract metadata.
 func (b *routeBuilder) RawResponse[Response any](method, path string, status int, mediaType string, auth AuthClass, scopes []string, handler Handler) {
+	b.rawResponse[Response](method, path, status, mediaType, auth, scopes, nil, handler)
+}
+
+// RawResponseAnyScope is RawResponse with an alternative scope set: a bearer
+// token is admitted when it satisfies scopes or any single scope in anyScopes.
+func (b *routeBuilder) RawResponseAnyScope[Response any](method, path string, status int, mediaType string, auth AuthClass, scopes, anyScopes []string, handler Handler) {
+	b.rawResponse[Response](method, path, status, mediaType, auth, scopes, anyScopes, handler)
+}
+
+func (b *routeBuilder) rawResponse[Response any](method, path string, status int, mediaType string, auth AuthClass, scopes, anyScopes []string, handler Handler) {
 	metadata := b.metadata(method, path, auth, scopes)
+	metadata.ScopesAny = slices.Clone(anyScopes)
 	metadata.ResponseType = reflect.TypeFor[Response]()
 	metadata.ResponseMediaType = mediaType
 	metadata.SuccessStatus = status
@@ -226,6 +268,16 @@ func (b *routeBuilder) RawResponse[Response any](method, path string, status int
 
 // RawDocument registers a handler that parses a non-JSON request itself and
 // writes the standard data envelope.
+// RawHandler mounts a fully custom handler for non-JSON bodies (e.g. CSV
+// streaming). ResponseMediaType declares the body the handler writes itself.
+func (b *routeBuilder) RawHandler(method, path, responseMediaType string, status int, auth AuthClass, scopes []string, handler Handler) {
+	metadata := b.metadata(method, path, auth, scopes)
+	metadata.ResponseMediaType = responseMediaType
+	metadata.SuccessStatus = status
+	metadata.ResponseShape = ResponseRaw
+	b.routes = append(b.routes, route{Route: metadata, handler: handler})
+}
+
 func (b *routeBuilder) RawDocument[Request, Response any](method, path string, status int, requestMediaType string, auth AuthClass, scopes []string, handler Handler) {
 	metadata := b.metadata(method, path, auth, scopes)
 	metadata.RequestType = reflect.TypeFor[Request]()
@@ -272,6 +324,14 @@ type concurrencyLimiter interface {
 	Acquire(int) (func(), bool)
 }
 
+// requestLimiter is the shared rate-limit engine. Satisfied by
+// *ratelimit.Limiter. v2 uses Decide rather than Limit so the 429 keeps the
+// v2 error envelope while still carrying the shared Retry-After and
+// X-RateLimit-* headers.
+type requestLimiter interface {
+	Decide(*http.Request) (ratelimit.Result, bool)
+}
+
 type objectLocalizer interface {
 	LocalizeResponse(context.Context, string, string, any) error
 }
@@ -281,13 +341,21 @@ type labelApplication interface {
 	Update(services.AuditActor, int, services.LabelUpdate) (*models.Label, error)
 	Delete(services.AuditActor, int) error
 	ListForItem(int) ([]models.Label, error)
-	SetForItem(int, []int) ([]models.Label, error)
-	AddToItem(int, int) ([]models.Label, error)
-	RemoveFromItem(int, int) error
+	SetForItem(services.AuditActor, int, []int) ([]models.Label, error)
+	AddToItem(services.AuditActor, int, int) ([]models.Label, error)
+	RemoveFromItem(services.AuditActor, int, int) error
+	BulkApply(services.AuditActor, services.BulkLabelOperation, func(int) (bool, error)) (services.BulkLabelResult, error)
+}
+
+type participantApplication interface {
+	List(itemID int) ([]models.ItemParticipant, error)
+	Add(ctx context.Context, actorID, itemID int, input services.ParticipantInput) ([]models.ItemParticipant, bool, error)
+	Remove(ctx context.Context, actorID, itemID, customerID int) ([]models.ItemParticipant, error)
 }
 
 type itemReader interface {
 	FindByID(int) (*models.Item, error)
+	FindByIDsInWorkspace(ctx context.Context, workspaceID int, ids []int) ([]*models.Item, error)
 }
 
 type resourceAccess interface {
@@ -327,17 +395,22 @@ type pageReader interface {
 
 type requirementApplication interface {
 	List(int, int, services.RequirementListFilter) ([]services.RequirementView, int, error)
+	ListTree(int, int) ([]services.RequirementView, error)
 	ListKeys(int, int) ([]services.RequirementKeyView, error)
 	Get(int, int, int) (*services.RequirementView, error)
 	GetByPage(int, int, int) (*services.RequirementView, error)
 	Create(services.AuditActor, services.CreateRequirementInput) (*services.RequirementView, error)
 	Promote(services.AuditActor, int, int, string, string, *int) (*services.RequirementView, error)
 	Update(services.AuditActor, int, int, services.RequirementUpdateInput) (*services.RequirementView, error)
+	Move(services.AuditActor, int, int, services.MoveRequirementInput) (*services.RequirementView, error)
 	ListHistory(int, int, int) ([]models.RequirementHistoryEntry, error)
 }
 
 type pageApplication interface {
 	List(int, int) ([]models.Page, error)
+	ListTitlesAcrossWorkspaces(int, []int) ([]services.PageTitleRow, error)
+	ListSummariesAcrossWorkspaces(int, []int, string, int) ([]services.PageSummaryRow, error)
+	EffectiveLevels(int, int) (map[int]string, error)
 	Get(int, int, int) (*models.Page, error)
 	Search(int, int, string, int) ([]models.Page, error)
 	ListArchived(int, int) ([]repository.ArchivedPageRow, error)
@@ -356,10 +429,10 @@ type pageApplication interface {
 }
 
 type pageDiagramApplication interface {
-	Create(services.AuditActor, services.CreatePageDiagramInput) (*services.PageDiagram, error)
-	List(services.AuditActor, int) ([]services.PageDiagram, error)
-	Get(services.AuditActor, int, int) (*services.PageDiagram, error)
-	Update(services.AuditActor, services.UpdatePageDiagramInput) (*services.PageDiagram, error)
+	Create(context.Context, services.AuditActor, services.CreatePageDiagramInput) (*services.PageDiagram, error)
+	List(context.Context, services.AuditActor, int) ([]services.PageDiagram, error)
+	Get(context.Context, services.AuditActor, int, int) (*services.PageDiagram, error)
+	Update(context.Context, services.AuditActor, services.UpdatePageDiagramInput) (*services.PageDiagram, error)
 }
 
 type pageAccess interface {
@@ -379,6 +452,15 @@ type pageLabelApplication interface {
 	RemoveFromPage(int, int) error
 }
 
+type cannedResponseApplication interface {
+	List(workspaceID int, includeArchived bool) ([]models.CannedResponse, error)
+	Get(workspaceID, id int) (*models.CannedResponse, error)
+	Create(workspaceID int, input services.CannedResponseInput, actors ...services.AuditActor) (*models.CannedResponse, error)
+	Update(workspaceID, id int, update services.CannedResponseUpdate, actors ...services.AuditActor) (*models.CannedResponse, error)
+	Delete(workspaceID, id int, actors ...services.AuditActor) (*models.CannedResponse, error)
+	RenderPreview(workspaceID, id, itemID int, actors ...services.AuditActor) (string, error)
+}
+
 type worklogApplication interface {
 	Create(int, services.WorklogMutationInput) (*services.WorklogMutationResult, error)
 	Update(int, int, services.WorklogMutationInput) (*services.WorklogMutationResult, error)
@@ -387,6 +469,7 @@ type worklogApplication interface {
 	ListMine(repository.WorklogListFilter) ([]models.Worklog, int, error)
 	List(repository.WorklogDetailFilter) ([]models.Worklog, error)
 	ListPage(repository.WorklogDetailFilter) ([]models.Worklog, int, error)
+	Aggregate(ctx context.Context, filter repository.WorklogDetailFilter, timezone string) (*services.WorklogAggregate, error)
 }
 
 type timeAccess interface {
@@ -430,8 +513,12 @@ type commentApplication interface {
 	CountFeedByItemID(int) (int, error)
 	UserCanReadItemAsApprover(context.Context, int, int) (bool, error)
 	Create(services.CreateCommentParams) (*services.CreateCommentResult, error)
+	CreateContext(context.Context, services.CreateCommentParams) (*services.CreateCommentResult, error)
 	UpdateWithEffects(services.UpdateCommentParams) (*models.Comment, error)
 	DeleteWithEffects(services.DeleteCommentParams) error
+	AttachReactions([]models.Comment) error
+	AddReaction(commentID, userID int, reaction string) ([]models.CommentReaction, error)
+	RemoveReaction(commentID, userID int, reaction string) error
 }
 
 type commentAccess interface {
@@ -443,13 +530,15 @@ type attachmentApplication interface {
 	UploadPolicy() (services.ItemAttachmentUploadPolicy, error)
 	ListItemAttachments(int, int, int, int) ([]models.Attachment, int, error)
 	GetItemAttachment(int, int) (*models.Attachment, error)
-	OpenItemAttachment(int, int, bool) (*services.ItemAttachmentBinary, error)
-	UploadItemAttachment(services.ItemAttachmentUploadInput) (models.AttachmentUploadResponse, error)
-	DeleteItemAttachment(int, int) error
+	OpenItemAttachment(context.Context, int, int, bool) (*services.ItemAttachmentBinary, error)
+	UploadItemAttachment(context.Context, services.ItemAttachmentUploadInput) (models.AttachmentUploadResponse, error)
+	SetItemAttachmentInternal(int, int, bool) (*models.Attachment, error)
+	DeleteItemAttachment(context.Context, int, int) error
 }
 
 type pageAttachmentApplication interface {
-	UploadPageAttachment(services.PageAttachmentUploadInput) (models.AttachmentUploadResponse, error)
+	UploadPageAttachment(context.Context, services.PageAttachmentUploadInput) (models.AttachmentUploadResponse, error)
+	OpenPageAttachment(context.Context, int, int, bool) (*services.ItemAttachmentBinary, error)
 }
 
 type collectionApplication interface {
@@ -468,6 +557,7 @@ type collectionApplication interface {
 	GetBoardConfiguration(int, services.BoardConfigurationScope) (*models.BoardConfiguration, error)
 	GetBoardConfigurationBootstrap(context.Context, int, services.BoardConfigurationScope, *int) (*services.BoardConfigurationBootstrap, error)
 	PutBoardConfiguration(services.AuditActor, services.BoardConfigurationScope, models.BoardConfigurationRequest) (*models.BoardConfiguration, error)
+	PatchBoardConfiguration(services.AuditActor, services.BoardConfigurationScope, services.BoardConfigurationPatch) (*models.BoardConfiguration, error)
 	DeleteBoardConfiguration(services.AuditActor, services.BoardConfigurationScope) error
 }
 
@@ -491,6 +581,24 @@ type planningApplication interface {
 	GetIterationProgress(int, int) (*services.IterationProgressReport, error)
 	GetIterationBurndown(int, int) (*services.IterationBurndownData, error)
 	GetIterationProgressBatch(int, []int) (map[int]*services.IterationProgressReport, error)
+}
+
+type milestoneCommentApplication interface {
+	GetFeed(userID, milestoneID int, options services.CommentFeedOptions) (*services.MilestoneCommentFeedPage, error)
+	CountFeed(milestoneID int) (int, error)
+	Create(userID, milestoneID int, content string) (*models.MilestoneComment, error)
+	Update(userID, milestoneID, commentID int, content string) (*models.MilestoneComment, error)
+	Delete(userID, milestoneID, commentID int) error
+}
+
+type milestonePageLinkApplication interface {
+	List(userID, milestoneID int) ([]models.MilestonePageLink, error)
+	Create(userID, milestoneID, pageID int) (*models.MilestonePageLink, error)
+	Delete(userID, milestoneID, linkID int) error
+}
+
+type milestoneActivityApplication interface {
+	List(userID, milestoneID int, params services.MilestoneActivityListParams) ([]models.MilestoneActivity, bool, error)
 }
 
 type linkApplication interface {
@@ -524,15 +632,22 @@ type actionApplication interface {
 	Update(int, int, int, services.AuditActor, models.UpdateActionRequest) (*models.Action, error)
 	Delete(int, int, int, services.AuditActor) error
 	Logs(int, int, int, int, int) ([]*models.ActionExecutionLog, int, error)
+	ListRevisions(int, int, int, int, int) ([]models.ActionDefinitionRevisionSummary, int, error)
+	GetRevision(int, int, int, int) (*models.ActionDefinitionRevision, error)
 	Execute(int, int, int, int) (models.ActionExecutionStatus, error)
 }
 
 // Deps lists every required v2 dependency. Construction has no fallbacks.
 type Deps struct {
+	OperatorControls             *services.OperatorControlsService
+	PasskeyLogin                 passkeyLoginHTTP
+	PasskeyLoginLimiter          requestLimiter
+	CustomerAccess               customerAccessHTTP
 	Mux                          *http.ServeMux
 	Tokens                       tokenAuthenticator
 	Users                        userReader
 	Statuses                     statusReader
+	Teams                        teamReader
 	Workflows                    workflowReader
 	Configuration                configurationReader
 	ObjectTranslations           objectLocalizer
@@ -542,12 +657,17 @@ type Deps struct {
 	Screens                      *services.ScreenProvisioningService
 	WorkspaceRoles               *services.WorkspaceRoleProvisioningService
 	ConfigurationSetProvisioning *services.ConfigurationSetProvisioningService
+	ConfigSetConformance         *services.ConfigSetConformanceService
+	WorkspaceBundleExport        *services.WorkspaceBundleExportService
+	WorkspaceBundleImport        *services.WorkspaceBundleImportService
+	PackApply                    *services.PackApplyService
 	ConfigurationSetExport       *services.ConfigSetExportService
 	StoryPointRollup             storyPointRollupReader
 	HierarchyLevels              *services.EnumService
 	Workspaces                   workspaceApplication
 	ItemTemplates                itemTemplateApplication
 	Labels                       labelApplication
+	Participants                 participantApplication
 	Items                        itemReader
 	Access                       resourceAccess
 	Preferences                  preferencesApplication
@@ -559,6 +679,7 @@ type Deps struct {
 	PageDiagrams                 pageDiagramApplication
 	PageAccess                   pageAccess
 	PageLabels                   pageLabelApplication
+	CannedResponses              cannedResponseApplication
 	PagePublication              *services.KnowledgePublicationService
 	Worklogs                     worklogApplication
 	TimeAccess                   timeAccess
@@ -578,6 +699,9 @@ type Deps struct {
 	PageAttachments              pageAttachmentApplication
 	Collections                  collectionApplication
 	Planning                     planningApplication
+	MilestoneComments            milestoneCommentApplication
+	MilestonePageLinks           milestonePageLinkApplication
+	MilestoneActivity            milestoneActivityApplication
 	Links                        linkApplication
 	AgentRuns                    agentRunApplication
 	AgentSkills                  agentSkillReader
@@ -588,12 +712,32 @@ type Deps struct {
 	Assets                       *services.AssetApplicationService
 	ItemApplication              *services.ItemApplicationService
 	ItemDetail                   *services.ItemDetailApplicationService
+	ItemLifecycle                *services.ItemLifecycleService
+	TicketImport                 *services.TicketImportService
 	SessionMiddleware            func(http.Handler) http.Handler
 	SearchAllowed                func(*http.Request) bool
 	DBRequestTimeout             time.Duration
 	CORS                         Middleware
 	CSRF                         csrfValidator
 	Concurrency                  concurrencyLimiter
+	// RateLimiter is the per-user request-rate backstop for authenticated v2
+	// routes. Optional: nil leaves v2 unthrottled.
+	RateLimiter requestLimiter
+	// SLA serves the read-only item SLA state and compliance report. Optional:
+	// nil keeps the routes registered but answering not-found.
+	SLA *sla.Engine
+	// SLACalendars serves workspace working-calendar configuration. Optional:
+	// nil keeps the routes registered but answering not-found.
+	SLACalendars *services.SLACalendarService
+	// SLASettings serves SLA warning-threshold configuration. Optional: nil
+	// keeps the routes registered but answering not-found.
+	SLASettings *services.SLASettingsService
+	// SLATeamBindings serves team-workspace consent bindings. Optional: nil
+	// keeps the routes registered but answering not-found.
+	SLATeamBindings *services.SLATeamBindingService
+	// SLAMetrics serves SLA metric configuration. Optional: nil keeps the
+	// routes registered but answering not-found.
+	SLAMetrics *services.SLAMetricService
 }
 
 // RegisterRoutes validates dependencies and mounts the canonical inventory twice.
@@ -631,6 +775,9 @@ func RegisterRoutes(deps Deps) error {
 	if deps.Labels == nil {
 		return errors.New("v2: Labels is required")
 	}
+	if deps.Participants == nil {
+		return errors.New("v2: Participants is required")
+	}
 	if deps.Items == nil {
 		return errors.New("v2: Items is required")
 	}
@@ -663,6 +810,9 @@ func RegisterRoutes(deps Deps) error {
 	}
 	if deps.PageLabels == nil {
 		return errors.New("v2: PageLabels is required")
+	}
+	if deps.CannedResponses == nil {
+		return errors.New("v2: CannedResponses is required")
 	}
 	if deps.PagePublication == nil {
 		return errors.New("v2: PagePublication is required")
@@ -717,6 +867,15 @@ func RegisterRoutes(deps Deps) error {
 	}
 	if deps.Planning == nil {
 		return errors.New("v2: Planning is required")
+	}
+	if deps.MilestoneComments == nil {
+		return errors.New("v2: MilestoneComments is required")
+	}
+	if deps.MilestonePageLinks == nil {
+		return errors.New("v2: MilestonePageLinks is required")
+	}
+	if deps.MilestoneActivity == nil {
+		return errors.New("v2: MilestoneActivity is required")
 	}
 	if deps.Links == nil {
 		return errors.New("v2: Links is required")
@@ -774,6 +933,7 @@ func Inventory() []Route {
 	for i, item := range routes {
 		inventory[i] = item.Route
 		inventory[i].Scopes = slices.Clone(item.Scopes)
+		inventory[i].ScopesAny = slices.Clone(item.ScopesAny)
 	}
 	return inventory
 }
@@ -799,24 +959,37 @@ func buildRoutes(deps Deps) []route {
 	registerScreenRoutes(&builder, deps)
 	registerWorkspaceRoleRoutes(&builder, deps)
 	registerConfigurationSetRoutes(&builder, deps)
+	registerWorkspaceBundleRoutes(&builder, deps)
+	registerPackRoutes(&builder, deps)
 	registerHierarchyLevelRoutes(&builder, deps)
-	registerScopedCatalogRoutes(&builder, deps.Catalog, deps.Workspaces, deps.ItemTemplates)
+	registerScopedCatalogRoutes(&builder, deps.Catalog, deps.Workspaces, deps.ItemTemplates, deps.ObjectTranslations)
 	registerLabelRoutes(&builder, deps)
+	registerItemParticipantRoutes(&builder, deps)
 	registerPreferenceRoutes(&builder, deps.Preferences)
 	registerRecurrenceRoutes(&builder, deps)
 	registerItemDiagramRoutes(&builder, deps)
 	registerPageDiagramRoutes(&builder, deps)
 	registerPageLabelRoutes(&builder, deps)
+	registerCannedResponseRoutes(&builder, deps)
 	registerWorklogRoutes(&builder, deps)
 	registerTimeRoutes(&builder, deps)
 	registerAdminRoutes(&builder, deps)
+	registerOperatorControlsRoutes(&builder, deps)
 	registerAdminIntegrationRoutes(&builder, deps)
 	registerPageRoutes(&builder, deps)
 	registerRequirementRoutes(&builder, deps)
 	registerCommentRoutes(&builder, deps)
 	registerAttachmentRoutes(&builder, deps)
 	registerCollectionRoutes(&builder, deps.Collections)
+	registerBoardPublicationRoutes(&builder, deps.Collections)
+	registerBoardPlacementRoutes(&builder, deps.Collections)
+	registerPortalBoardRoutes(&builder, deps)
+	registerCustomerAccessRoutes(&builder, deps)
+	registerPasskeyLoginRoutes(&builder, deps)
 	registerPlanningRoutes(&builder, deps.Planning)
+	registerMilestoneCommentRoutes(&builder, deps)
+	registerMilestonePageLinkRoutes(&builder, deps)
+	registerMilestoneActivityRoutes(&builder, deps)
 	registerLinkRoutes(&builder, deps.Links, deps.CatalogMutations, deps.ObjectTranslations)
 	registerAgentRunRoutes(&builder, deps.AgentRuns)
 	registerAgentSkillRoutes(&builder, deps.AgentSkills)
@@ -824,9 +997,31 @@ func buildRoutes(deps Deps) []route {
 	registerActionRoutes(&builder, deps.Actions)
 	registerTestManagementRoutes(&builder, deps.TestManagement)
 	registerAssetRoutes(&builder, deps.Assets)
-	registerItemRoutes(&builder, deps.ItemApplication, deps.ItemDetail, deps.Access, deps.StoryPointRollup, deps.DBRequestTimeout)
+	registerItemRoutes(&builder, deps.ItemApplication, deps.ItemDetail, deps.ItemLifecycle, deps.Access, deps.StoryPointRollup, deps.DBRequestTimeout, deps.ObjectTranslations)
+	registerQueueRoutes(&builder, deps.ItemApplication)
+	registerSupportMetricsRoutes(&builder, deps)
+	registerOverviewChartRoutes(&builder, deps)
+	registerSLARoutes(&builder, deps)
+	registerSLACalendarRoutes(&builder, deps)
+	registerSLAWarningThresholdRoutes(&builder, deps)
+	registerSLATeamBindingRoutes(&builder, deps)
+	registerSLAMetricRoutes(&builder, deps)
+	registerTicketImportRoutes(&builder, deps.TicketImport)
 	applyEmbeddedContractMetadata(builder.routes, contractMetadataJSON)
+	applyAuditSpecs(builder.routes)
 	return builder.routes
+}
+
+// applyAuditSpecs classifies every mutating route from auditSpecRegistry. A
+// route absent from the registry keeps AuditUnspecified so the coverage test
+// fails until it is reviewed and classified.
+func applyAuditSpecs(routes []route) {
+	for index := range routes {
+		if isSafeMethod(routes[index].Method) {
+			continue
+		}
+		routes[index].Audit = auditSpecRegistry[routes[index].OperationID]
+	}
 }
 
 func applyEmbeddedContractMetadata(routes []route, document []byte) {
@@ -885,6 +1080,7 @@ func applyEmbeddedContractMetadata(routes []route, document []byte) {
 		}
 		slices.Sort(routes[index].DocumentedErrors)
 		applyParameterCorrections(&routes[index].Route)
+		applyBoardContractMetadata(&routes[index].Route)
 	}
 }
 
@@ -919,6 +1115,9 @@ func appendUniqueParameter(parameters []ParameterMetadata, candidate ParameterMe
 }
 
 func applyParameterCorrections(route *Route) {
+	if route.Path == "/operator-controls" {
+		route.Description = "Read effective operator restrictions, current instance usage and blocked script definitions. Requires system administrator permission and admin:operator-controls:read for bearer tokens. Credentials and deployment paths are never returned. This read-only operation cannot modify operator policy."
+	}
 	if strings.HasPrefix(route.Path, "/admin/") && route.Exposure == ExposureBoth {
 		route.Description += " Requires system administrator permission and the declared bearer token scope. Responses use the standard v2 envelope."
 		if route.Path == "/admin/audit-logs/since" {
@@ -933,13 +1132,37 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, integerQuery("page_size", "Maximum number of resources to return.", maxPageSize, defaultPageSize))
 	}
 	switch route.Method + " " + route.Path {
+	case "GET /workspaces/{workspace_id}/overview-charts":
+		route.Tag = "Workspaces"
+		route.Summary = "Get date-bounded overview chart counts"
+		route.Description = "Returns zero-filled daily counts for the current workspace/collection cohort, without item bodies or pagination. Dates are inclusive UTC calendar dates, at most 366 days. Completion is each item's first recorded transition from a non-completed status to a completed status; creation in a completed status is not inferred. Edits, reopening, and recompletion do not move or duplicate that event. Merged/deleted items are excluded. A collection must belong to this workspace and be visible to the caller; inaccessible scopes return 404. Unrequested series are omitted."
+		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+		for _, name := range []string{"from", "to"} {
+			upsertParameter(route, ParameterMetadata{Name: name, In: "query", Required: true, Description: "Inclusive UTC date (YYYY-MM-DD).", Schema: map[string]any{"type": "string", "format": "date"}})
+		}
+		upsertParameter(route, positiveIDQuery("collection_id", "Optional visible collection belonging to this workspace; its current saved query restricts both series."))
+		upsertParameter(route, ParameterMetadata{Name: "series", In: "query", Description: "Comma-separated requested series: created, completed, or both. Defaults to both.", Schema: map[string]any{"type": "string", "default": "created,completed"}})
+		if !slices.Contains(route.DocumentedErrors, http.StatusBadRequest) {
+			route.DocumentedErrors = append(route.DocumentedErrors, http.StatusBadRequest)
+		}
+	case "POST /workspaces/{workspace_id}/tickets/import/upload",
+		"POST /workspaces/{workspace_id}/tickets/import/start":
+		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+	case "GET /workspaces/{workspace_id}/tickets/import/jobs/{job_id}":
+		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+		upsertParameter(route, ParameterMetadata{Name: "job_id", In: "path", Required: true, Description: "The import job identifier.", Schema: map[string]any{"type": "string"}})
+	case "GET /workspaces/{workspace_id}/tickets/export":
+		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+	case "GET /workspaces/{workspace_id}/items/sla":
+		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+		upsertParameter(route, ParameterMetadata{Name: "ids", In: "query", Required: true, Description: "Comma-separated item identifiers to read. At most 200 ids per request; ids outside the workspace are ignored.", Schema: map[string]any{"type": "string", "minLength": 1}})
 	case "POST /workspaces/{workspace_id}/actions/validate":
 		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
 	case "GET /items/changes":
 		upsertParameter(route, ParameterMetadata{Name: "since", In: "query", Description: "Exclusive change cursor. Omit to obtain a stable watermark before a full load.", Schema: map[string]any{"type": "integer", "format": "int64", "minimum": 0}})
 		upsertParameter(route, ParameterMetadata{Name: "through", In: "query", Description: "Inclusive fixed watermark from the first page. Must be greater than or equal to since.", Schema: map[string]any{"type": "integer", "format": "int64", "minimum": 0}})
 		upsertParameter(route, integerQuery("limit", "Maximum log events per page. Supply explicitly to enable incremental pagination; omitted limits preserve the full-reload fallback on overflow.", 500, 500))
-	case "GET /items/{item_id}/comments", "GET /workspaces/{workspace_id}/agent-runs", "GET /items/{item_id}/agent-runs", "GET /agent-runs/{run_id}/events":
+	case "GET /items/{item_id}/comments", "GET /milestones/{milestone_id}/comments", "GET /workspaces/{workspace_id}/agent-runs", "GET /items/{item_id}/agent-runs", "GET /agent-runs/{run_id}/events":
 		filtered := route.Parameters[:0]
 		for _, parameter := range route.Parameters {
 			if parameter.In != "query" || (parameter.Name != "before" && parameter.Name != "before_id" && parameter.Name != "since" && parameter.Name != "since_id" && parameter.Name != "after_id") {
@@ -953,6 +1176,11 @@ func applyParameterCorrections(route *Route) {
 			defaultSize = 200
 		}
 		upsertParameter(route, integerQuery("page_size", "Maximum number of resources to return.", 200, defaultSize))
+		if route.Path == "/items/{item_id}/comments" {
+			upsertParameter(route, booleanQuery("include_reactions", "Attach grouped emoji reactions to each comment. Values true and 1 enable; omitted or other values leave reactions out.", false))
+		}
+	case "GET /comments/{comment_id}", "PATCH /comments/{comment_id}":
+		upsertParameter(route, booleanQuery("include_reactions", "Attach grouped emoji reactions to the returned comment. Values true and 1 enable; omitted or other values leave reactions out.", false))
 	case "POST /items/batch", "POST /assets/summaries", "POST /milestones/test-statistics", "POST /iterations/progress":
 		removeQueryParameter(route, "ids")
 	}
@@ -978,6 +1206,8 @@ func applyParameterCorrections(route *Route) {
 				map[string]any{"type": "string", "pattern": "^[A-Za-z0-9]{2,10}-[1-9][0-9]*$", "example": "WI-1238"},
 			}},
 		})
+	case "GET /workspaces":
+		upsertParameter(route, stringQuery("ids", "Comma-separated workspace IDs to resolve directly, at most 200. When set, the response contains exactly those workspaces the caller can view; search and pagination are ignored."))
 	case "GET /query-language/values":
 		source := enumQuery("source", "Completion value catalog to search.",
 			"workspaces", "statuses", "status_categories", "priorities", "users", "milestones", "iterations", "projects", "item_types", "labels")
@@ -1013,6 +1243,23 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, dateQuery("from", "Includes worklogs on or after this civil date."))
 		upsertParameter(route, dateQuery("to", "Includes worklogs on or before this civil date."))
 		upsertParameter(route, stringQuery("timezone", "IANA timezone that from/to are interpreted in; defaults to the caller's profile timezone."))
+	case "GET /time/worklog-drafts",
+		"GET /time/worklog-drafts/{draft_id}",
+		"PATCH /time/worklog-drafts/{draft_id}",
+		"DELETE /time/worklog-drafts/{draft_id}",
+		"POST /time/worklog-drafts/{draft_id}/book":
+		route.Tag = "Time tracking"
+		route.Summary = map[string]string{
+			"GET /time/worklog-drafts":                  "List draft worklogs",
+			"GET /time/worklog-drafts/{draft_id}":       "Get a draft worklog",
+			"PATCH /time/worklog-drafts/{draft_id}":     "Update a draft worklog",
+			"DELETE /time/worklog-drafts/{draft_id}":    "Delete a draft worklog",
+			"POST /time/worklog-drafts/{draft_id}/book": "Book a draft worklog",
+		}[route.Method+" "+route.Path]
+		route.Description = semanticRouteDescription(route.Method, route.Summary)
+		if strings.Contains(route.Path, "{draft_id}") {
+			upsertParameter(route, ParameterMetadata{Name: "draft_id", In: "path", Required: true, Description: "The draft worklog identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+		}
 	case "GET /asset-sets/{asset_set_id}/assets":
 		for _, name := range []string{"type_id", "category_id", "status_id"} {
 			upsertParameter(route, stringQuery(name, "Restricts assets by "+strings.ReplaceAll(name, "_", " ")+"."))
@@ -1023,7 +1270,7 @@ func applyParameterCorrections(route *Route) {
 	case "GET /asset-sets/{asset_set_id}/categories":
 		upsertParameter(route, booleanQuery("tree", "Whether to return categories as a hierarchy.", false))
 	case "GET /workspaces/{workspace_id}/test-cases":
-		upsertParameter(route, stringQuery("q", "Case-insensitive test-case search."))
+		upsertParameter(route, stringQuery("q", "Case-insensitive lexical LIKE search across metadata, labels, steps and Gherkin. No semantic similarity ranking; % and _ remain LIKE wildcards."))
 		upsertParameter(route, positiveIDQuery("label_id", "Restricts test cases to one label."))
 		upsertParameter(route, positiveIDQuery("folder_id", "Restricts test cases to one folder; null selects unfiled cases."))
 		upsertParameter(route, booleanQuery("all", "Whether to ignore the folder filter.", false))
@@ -1094,15 +1341,50 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, ParameterMetadata{Name: "collection_id", In: "path", Required: true, Description: "Positive numeric collection ID or public_slug. Numeric keys resolve as IDs. Both forms enforce the same visibility checks and return 404 when inaccessible or missing.", Schema: map[string]any{"type": "string", "minLength": 1}})
 	case "GET /collections/{collection_id}/board-configuration/bootstrap":
 		upsertParameter(route, positiveIDQuery("workspace_id", "Workspace used for defaults when the collection has no saved board configuration."))
+	case "PATCH /collections/{collection_id}/board-configuration":
+		route.Tag = "Planning"
+		route.Summary = "Patch collection board configuration"
+		route.Description = semanticRouteDescription(route.Method, route.Summary)
+		upsertParameter(route, ParameterMetadata{Name: "collection_id", In: "path", Required: true, Description: "The collection identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
+	case "PATCH /workspaces/{workspace_id}/board-configuration":
+		route.Tag = "Planning"
+		route.Summary = "Patch workspace board configuration"
+		route.Description = semanticRouteDescription(route.Method, route.Summary)
+		upsertParameter(route, ParameterMetadata{Name: "workspace_id", In: "path", Required: true, Description: "The workspace identifier.", Schema: map[string]any{"type": "integer", "minimum": 1}})
 	case "GET /condition-sets", "GET /approval-sets":
 		upsertParameter(route, positiveIDQuery("workflow_id", "Restricts results to one workflow."))
 	case "GET /workspaces/{workspace_id}/test-reports/summary":
 		upsertParameter(route, positiveIDQuery("milestone_id", "Restricts the report to one milestone."))
 		upsertParameter(route, integerQuery("days", "Number of recent civil days included in trend calculations.", 365, 30))
+	case "GET /workspaces/{workspace_id}/test-reports/effectiveness":
+		route.Description = "Ranks all workspace cases by observed defect-finding executions, then distinct linked Bugs, then case ID. One execution is one persisted run/case result in [since, until) with an execution timestamp and passed/failed/blocked/skipped status. Findings require a failed result linked to a same-workspace builtin Bug. Rate is findings/executions (0..1), null for zero executions. Milestone filters executions via their plan, not the case population. Missing links are not proof of ineffectiveness. Bounded to 100 cases per page. Offset pages independently sample a mutable ranking, not a consistent snapshot: concurrent executions, edits and links can shift rows even with a fixed time window. Deduplicate IDs and report sampling limits. Permission denials and missing workspaces return the same 404 envelope."
+		upsertParameter(route, positiveIDQuery("milestone_id", "Restricts executions to plans in this milestone; all workspace cases remain visible."))
+		upsertParameter(route, stringQuery("since", "Inclusive RFC3339 execution timestamp; defaults to 30 days before until."))
+		upsertParameter(route, stringQuery("until", "Exclusive RFC3339 execution timestamp; defaults to now; maximum window 366 days."))
+		upsertParameter(route, integerQuery("limit", "Cases per page; maximum 100.", 100, 50))
+		upsertParameter(route, ParameterMetadata{Name: "offset", In: "query", Description: "Nonnegative case offset.", Schema: map[string]any{"type": "integer", "minimum": 0, "default": 0}})
+	case "POST /workspaces/{workspace_id}/test-cases/bulk":
+		route.Description = "Create, update or reversibly archive 1..50 cases. References must belong to this workspace and are checked before any write. Responses contain ordered zero-based per-case results; validation failures may coexist with successes. Each successful mutation is audited. Explicit steps and label_ids replace collections; omitted fields preserve values. Archive sets inactive without deleting history. Removing steps with recorded results is refused. Permission and cross-workspace denials use the same 404 envelope."
+	case "GET /workspaces/{workspace_id}/test-coverage/items/{item_id}":
+		route.Description = "Returns explicit Tests links for the ticket and its direct child criterion items. With no children, basis=item means coarse item-level traceability. Prose is not parsed and a link does not prove adequacy. Only same-workspace non-inactive cases count. Requires test.view and item.view. At most 100 criteria and 50 cases per criterion; totals and truncated disclose omitted data. Missing and inaccessible resources share the 404 envelope."
 	case "DELETE /asset-sets/{asset_set_id}/roles/{assignment_id}":
 		upsertParameter(route, enumQuery("type", "Assignment principal type.", "user", "group"))
+	case "POST /workspaces/{workspace_id}/tickets/import/upload",
+		"POST /workspaces/{workspace_id}/tickets/import/start",
+		"GET /workspaces/{workspace_id}/tickets/import/jobs/{job_id}",
+		"GET /workspaces/{workspace_id}/tickets/export":
+		route.Tag = "Work items"
+		route.Summary = map[string]string{
+			"POST /workspaces/{workspace_id}/tickets/import/upload":       "Stage a ticket CSV import upload",
+			"POST /workspaces/{workspace_id}/tickets/import/start":        "Start a ticket CSV import",
+			"GET /workspaces/{workspace_id}/tickets/import/jobs/{job_id}": "Read ticket import progress",
+			"GET /workspaces/{workspace_id}/tickets/export":               "Export tickets as CSV",
+		}[route.Method+" "+route.Path]
 	case "GET /items/changes":
 		route.Description = "Returns visible changed and removed item IDs from a stable (since, through] window. Supply limit to page, passing next_cursor as since and the first watermark as through until has_more is false. Pages count log events before deduplication and membership filtering. Cursors ahead of the server require reset_required and a full reload. Omitting limit preserves the full-reload fallback on overflow."
+		upsertParameter(route, booleanQuery("exclude_personal", "Exclude personal-workspace items from the change window. Values true and 1 enable exclusion.", false))
+	case "GET /items/backlog":
+		upsertParameter(route, booleanQuery("exclude_personal", "Exclude personal-workspace items before pagination and totals. Values true and 1 enable exclusion.", false))
 	case "GET /items/search":
 		route.Tag = "Work items"
 		route.Summary = "Search items"
@@ -1125,6 +1407,15 @@ func applyParameterCorrections(route *Route) {
 	case "GET /items":
 		upsertParameter(route, booleanQuery("exclude_personal", "Exclude personal-workspace items before pagination and totals, including search, ql and collection_id selections. Values true and 1 enable exclusion; omitted or other values leave visibility unchanged.", false))
 		upsertParameter(route, ParameterMetadata{Name: "completed_activity_days", In: "query", Description: "For completed items, include only those active within this many days. Incomplete items remain included.", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": 3650}})
+		upsertParameter(route, booleanQuery("include_has_children", "Attach has_children to each row, true when the caller can view at least one child. Values true and 1 enable; omitted or other values leave the payload unchanged.", false))
+	case "GET /items/level-counts":
+		route.Tag = "Work items"
+		route.Summary = "Count visible items per hierarchy level"
+		route.Description = "Returns the filtered item count for each item-type hierarchy level, applying the same collection, sub-filter, and workspace scope as the item list. Sub-task (-1) is reported but is not a valid level-picker root."
+	case "POST /items/hierarchy":
+		route.Tag = "Work items"
+		route.Summary = "Read the hierarchy below a set of roots"
+		route.Description = "Returns the matching descendants of up to 500 root items, grouped by root and capped per root. The collection and sub-filter apply to the descendants; the recursive walk is not pruned by the filter, so a matching descendant under a filtered-out intermediate is still returned. Rows are ordered breadth-first so a truncated root keeps complete shallow levels. Inaccessible items and cross-workspace descendants the caller cannot view are omitted."
 	case "POST /milestones/{milestone_id}/release":
 		upsertParameter(route, ParameterMetadata{Name: "Idempotency-Key", In: "header", Description: "Caller-generated key that makes retries return the original release result.", Schema: map[string]any{"type": "string", "minLength": 1}})
 	case "GET /openapi.json":
@@ -1139,16 +1430,22 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, booleanQuery("exclude_personal", "Return 404 for personal-workspace items. Values true and 1 enable exclusion; omitted or other values leave visibility unchanged.", false))
 	case "POST /items/batch", "POST /assets/summaries", "POST /milestones/test-statistics", "POST /iterations/progress":
 		route.Description = "Returns a bounded projection for up to 500 IDs. IDs are deduplicated by first occurrence; visible matches preserve request order, and missing or unauthorized resources are omitted without revealing which case applied. Results reflect committed state at request time and are all-or-nothing on computation failure."
+		if route.Path == "POST /items/batch" {
+			upsertParameter(route, booleanQuery("exclude_personal", "Omit personal-workspace items from the response. Values true and 1 enable exclusion.", false))
+		}
 	case "GET /links/batch":
 		route.Description = "Returns one-hop links for at most 100 explicit item IDs, or for one paged query-language selection. Explicit IDs retain first-occurrence order. Each item is capped independently and exposes an operation-bound next_cursor when more links exist; inaccessible links are omitted."
+	case "GET /milestones/{milestone_id}/comments":
+		route.Description = "Returns the milestone's comment feed, newest first, with at most 200 entries. Opaque next_cursor and refresh_cursor values preserve the exclusive timestamp-and-ID boundary without exposing its representation; total is returned on the first page only."
 	case "GET /items/{item_id}/comments":
-		route.Description = "Returns an authorization-filtered comment feed with at most 200 entries. Opaque next_cursor and refresh_cursor values preserve the exclusive timestamp-and-ID boundary without exposing its representation; partial comment pages are never returned on failure."
+		route.Description = "Returns an authorization-filtered comment feed with at most 200 entries. Opaque next_cursor and refresh_cursor values preserve the exclusive timestamp-and-ID boundary without exposing its representation; partial comment pages are never returned on failure. Grouped reactions are attached only when include_reactions is true."
 	case "GET /agent-runs/{run_id}/events":
 		route.Description = "Returns up to 200 visible run events after an operation-bound opaque cursor. Events use stable ascending ID order, next_cursor resumes exclusively after the final returned event, and partial pages are never returned on failure."
 	case "GET /workspaces/{workspace_id}/agent-runs", "GET /items/{item_id}/agent-runs":
 		route.Description = "Returns at most 200 visible agent runs in stable newest-first ID order. next_cursor resumes exclusively before the final returned run; private verification runs and unauthorized runs are omitted."
 	case "GET /items/{item_id}/detail-summary", "GET /workspaces/{workspace_key}/items/{item_number}/detail-summary":
 		route.Description = "Returns an authorization-checked item-detail bootstrap projection from committed state. Independent optional sections report deterministic section_errors when they fail, so partial data is distinguishable from an empty section."
+		upsertParameter(route, booleanQuery("exclude_personal", "Return 404 for personal-workspace items. Values true and 1 enable exclusion; omitted or other values leave visibility unchanged.", false))
 	case "GET /workspaces/{workspace_id}/test-reports/summary":
 		route.Description = "Computes an authorization-checked test summary from committed runs within the bounded 1-to-365-day window. The response is atomic and includes overall, trend, recent-failure, and recent-blocked projections."
 	}
@@ -1305,14 +1602,14 @@ func validateRouteScopes(routes []route) error {
 				return fmt.Errorf("v2: public route %s %s declares token scopes", item.Method, item.Path)
 			}
 		case AuthAuthenticated:
-			if !bearerExposed && len(item.Scopes) != 0 {
+			if !bearerExposed && (len(item.Scopes) != 0 || len(item.ScopesAny) != 0) {
 				return fmt.Errorf("v2: session-only route %s %s declares token scopes", item.Method, item.Path)
 			}
-			if bearerExposed && len(item.Scopes) == 0 {
+			if bearerExposed && len(item.Scopes) == 0 && len(item.ScopesAny) == 0 {
 				return fmt.Errorf("v2: authenticated route %s %s declares no token scope", item.Method, item.Path)
 			}
 			if bearerExposed {
-				if err := tokenauth.ValidateScopes(item.Scopes); err != nil {
+				if err := tokenauth.ValidateScopes(append(slices.Clone(item.Scopes), item.ScopesAny...)); err != nil {
 					return fmt.Errorf("v2: route %s %s: %w", item.Method, item.Path, err)
 				}
 			}
@@ -1370,7 +1667,25 @@ func registerMount(mux *http.ServeMux, prefix string, routes []route, deps Deps,
 					return search(w, r)
 				}
 			}
+			// Bound the database work of ordinary routes; auth and the handlers
+			// above stay outside the deadline so a slow operation cannot be
+			// mistaken for a credential failure. Routes that receive their
+			// request body before doing database work start the budget
+			// themselves after parsing (startDBBudget), so transfer time is
+			// not charged to it.
+			if deps.DBRequestTimeout > 0 {
+				switch {
+				case dbTimeoutDeferred(selected):
+					r = r.WithContext(withDBBudgetDefault(r.Context(), deps.DBRequestTimeout))
+					handler = mapDBDeadline(handler)
+				case !dbTimeoutExempt(selected):
+					handler = withDBRequestTimeout(deps.DBRequestTimeout)(handler)
+				}
+			}
 			if selected.Auth == AuthAuthenticated {
+				if deps.RateLimiter != nil {
+					handler = limitRequests(deps.RateLimiter)(handler)
+				}
 				if session {
 					handler = limitConcurrency(deps.Concurrency)(handler)
 					if deps.CSRF != nil && !isSafeMethod(selected.Method) {
@@ -1379,10 +1694,17 @@ func registerMount(mux *http.ServeMux, prefix string, routes []route, deps Deps,
 					handler = requireSession(handler)
 				} else {
 					handler = limitConcurrency(deps.Concurrency)(handler)
-					handler = requireBearer(deps.Tokens, selected.Scopes)(handler)
+					handler = requireBearer(deps.Tokens, selected.Scopes, selected.ScopesAny)(handler)
 				}
 			}
-			return handler(w, r)
+			// One recorder per request: handlers append, and the middleware
+			// flushes after the handler returns so HTTP audit has a single
+			// writer. Success events are gated on the handler outcome.
+			recorder := logger.NewAuditRecorder()
+			r = r.WithContext(logger.WithAuditRecorder(r.Context(), recorder))
+			handlerErr := handler(w, r)
+			deps.AdminAuditor.Flush(recorder, handlerErr == nil)
+			return handlerErr
 		}
 		if len(allowed) > 0 {
 			return methodNotAllowed(allowed)(w, r)
@@ -1444,11 +1766,123 @@ func matchPath(pattern, path string) (map[string]string, bool) {
 	return values, true
 }
 
+// dbBudgetKey carries the configured default database-work budget. Handlers on
+// routes that receive their request body first read it when they start their
+// own budget after parsing.
+type dbBudgetKey struct{}
+
+// withDBBudgetDefault records the configured database-work budget for a
+// deferred route's handler. It installs no deadline: the handler decides when
+// the database work starts.
+func withDBBudgetDefault(ctx context.Context, timeout time.Duration) context.Context {
+	return context.WithValue(ctx, dbBudgetKey{}, timeout)
+}
+
+// startDBBudget bounds the database work that follows request-body reception.
+// The configured DB_REQUEST_TIMEOUT is the default; handlers on routes with a
+// different request size or shape use startDBBudgetFor to override it. Routes
+// that are not deferred have no configured budget, so this is a no-op there.
+// Callers must cancel the returned context.
+func startDBBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return startDBBudgetFor(ctx, 0)
+}
+
+// startDBBudgetFor is startDBBudget with a per-handler override. A positive
+// override replaces the configured default for this request; zero or negative
+// uses the default. Overrides should stay below the server's write timeout so
+// the database call is canceled before the connection is severed.
+func startDBBudgetFor(ctx context.Context, override time.Duration) (context.Context, context.CancelFunc) {
+	timeout, _ := ctx.Value(dbBudgetKey{}).(time.Duration)
+	if override > 0 {
+		timeout = override
+	}
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// withDBRequestTimeout bounds the database work an ordinary route performs. It
+// derives a deadline from the request context so database calls observe
+// cancellation, and maps a deadline to the stable database_deadline_exceeded
+// response instead of a generic 500.
+func withDBRequestTimeout(timeout time.Duration) Middleware {
+	return func(next Handler) Handler {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
+			defer cancel()
+			return mapDBDeadline(next)(w, r.WithContext(ctx))
+		}
+	}
+}
+
+// mapDBDeadline maps an expired database budget to the stable 504 contract.
+// Deferred handlers start the budget themselves after receiving the body, so
+// this middleware only maps the outcome.
+func mapDBDeadline(next Handler) Handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		err := next(w, r)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return newError(http.StatusGatewayTimeout, "database_deadline_exceeded", "The database request timed out.")
+		}
+		return err
+	}
+}
+
+// dbTimeoutDeferred reports whether a route receives its request body before
+// doing database work. Multipart handlers start the budget themselves once the
+// body is parsed, so receiving the body does not consume it.
+func dbTimeoutDeferred(route *route) bool {
+	return strings.HasPrefix(route.RequestMediaType, "multipart/")
+}
+
+// dbTimeoutExempt reports whether a route manages its own deadline instead of
+// the ordinary DB-request timeout. Binary and streaming responses are exempt
+// automatically; the listed report/export jobs are intentionally long-running
+// and opt out explicitly.
+func dbTimeoutExempt(route *route) bool {
+	switch route.ResponseMediaType {
+	case "", "application/json":
+	default:
+		return true
+	}
+	switch route.Path {
+	case "/configuration-sets/{configuration_set_id}/export",
+		"/support/metrics/aggregate":
+		return true
+	}
+	return false
+}
+
 func requireCSRF(validator csrfValidator) Middleware {
 	return func(next Handler) Handler {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			if !validator.Allows(r) {
 				return newError(http.StatusForbidden, "csrf_failed", "Cross-site request blocked")
+			}
+			return next(w, r)
+		}
+	}
+}
+
+// limitRequests enforces the shared rate-limit engine on a v2 handler chain.
+// The decision runs inside the auth middleware, so the user key is available.
+func limitRequests(limiter requestLimiter) Middleware {
+	return func(next Handler) Handler {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			result, ok := limiter.Decide(r)
+			if !ok {
+				return next(w, r)
+			}
+			for name, values := range result.HeaderValues() {
+				for _, value := range values {
+					w.Header().Set(name, value)
+				}
+			}
+			if !result.Allowed {
+				apiErr := newError(http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded")
+				apiErr.Headers = http.Header{"Retry-After": {strconv.Itoa(result.RetryAfterSeconds())}}
+				return apiErr
 			}
 			return next(w, r)
 		}
@@ -1492,7 +1926,7 @@ func hasCRWBearer(header string) bool {
 	return strings.HasPrefix(header, "Bearer crw_")
 }
 
-func requireBearer(tokens tokenAuthenticator, scopes []string) Middleware {
+func requireBearer(tokens tokenAuthenticator, scopes, anyScopes []string) Middleware {
 	return func(next Handler) Handler {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			header := r.Header.Get("Authorization")
@@ -1510,9 +1944,13 @@ func requireBearer(tokens tokenAuthenticator, scopes []string) Middleware {
 			if err != nil || user == nil || token == nil {
 				return bearerError("invalid_token", "Bearer token is invalid")
 			}
-			if !tokens.CheckTokenPermissions(token, scopes) {
+			if !bearerScopesSatisfied(tokens, token, scopes, anyScopes) {
 				apiErr := newError(http.StatusForbidden, "insufficient_permission", "Token lacks a required scope")
-				apiErr.Details = map[string]any{"required": slices.Clone(scopes)}
+				details := map[string]any{"required": slices.Clone(scopes)}
+				if len(anyScopes) > 0 {
+					details["required_any"] = slices.Clone(anyScopes)
+				}
+				apiErr.Details = details
 				return apiErr
 			}
 			ctx := context.WithValue(r.Context(), contextkeys.User, user)
@@ -1521,6 +1959,24 @@ func requireBearer(tokens tokenAuthenticator, scopes []string) Middleware {
 			return next(w, r.WithContext(ctx))
 		}
 	}
+}
+
+// bearerScopesSatisfied applies the route's scope requirement: every scope in
+// scopes must be held, and when anyScopes is non-empty at least one of them
+// must be held as well.
+func bearerScopesSatisfied(tokens tokenAuthenticator, token *models.APIToken, scopes, anyScopes []string) bool {
+	if !tokens.CheckTokenPermissions(token, scopes) {
+		return false
+	}
+	if len(anyScopes) == 0 {
+		return true
+	}
+	for _, scope := range anyScopes {
+		if tokens.CheckTokenPermissions(token, []string{scope}) {
+			return true
+		}
+	}
+	return false
 }
 
 func bearerError(code, message string) *Error {

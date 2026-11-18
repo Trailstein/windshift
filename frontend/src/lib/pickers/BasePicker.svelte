@@ -1,8 +1,17 @@
 <script>
+  import { untrack } from 'svelte';
+  import { fieldControl } from '../utils/fieldContext.svelte.js';
   import { createCombobox, melt } from '@melt-ui/svelte';
-  import { Check, ChevronDown, X, Search } from '@lucide/svelte';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import X from '@lucide/svelte/icons/x';
+  import Search from '@lucide/svelte/icons/search';
   import Spinner from '../components/Spinner.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { controlSizeClasses } from '../utils/controlSizes.js';
+  import { useRowRetention } from '../virtualization/useRowRetention.svelte';
+  import { createOwnedPopup } from '../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
 
   let {
     // Core props
@@ -17,6 +26,9 @@
     placeholder = '',
     label = '',
     ariaLabel = undefined,
+    ariaDescribedby = undefined,
+    ariaInvalid = undefined,
+    required = false,
     class: className = '',
 
     // Feature toggles
@@ -29,8 +41,16 @@
 
     // Item configuration
     searchFields = ['name'],
+    // (item) => string | null. When set, options are rendered under a header
+    // per returned label (first-appearance order); null/empty leaves the item
+    // ungrouped and without a header.
+    groupBy = null,
     getValue = (item) => item?.id,
     getLabel = (item) => item?.name ?? '',
+    // (value) => string | null. Labels a selected value that is not present in
+    // items (options load lazily in pickers/editors); null falls back to the
+    // empty label/placeholder behavior.
+    resolveMissingLabel = null,
 
     // Snippets for customization
     itemSnippet = null,
@@ -48,9 +68,15 @@
     //   inputTestid — applied to the combobox-mode input
     //   searchTestid — applied to the popover-mode search input
     //   optionTestid — (opt) => string, applied per option row
+    //   menuTestid — the portalled menu container
+    //   scrollTestid — the option-list scroll container
     inputTestid = undefined,
+    triggerTestid = undefined,
     searchTestid = undefined,
+    searchPlaceholder = '',
     optionTestid = null,
+    menuTestid = undefined,
+    scrollTestid = undefined,
 
     // Create functionality
     allowCreate = false,
@@ -60,6 +86,10 @@
     serverSearch = false,
     onSearchChange = null,
     searchDebounce = 300,
+
+    // Render cap: mount at most this many options and hint to narrow the
+    // search instead (WI-1445). ArrowDown past the cap reveals more.
+    maxVisibleOptions = 100,
 
     // Popover mode: open on mount
     autoOpen = false,
@@ -79,6 +109,7 @@
     onCancel = () => {},
     onChange = () => {}
   } = $props();
+  const field = fieldControl(() => ({ id, ariaDescribedby, ariaInvalid, required, ariaLabel }));
 
   // Popover mode: when a children snippet is provided the trigger is custom
   // and the search input lives inside the dropdown.
@@ -116,12 +147,15 @@
   });
 
   // In popover mode we maintain our own search term inside the dropdown.
+  useRowRetention(() => $open, 'picker');
   let popoverSearchTerm = $state('');
 
-  // Debounced server-side search
+  // Debounced server-side search notifications. Providing onSearchChange
+  // alone activates them; the caller decides when to switch from local
+  // filtering to server results via the serverSearch prop.
   let debounceTimer;
   $effect(() => {
-    if (!serverSearch || !onSearchChange) return;
+    if (!onSearchChange) return;
     const query = popoverMode ? popoverSearchTerm : $inputValue;
     clearTimeout(debounceTimer);
     if (!popoverMode && !$touchedInput) return;
@@ -175,12 +209,70 @@
     return opts;
   });
 
-  // For multi-select: get array of selected items
+  // Rendered slice of options: the DOM mounts at most maxVisibleOptions rows.
+  // Narrowing the search resets the reveal window; ArrowDown past the end of
+  // the slice grows it, so keyboard users can still reach every option.
+  // Initial reveal window only; later changes to the prop must not reset it.
+  let revealedCount = $state(untrack(() => maxVisibleOptions));
+  const visibleOptions = $derived(options.slice(0, revealedCount));
+  const hiddenOptionCount = $derived(options.length - visibleOptions.length);
+
+  // Group the rendered slice for display. The keyboard highlight index still
+  // refers to visibleOptions, so headers never shift selection.
+  const groupedVisibleOptions = $derived.by(() => {
+    const groups = [];
+    const byLabel = new Map();
+    visibleOptions.forEach((opt, index) => {
+      const label = groupBy && !opt.isUnassigned ? groupBy(opt.item) : null;
+      const key = label || '__ungrouped__';
+      let group = byLabel.get(key);
+      if (!group) {
+        group = { key, label, items: [] };
+        byLabel.set(key, group);
+        groups.push(group);
+      }
+      group.items.push({ opt, index });
+    });
+    return groups;
+  });
+
+  $effect(() => {
+    // New filter results collapse the reveal window back to the first page.
+    void filteredItems;
+    revealedCount = maxVisibleOptions;
+  });
+
+  function labelFor(item) {
+    if (item && item.__unresolved) return item.label;
+    return getLabel(item);
+  }
+
+  // Unresolved chips carry their raw value in .value; resolved ones go through
+  // the picker's getValue. Both removal and the each key must use this so a
+  // chip is never identified as undefined. An unresolved value can never
+  // collide with a resolved key: it is a value no item's getValue matched.
+  function itemKey(item) {
+    return itemValue(item);
+  }
+
+  function itemValue(item) {
+    if (item && item.__unresolved) return item.value;
+    return getValue(item);
+  }
+
+  // For multi-select: get array of selected items. Values missing from items
+  // render as unresolved chips labeled via resolveMissingLabel so a set value
+  // never silently disappears from the trigger.
   const selectedItems = $derived.by(() => {
     if (!multiple) return [];
     const valueArray = popoverMode ? (Array.isArray(values) ? values : []) : (Array.isArray(value) ? value : []);
     return valueArray
-      .map(v => items.find(item => getValue(item) === v))
+      .map(v => {
+        const found = items.find(item => getValue(item) === v);
+        if (found) return found;
+        const missingLabel = resolveMissingLabel?.(v);
+        return missingLabel ? { __unresolved: true, value: v, label: missingLabel } : null;
+      })
       .filter(Boolean);
   });
 
@@ -213,9 +305,7 @@
     if (!multiple && !$touchedInput && !popoverMode) {
       if (value != null && showSelectedInTrigger) {
         const item = items.find(i => getValue(i) === value);
-        if (item) {
-          $inputValue = getLabel(item);
-        }
+        $inputValue = item ? getLabel(item) : (resolveMissingLabel?.(value) ?? '');
       } else {
         $inputValue = '';
       }
@@ -296,30 +386,36 @@
 
   // Handle keyboard navigation
   async function handleKeydown(event) {
+    // A closed picker owns no keys. Consuming Escape here (preventDefault)
+    // would make Modal.svelte's defaultPrevented guard swallow it, so an
+    // enclosing dialog could never close while a picker had focus.
+    if (!$open) return;
+
     if (event.key === 'Escape') {
       event.preventDefault();
       // Return focus to the in-modal trigger so the next Tab continues inside
       // the dialog instead of escaping behind it (WI-455).
       restoreFocusToTrigger();
-      onCancel();
+      $open = false;
+      if ($selected || multiple) onCancel();
       return;
     }
 
-    // Tab is intentionally left to native handling: when closed it advances to
-    // the next field (no trap, WI-445); when open the user selects with Enter
-    // rather than tabbing out. Focus is kept inside the modal by restoring it to
-    // the trigger on select/Escape (see restoreFocusToTrigger), not by
-    // intercepting Tab.
-    if (!$open) return;
+    // The modal scope handles Tab across the popup and its in-dialog trigger.
+    if (event.key === 'Tab') return;
 
-    const totalItems = options.length;
+    const totalItems = visibleOptions.length;
 
     if (event.key === 'ArrowDown') {
       if (totalItems === 0) return;
       event.preventDefault();
       event.stopPropagation();
       highlightViaKeyboard = true;
-      highlightedIndex = (highlightedIndex + 1) % totalItems;
+      if (highlightedIndex === totalItems - 1 && hiddenOptionCount > 0) {
+        // Reveal the next page instead of wrapping; the highlight follows.
+        revealedCount += maxVisibleOptions;
+      }
+      highlightedIndex = (highlightedIndex + 1) % visibleOptions.length;
     } else if (event.key === 'ArrowUp') {
       if (totalItems === 0) return;
       event.preventDefault();
@@ -336,31 +432,33 @@
       }
 
       if (highlightedIndex >= 0 && highlightedIndex < totalItems) {
-        selectOption(options[highlightedIndex]);
+        selectOption(visibleOptions[highlightedIndex]);
       }
     }
   }
 
   // Notify callers whenever the dropdown closes. Preserve the legacy
   // single-select cancellation callback for closes without a selection.
-  let wasOpen = $state(false);
+  let wasOpen = false;
   $effect(() => {
-    if (wasOpen && !$open) {
-      onClose();
-      if (!$selected && !multiple) {
-        onCancel();
+    const isOpen = $open;
+    let focusTimer;
+    untrack(() => {
+      if (wasOpen && !isOpen) {
+        onClose();
+        if (!$selected && !multiple) onCancel();
       }
-    }
-    if (!wasOpen && $open) {
-      highlightedIndex = 0;
-      onOpen();
-      // Remember focus before entering the portalled dropdown.
-      activeElementBeforeOpen = document.activeElement;
-      if (popoverMode) {
-        setTimeout(() => searchInputRef?.focus(), 50);
+      if (!wasOpen && isOpen) {
+        highlightedIndex = 0;
+        onOpen();
+        activeElementBeforeOpen = document.activeElement;
+        if (popoverMode) {
+          focusTimer = setTimeout(() => { if ($open) searchInputRef?.focus({ preventScroll: true }); }, 50);
+        }
       }
-    }
-    wasOpen = $open;
+      wasOpen = isOpen;
+    });
+    return () => clearTimeout(focusTimer);
   });
 
   // Restore focus after unmount so portalled menus cannot drop Tab navigation
@@ -374,15 +472,15 @@
         // useful. A user may already have moved to the next field before this
         // frame runs; never steal focus back from that newer target.
         if (!active || active === document.body || menuRef?.contains(active)) {
-          target.focus();
+          target.focus({ preventScroll: true });
         }
       });
     }
   }
 
-  // Reset highlighted index when options change
+  // Reset highlighted index when the visible options change
   $effect(() => {
-    const len = options.length;
+    const len = visibleOptions.length;
     if (highlightedIndex >= len) {
       highlightedIndex = Math.max(0, len - 1);
     }
@@ -478,12 +576,18 @@
              class="absolute inset-0 w-full h-full opacity-0 pointer-events-none" />
       <div
         role="combobox"
+        id={field.id}
+        aria-label={ariaLabel}
+        aria-labelledby={field.labelledby}
+        aria-describedby={field.describedby}
+        aria-invalid={field.invalid}
+        aria-required={field.ariaRequired || undefined}
+        data-testid={triggerTestid}
         tabindex={disabled ? -1 : 0}
         aria-expanded={$open}
         aria-controls={$menu.id}
         aria-haspopup="listbox"
         aria-disabled={disabled}
-        aria-label={ariaLabel}
         onclick={handleTriggerClick}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleTriggerClick(); } }}
       >
@@ -493,29 +597,30 @@
   {:else if multiple}
     <!-- Multi-select: Container with chips + input (original behavior) -->
     <div
-      class="w-full min-h-[38px] px-2.5 py-1.5 pr-10 rounded border transition-all duration-200
-             focus-within:outline-none focus-within:ring-2 focus-within:ring-blue-500 focus-within:ring-opacity-50
+      class="w-full min-h-[38px] {controlSizeClasses('medium')} pr-10 rounded border transition-all duration-200
+             focus-within:outline-none focus-within:ring-2 focus-within:ring-ds-border-focused
              disabled:opacity-50 disabled:cursor-not-allowed flex flex-wrap items-center gap-1.5"
       style="background-color: var(--ds-background-input); border-color: var(--ds-border);"
       onclick={focusInput}
       onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && focusInput()}
       role="button" tabindex="-1"
     >
-      {#each selectedItems as item (getValue(item))}
+      {#each selectedItems as item (itemKey(item))}
         <div class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs border"
              style="background-color: var(--ds-surface-raised); border-color: var(--ds-border); color: var(--ds-text);">
           {#if chipSnippet}
             {@render chipSnippet({ item })}
           {:else}
-            <span class="font-medium truncate max-w-[150px]">{getLabel(item)}</span>
+            <span class="font-medium truncate max-w-[150px]" dir="auto">{labelFor(item)}</span>
           {/if}
-          <button type="button" onclick={(e) => removeItem(e, getValue(item))}
+          <button type="button" onclick={(e) => removeItem(e, itemValue(item))}
                   class="picker-clear rounded p-0.5 transition-colors" {disabled}>
             <X class="w-3 h-3" style="color: var(--ds-text-subtle);" />
           </button>
         </div>
       {/each}
-      <input bind:this={inputRef} use:melt={$input} {id} type="text"
+      <input bind:this={inputRef} use:melt={$input} id={field.id} type="text"
+             aria-labelledby={field.labelledby} aria-describedby={field.describedby} aria-invalid={field.invalid} aria-required={field.ariaRequired || undefined}
              data-testid={inputTestid}
              placeholder={selectedItems.length === 0 ? resolvedPlaceholder : ''}
              {disabled} aria-label={ariaLabel} onkeydowncapture={handleKeydown}
@@ -528,13 +633,14 @@
     </div>
   {:else}
     <!-- Single-select: Input/Trigger (original combobox mode) -->
-    <input use:melt={$input} {id} type="text" placeholder={resolvedPlaceholder} {disabled}
+    <input use:melt={$input} id={field.id} type="text" placeholder={resolvedPlaceholder} {disabled}
+           aria-labelledby={field.labelledby} aria-describedby={field.describedby} aria-invalid={field.invalid} aria-required={field.ariaRequired || undefined}
            data-testid={inputTestid}
            aria-label={ariaLabel}
            onkeydowncapture={handleKeydown}
-           class="w-full px-4 py-2 pr-16 rounded border transition-all duration-200
-                  focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50
-                  disabled:opacity-50 disabled:cursor-not-allowed text-sm"
+           class="w-full {controlSizeClasses('medium')} pr-16 rounded border transition-all duration-200
+                  focus:outline-none focus:ring-2 focus:ring-ds-border-focused
+                  disabled:opacity-50 disabled:cursor-not-allowed"
            style="background-color: var(--ds-background-input); border-color: var(--ds-border); color: var(--ds-text);" />
     <div class="absolute right-2 top-1/2 transform -translate-y-1/2 flex items-center gap-1">
       {#if allowClear && value != null && !disabled && showSelectedInTrigger}
@@ -551,7 +657,9 @@
 
   <!-- Dropdown Menu -->
   {#if $open}
-    <div bind:this={menuRef} use:melt={$menu} data-testid="picker-dropdown"
+    <div bind:this={menuRef} use:melt={$menu}
+         use:ownedPopup={{ trigger: () => activeElementBeforeOpen, close: () => { $open = false; }, keepTabStops: keepOpenOnFooterTab }}
+         data-testid={menuTestid || 'picker-dropdown'}
          class="fixed z-[70] min-w-[250px] rounded border shadow-lg flex flex-col overflow-y-auto overscroll-contain"
          style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);">
       {#if popoverMode}
@@ -561,7 +669,7 @@
             <Search size={14} class="absolute left-2.5 top-1/2 -translate-y-1/2" style="color: var(--ds-text-subtle);" />
             <input bind:this={searchInputRef} bind:value={popoverSearchTerm} type="text"
                    data-testid={searchTestid}
-                   placeholder={t('pickers.search')}
+                   placeholder={searchPlaceholder || t('pickers.search')}
                    onkeydown={handleKeydown}
                    class="w-full pl-8 pr-3 py-2 rounded text-sm outline-none"
                    style="background-color: var(--ds-background-input); border: 1px solid var(--ds-border); color: var(--ds-text);"
@@ -573,35 +681,47 @@
       {#if loading}
         <div class="p-4 text-center" style="color: var(--ds-text-subtle);">{t('common.loading')}</div>
       {:else if options.length > 0}
-        <div role="listbox" data-testid="picker-option-list" class="min-h-0 max-h-60 overflow-y-auto overscroll-contain">
-          {#each options as opt, index (opt.value ?? 'unassigned')}
-            {@const itemSelected = multiple ? isItemSelected(opt.value) : $isSelected(opt)}
-            {@const isHighlighted = highlightedIndex === index}
-            {@const disabledByMax = atMaxSelections && !itemSelected}
-            <div use:melt={$option(opt)} data-option-value={opt.value ?? ''}
-                 data-option-id={opt.value ?? ''}
-                 data-testid={optionTestid ? optionTestid(opt) : undefined}
-                 onclick={() => { if (!disabledByMax) selectOption(opt); }}
-                 onmouseenter={() => { highlightViaKeyboard = false; highlightedIndex = index; }}
-                 class="px-4 py-3 cursor-pointer border-b last:border-b-0 transition-colors duration-150"
-                 style="border-color: var(--ds-border); {disabledByMax ? 'opacity: 0.4; pointer-events: none;' : ''} {itemSelected ? 'background-color: var(--ds-background-selected); color: var(--ds-text);' : isHighlighted ? 'background-color: var(--ds-surface-raised-hovered); color: var(--ds-text);' : 'color: var(--ds-text);'}">
-              <div class="flex items-center justify-between">
-                <div class="flex items-center gap-3 flex-1 min-w-0">
-                  {#if opt.isUnassigned}
-                    <span class="font-medium truncate" style="color: var(--ds-text-subtle);">{resolvedUnassignedLabel}</span>
-                  {:else if itemSnippet}
-                    {@render itemSnippet({ item: opt.item, isSelected: itemSelected })}
-                  {:else}
-                    {#if iconSnippet}{@render iconSnippet({ item: opt.item })}{/if}
-                    <div class="flex flex-col min-w-0">
-                      <span class="font-medium truncate">{opt.label}</span>
-                    </div>
-                  {/if}
-                </div>
-                {#if itemSelected}<Check class="w-4 h-4 text-ds-interactive flex-shrink-0" />{/if}
+        <div role="listbox" data-testid={scrollTestid || 'picker-option-list'} class="min-h-0 max-h-60 overflow-y-auto overscroll-contain">
+          {#each groupedVisibleOptions as group (group.key)}
+            {#if group.label}
+              <div class="px-3 py-2 text-xs font-semibold uppercase tracking-wide" style="background-color: var(--ds-background-neutral); color: var(--ds-text-subtle);">
+                {group.label}
               </div>
-            </div>
+            {/if}
+            {#each group.items as { opt, index } (opt.value ?? 'unassigned')}
+              {@const itemSelected = multiple ? isItemSelected(opt.value) : $isSelected(opt)}
+              {@const isHighlighted = highlightedIndex === index}
+              {@const disabledByMax = atMaxSelections && !itemSelected}
+              <div use:melt={$option(opt)} data-option-value={opt.value ?? ''}
+                   data-option-id={opt.value ?? ''}
+                   data-testid={optionTestid ? optionTestid(opt) : undefined}
+                   onclick={() => { if (!disabledByMax) selectOption(opt); }}
+                   onmouseenter={() => { highlightViaKeyboard = false; highlightedIndex = index; }}
+                   class="px-4 py-3 cursor-pointer border-b last:border-b-0 transition-colors duration-150"
+                   style="border-color: var(--ds-border); {disabledByMax ? 'opacity: 0.4; pointer-events: none;' : ''} {itemSelected ? 'background-color: var(--ds-background-selected); color: var(--ds-text);' : isHighlighted ? 'background-color: var(--ds-surface-raised-hovered); color: var(--ds-text);' : 'color: var(--ds-text);'}">
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-3 flex-1 min-w-0">
+                    {#if opt.isUnassigned}
+                      <span class="font-medium truncate" style="color: var(--ds-text-subtle);">{resolvedUnassignedLabel}</span>
+                    {:else if itemSnippet}
+                      {@render itemSnippet({ item: opt.item, isSelected: itemSelected })}
+                    {:else}
+                      {#if iconSnippet}{@render iconSnippet({ item: opt.item })}{/if}
+                      <div class="flex flex-col min-w-0">
+                        <span class="font-medium truncate" dir="auto">{opt.label}</span>
+                      </div>
+                    {/if}
+                  </div>
+                  {#if itemSelected}<Check class="w-4 h-4 text-ds-interactive flex-shrink-0" />{/if}
+                </div>
+              </div>
+            {/each}
           {/each}
+          {#if hiddenOptionCount > 0}
+            <div data-testid="picker-more-hint" class="px-4 py-2.5 text-xs text-center border-t" style="border-color: var(--ds-border); color: var(--ds-text-subtle);">
+              {t('pickers.showingOfTotal', { shown: visibleOptions.length, total: options.length })}
+            </div>
+          {/if}
           {#if canCreateCurrentInput()}
             <div role="button" tabindex="0"
                  data-testid="picker-create-option"

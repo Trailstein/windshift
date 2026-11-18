@@ -1,7 +1,13 @@
 <script>
   import { createPopover, melt } from '@melt-ui/svelte';
-  import { ChevronDown, Check } from '@lucide/svelte';
+  import { controlSizeClasses } from '../utils/controlSizes.js';
+  import { fieldControl } from '../utils/fieldContext.svelte.js';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Check from '@lucide/svelte/icons/check';
   import { tick, untrack } from 'svelte';
+  import { derived } from 'svelte/store';
+  import { createOwnedPopup } from '../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
 
   /**
    * @type {{
@@ -15,7 +21,10 @@
    *   menuWidth?: string,
    *   portalOwner?: string,
    *   placeholder?: string,
-   *   ariaLabel?: string,
+    *   ariaLabel?: string,
+    *   ariaDescribedby?: string,
+    *   ariaInvalid?: boolean,
+    *   dataTestid?: string,
    *   onchange?: (e?: any) => void,
    *   onfocus?: (e?: any) => void,
    *   onblur?: (e?: any) => void,
@@ -33,15 +42,23 @@
     portalOwner = undefined,
     placeholder = '',
     ariaLabel = undefined,
+    ariaDescribedby = undefined,
+    ariaInvalid = undefined,
+    dataTestid = undefined,
     onchange = undefined,
     onfocus = undefined,
     onblur = undefined
   } = $props();
+  const instanceId = $props.id();
+  const field = fieldControl(() => ({ id, ariaDescribedby, ariaInvalid, required }));
 
   const {
     elements: { trigger, content },
     states: { open }
   } = createPopover({
+    disableFocusTrap: ownedPopup.withinModal,
+    openFocus: null,
+    closeFocus: ownedPopup.withinModal ? null : undefined,
     forceVisible: true,
     positioning: {
       strategy: 'fixed',
@@ -52,6 +69,9 @@
     },
     portal: 'body'
   });
+  const fieldTrigger = derived(trigger, attributes => Object.defineProperty(
+    { ...attributes, role: 'combobox', 'aria-haspopup': 'listbox' }, 'action', { value: attributes.action }
+  ));
 
   let triggerElement = $state(null);
   let listboxElement = $state(null);
@@ -62,10 +82,7 @@
   const displayText = $derived(selectedOption?.label || placeholder || '');
 
   // Size variants
-  const sizeClasses = $derived({
-    small: 'px-3 py-1.5 text-sm',
-    medium: 'px-3 py-2 text-sm'
-  }[size] || 'px-3 py-2 text-sm');
+  const sizeClasses = $derived(controlSizeClasses(size));
 
   // Open dropdown and focus selected/first item
   function openDropdown() {
@@ -88,13 +105,12 @@
     value = opt.value;
     onchange?.(opt.value);
     closeDropdown();
-    tick().then(() => triggerElement?.focus());
+    tick().then(() => triggerElement?.focus({ preventScroll: true }));
   }
 
   function optionId(opt, index) {
-    if (!id) return `select-option-${index}`;
-    const safeValue = String(opt.value).replace(/[^A-Za-z0-9_-]/g, '-');
-    return `${id}-option-${safeValue}`;
+    if (id) return `${id}-option-${String(opt.value).replace(/[^A-Za-z0-9_-]/g, '-')}`;
+    return `${field.id ?? instanceId}-option-${index}`;
   }
 
   function scrollToHighlighted() {
@@ -102,7 +118,19 @@
       if (!listboxElement) return;
       const items = listboxElement.querySelectorAll('[role="option"]');
       const item = items[highlightedIndex];
-      if (item) item.scrollIntoView({ block: 'nearest' });
+      if (!item) return;
+      // Scroll only the dropdown's own list. scrollIntoView() walks every
+      // scrollable ancestor, so opening the menu could scroll the surrounding
+      // modal and leave the trigger (and the fixed popover) off-screen.
+      const scroller = item.closest('[data-select-scroller]');
+      if (!scroller) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < scrollerRect.top) {
+        scroller.scrollTop += itemRect.top - scrollerRect.top;
+      } else if (itemRect.bottom > scrollerRect.bottom) {
+        scroller.scrollTop += itemRect.bottom - scrollerRect.bottom;
+      }
     });
   }
 
@@ -116,11 +144,12 @@
     } else if (e.key === 'Escape' && $open) {
       e.preventDefault();
       closeDropdown();
-      triggerElement?.focus();
+      triggerElement?.focus({ preventScroll: true });
     }
   }
 
   function handleListboxKeydown(e) {
+    if (e.key === 'Tab') return;
     const total = options.length;
     if (total === 0) return;
 
@@ -140,9 +169,7 @@
     } else if (e.key === 'Escape') {
       e.preventDefault();
       closeDropdown();
-      triggerElement?.focus();
-    } else if (e.key === 'Tab') {
-      closeDropdown();
+      triggerElement?.focus({ preventScroll: true });
     } else if (e.key === 'Home') {
       e.preventDefault();
       highlightedIndex = 0;
@@ -159,7 +186,7 @@
   $effect(() => {
     if ($open && !wasOpen) {
       tick().then(() => {
-        listboxElement?.focus();
+        if ($open) listboxElement?.focus({ preventScroll: true });
       });
     } else if (!$open && wasOpen) {
       // Return focus to trigger
@@ -172,24 +199,27 @@
   <!-- Trigger button -->
   <button
     bind:this={triggerElement}
-    use:melt={$trigger}
+    use:melt={$fieldTrigger}
     type="button"
-    {id}
+    id={field.id}
+    data-testid={dataTestid}
+    aria-describedby={field.describedby}
+    aria-invalid={field.invalid}
     {disabled}
     role="combobox"
-    aria-required={required || undefined}
+    aria-required={field.ariaRequired || undefined}
     aria-haspopup="listbox"
     aria-expanded={$open}
     aria-label={ariaLabel}
     class="w-full rounded border transition-all duration-200 flex items-center justify-between gap-2
-           focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50
+           focus:outline-none focus:ring-2 focus:ring-ds-border-focused
            disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-left {sizeClasses}"
     style="background-color: var(--ds-background-input); border-color: var(--ds-border); color: var(--ds-text);"
     onkeydown={handleTriggerKeydown}
     onfocus={onfocus}
     onblur={onblur}
   >
-    <span class="truncate flex-1 {!selectedOption ? 'opacity-60' : ''}">
+    <span class="truncate flex-1 {!selectedOption ? 'opacity-60' : ''}" dir="auto">
       {displayText || '\u00A0'}
     </span>
     <ChevronDown
@@ -202,25 +232,26 @@
 {#if $open}
   <div
     use:melt={$content}
+    use:ownedPopup={{ trigger: () => triggerElement, close: closeDropdown, keepTabStops: false }}
     bind:this={listboxElement}
     data-testid={id ? `${id}-listbox` : undefined}
     data-popover-owner={portalOwner}
     role="listbox"
     tabindex="-1"
     aria-activedescendant={highlightedIndex >= 0 ? optionId(options[highlightedIndex], highlightedIndex) : undefined}
-    onkeydown={handleListboxKeydown}
+    onkeydowncapture={handleListboxKeydown}
     class="rounded border shadow-lg flex flex-col overflow-hidden z-[60] focus:outline-none"
     style="background-color: var(--ds-surface-raised); border-color: var(--ds-border); width: {menuWidth || undefined};
            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25), 0 10px 10px -5px rgba(0, 0, 0, 0.15);"
   >
-    <div class="min-h-0 max-h-60 overflow-y-auto overscroll-contain">
+    <div data-select-scroller class="min-h-0 max-h-60 overflow-y-auto overscroll-contain">
     {#each options as opt, index (opt.value ?? `opt-${index}`)}
       {@const isSelected = String(opt.value) === String(value)}
       {@const isHighlighted = highlightedIndex === index}
       <div
         id={optionId(opt, index)}
         data-testid={id ? `${id}-option` : undefined}
-        data-option-id={opt.value}
+        data-option-id={opt.value ?? ''}
         role="option"
         tabindex="-1"
         aria-selected={isSelected}
@@ -235,7 +266,7 @@
         onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !opt.disabled) { e.preventDefault(); selectOption(opt); } }}
         onmouseenter={() => { if (!opt.disabled) highlightedIndex = index; }}
       >
-        <span class="truncate">{opt.label}</span>
+        <span class="truncate" dir="auto">{opt.label}</span>
         {#if isSelected}
           <Check class="w-4 h-4 flex-shrink-0" style="color: var(--ds-interactive);" />
         {/if}

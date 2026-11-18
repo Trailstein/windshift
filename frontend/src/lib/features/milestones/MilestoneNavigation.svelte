@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { IconTag as Tag } from '@tabler/icons-svelte-runes';
+  import Tag from '@tabler/icons-svelte-runes/icons/tag';
   import { navigate, currentRoute } from '../../router.js';
   import { categoriesStore } from '../../stores/categories.js';
   import { permissionStore, isSystemAdmin } from '../../stores/permissions.svelte.js';
@@ -58,7 +58,7 @@
       class="nav-link w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 no-underline"
       class:active={isAllActive}
     >
-      <div class="w-4 h-4 rounded bg-gradient-to-br from-purple-400 to-purple-600 flex-shrink-0"></div>
+      <div class="w-4 h-4 rounded bg-gradient-to-br from-ds-nav-purple-from to-ds-nav-purple-to flex-shrink-0"></div>
       <span>{t('milestones.allCategories')}</span>
     </a>
 
@@ -84,17 +84,4 @@
 
 
 <style>
-  .nav-link {
-    color: var(--ds-text-subtle);
-  }
-
-  .nav-link:hover:not(.active) {
-    background: var(--ds-background-neutral-hovered);
-    color: var(--ds-text);
-  }
-
-  .nav-link.active {
-    background: var(--ds-surface-selected);
-    color: var(--ds-text);
-  }
 </style>

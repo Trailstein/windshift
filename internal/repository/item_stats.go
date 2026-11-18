@@ -55,7 +55,7 @@ func (r *ItemRepository) ComputeWorkspaceItemStats(workspaceID int, filterSQL st
 	totalQuery := `
 		SELECT COUNT(*)
 		` + ItemListFilterFromClause() + `
-		WHERE i.workspace_id = ?`
+		WHERE i.workspace_id = ? AND i.merged_into_item_id IS NULL`
 	totalArgs := []any{workspaceID}
 	if filterSQL != "" {
 		totalQuery += " AND (" + filterSQL + ")"
@@ -69,7 +69,7 @@ func (r *ItemRepository) ComputeWorkspaceItemStats(workspaceID int, filterSQL st
 	statusQuery := `
 		SELECT sc.name, COUNT(i.id) as item_count
 		` + ItemListFilterFromClause() + `
-		WHERE i.workspace_id = ?`
+		WHERE i.workspace_id = ? AND i.merged_into_item_id IS NULL`
 	statusArgs := []any{workspaceID}
 	if filterSQL != "" {
 		statusQuery += " AND (" + filterSQL + ")"
@@ -107,7 +107,7 @@ func (r *ItemRepository) ComputeWorkspaceItemStats(workspaceID int, filterSQL st
 			COUNT(i.id) as item_count
 		` + ItemListFilterFromClause() + `
 		LEFT JOIN users u ON i.assignee_id = u.id
-		WHERE i.workspace_id = ?
+		WHERE i.workspace_id = ? AND i.merged_into_item_id IS NULL
 		  AND i.created_at >= ?`
 	assignmentArgs := []any{workspaceID, since}
 	if filterSQL != "" {
@@ -147,7 +147,7 @@ func (r *ItemRepository) ComputeWorkspaceItemStats(workspaceID int, filterSQL st
 			COUNT(i.id) as item_count,
 			SUM(CASE WHEN COALESCE(sc.is_completed, FALSE) = TRUE THEN 1 ELSE 0 END) as completed_count
 		` + ItemListFilterFromClause() + `
-		WHERE i.workspace_id = ?
+		WHERE i.workspace_id = ? AND i.merged_into_item_id IS NULL
 		  AND i.created_at >= ?
 		  AND i.time_project_id IS NOT NULL`
 	projectArgs := []any{workspaceID, since}
@@ -187,7 +187,7 @@ func (r *ItemRepository) ComputeWorkspaceItemStats(workspaceID int, filterSQL st
 			COALESCE(pri.name, 'None') as priority,
 			COUNT(i.id) as item_count
 		` + ItemListFilterFromClause() + `
-		WHERE i.workspace_id = ?
+		WHERE i.workspace_id = ? AND i.merged_into_item_id IS NULL
 		  AND i.created_at >= ?`
 	priorityArgs := []any{workspaceID, since}
 	if filterSQL != "" {
@@ -387,11 +387,12 @@ func (r *ItemRepository) ListPriorityCountsForWorkspace(workspaceID int) ([]Prio
 // non-empty, and not the literal "{}". Used by the custom-field migration
 // analyzer to count how many items reference each field.
 func (r *ItemRepository) ListNonEmptyCustomFieldJSONForWorkspace(workspaceID int) ([]string, error) {
+	// The empty-string filter runs in Go: Postgres stores this column as JSONB,
+	// where comparing to '' fails with "invalid input syntax for type json".
 	rows, err := r.db.Query(`
 		SELECT custom_field_values FROM items
 		WHERE workspace_id = ?
 		  AND custom_field_values IS NOT NULL
-		  AND custom_field_values != ''
 		  AND custom_field_values != '{}'
 	`, workspaceID)
 	if err != nil {
@@ -403,6 +404,9 @@ func (r *ItemRepository) ListNonEmptyCustomFieldJSONForWorkspace(workspaceID int
 		var cfvJSON string
 		if err := rows.Scan(&cfvJSON); err != nil {
 			return nil, fmt.Errorf("scan custom field JSON: %w", err)
+		}
+		if cfvJSON == "" {
+			continue
 		}
 		out = append(out, cfvJSON)
 	}

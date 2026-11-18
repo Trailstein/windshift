@@ -1,9 +1,9 @@
 <script>
   import { BasePicker } from '.';
   import { createAsyncLoader } from '../composables';
-  import { api } from '../api.js';
+  import { assets as assetsApi } from '../api/assets.js';
   import { onDestroy, untrack } from 'svelte';
-  import { Box } from '@lucide/svelte';
+  import Box from '@lucide/svelte/icons/box';
   import { t } from '../stores/i18n.svelte.js';
   import DescriptionText from '../components/DescriptionText.svelte';
 
@@ -18,6 +18,9 @@
     autoOpen = false,
     multiple = false,
     optionLoader = null,
+    // (value) => string | null. Labels a selected asset id that is not in the
+    // loaded options (options load lazily on open).
+    resolveMissingLabel = null,
     class: className = '',
     onSelect = () => {},
     onCancel = () => {},
@@ -45,7 +48,7 @@
     if (!assetSetId) return [];
     const filters = { cql: cqlQuery || undefined };
     if (searchQuery) filters.search = searchQuery;
-    const result = await api.assets.getAll(assetSetId, filters);
+    const result = await assetsApi.getAll(assetSetId, filters);
 	totalCount = result?.pagination?.total_items ?? 0;
 	return result?.data || [];
   });
@@ -127,8 +130,10 @@
   {showUnassigned}
   unassignedLabel={t('common.none')}
   {multiple}
+  {autoOpen}
   class={className}
   serverSearch
+  {resolveMissingLabel}
   onOpen={handleOpen}
   onSearchChange={handleSearchChange}
   getValue={(asset) => asset?.id}

@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import { api } from '../api.js';
+import { workspaces } from '../api/workspaces.js';
 import { gradients } from '../utils/gradients.js';
 import { workspaceDataStore } from './workspaceDataStore.svelte.js';
 
@@ -54,7 +54,7 @@ export async function loadWorkspaceGradient(workspaceId, { force = false } = {})
 
   const generation = ++loadGeneration;
   loadPromiseKey = workspaceKey;
-  const request = loadWorkspaceLayout(workspaceId, force)
+  const request = loadWorkspaceLayout(workspaceId, force, generation)
     .then((layout) => {
       if (generation === loadGeneration) {
         cachedWorkspaceKey = workspaceKey;
@@ -79,9 +79,10 @@ export async function loadWorkspaceGradient(workspaceId, { force = false } = {})
   return request;
 }
 
-async function loadWorkspaceLayout(workspaceId, force) {
-  if (force) return api.workspaces.getHomepageLayout(workspaceId);
+async function loadWorkspaceLayout(workspaceId, force, generation) {
+  if (force) return workspaces.getHomepageLayout(workspaceId);
   await workspaceDataStore.initialize(workspaceId);
+  if (generation !== loadGeneration) return null;
   const expectedID = Number.parseInt(String(workspaceId), 10);
   if (
     workspaceDataStore.initialized &&
@@ -92,7 +93,7 @@ async function loadWorkspaceLayout(workspaceId, force) {
   }
   // Keep standalone/error recovery behavior when the aggregate snapshot could
   // not initialize. A healthy workspace route never reaches this fallback.
-  return api.workspaces.getHomepageLayout(workspaceId);
+  return workspaces.getHomepageLayout(workspaceId);
 }
 
 export function hydrateWorkspaceGradientLayout(workspaceId, layout) {
@@ -263,7 +264,7 @@ export function useGradientStyles() {
       if (blur <= 0) {
         return 'background-color: var(--ds-surface-raised); border-color: var(--ds-glass-border);';
       }
-      return `background-color: var(--ds-glass-bg); backdrop-filter: blur(${blur}px); border-color: var(--ds-glass-border);`;
+      return `background-color: var(--ds-glass-bg-strong); backdrop-filter: blur(${blur}px); border-color: var(--ds-glass-border);`;
     },
 
     /**
@@ -284,7 +285,7 @@ export function useGradientStyles() {
      */
     tableStyle(blur = 12) {
       return hasCustomBackground
-        ? `background-color: var(--ds-glass-bg); backdrop-filter: blur(${blur}px); border-color: var(--ds-glass-border);`
+        ? `background-color: var(--ds-glass-bg-strong); backdrop-filter: blur(${blur}px); border-color: var(--ds-glass-border);`
         : 'background-color: var(--ds-surface-raised); border-color: var(--ds-border);';
     },
 
@@ -308,8 +309,10 @@ export function useGradientStyles() {
         return `${[
           '--ctx-surface: var(--ds-glass-bg)',
           '--ctx-surface-raised: var(--ds-glass-bg)',
+          '--ctx-surface-strong: var(--ds-glass-bg-strong)',
           '--ctx-surface-overlay: var(--ds-glass-bg)',
           '--ctx-surface-info: var(--ds-glass-bg)',
+          '--ctx-badge-bg: var(--ds-glass-bg)',
           '--ctx-border: var(--ds-glass-border)',
           '--ctx-border-focused: var(--ds-glass-border)',
           '--ctx-text: white',
@@ -318,6 +321,7 @@ export function useGradientStyles() {
           '--ctx-text-interactive: white',
           '--ctx-backdrop: blur(12px)',
           '--ctx-active-bg: rgba(255, 255, 255, 0.16)',
+          '--ctx-hover-bg: rgba(255, 255, 255, 0.85)',
           '--ctx-active-text: #ffffff',
           '--ctx-inactive-text: rgba(255, 255, 255, 0.55)',
         ].join('; ')};`;
@@ -325,8 +329,10 @@ export function useGradientStyles() {
       return `${[
         '--ctx-surface: var(--ds-surface)',
         '--ctx-surface-raised: var(--ds-surface-raised)',
+        '--ctx-surface-strong: var(--ds-surface)',
         '--ctx-surface-overlay: var(--ds-surface-overlay)',
         '--ctx-surface-info: var(--ds-surface-information)',
+        '--ctx-badge-bg: var(--ds-background-neutral)',
         '--ctx-border: var(--ds-border)',
         '--ctx-border-focused: var(--ds-border-focused)',
         '--ctx-text: var(--ds-text)',
@@ -334,8 +340,9 @@ export function useGradientStyles() {
         '--ctx-text-subtlest: var(--ds-text-subtlest)',
         '--ctx-text-interactive: var(--ds-interactive)',
         '--ctx-backdrop: none',
-        '--ctx-active-bg: var(--ds-accent-blue-subtler)',
-        '--ctx-active-text: var(--ds-accent-blue)',
+        '--ctx-active-bg: var(--ds-interactive-subtle)',
+        '--ctx-hover-bg: var(--ds-surface-hovered)',
+        '--ctx-active-text: var(--ds-interactive)',
         '--ctx-inactive-text: var(--ds-text-subtle)',
       ].join('; ')};`;
     },

@@ -1,6 +1,10 @@
 <script>
+  import { createOwnedPopup } from '../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
   import { createPopover, melt } from '@melt-ui/svelte';
-  import { Search, ChevronDown, Package } from '@lucide/svelte';
+  import Search from '@lucide/svelte/icons/search';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Package from '@lucide/svelte/icons/package';
   import { workspaceIconMap, workspaceIconOptions } from '../utils/icons.js';
   import Label from '../components/Label.svelte';
   import Input from '../components/Input.svelte';
@@ -56,6 +60,8 @@
       gutter: 8
     },
     portal: 'body',
+    disableFocusTrap: ownedPopup.withinModal,
+    closeFocus: ownedPopup.withinModal ? null : undefined,
     forceVisible: true,
     onOpenChange: ({ next }) => {
       if (next) {
@@ -104,6 +110,7 @@
     {#if colorOnly}
       <button
         use:melt={$trigger}
+        data-testid={dataTestid ? `${dataTestid}-trigger` : undefined}
         type="button"
         class="color-swatch-trigger"
         style="background-color: {selectedColor}; border: 1px solid var(--ds-border);"
@@ -151,6 +158,7 @@
     {#if $open}
       <div
         use:melt={$content}
+        use:ownedPopup={{ close: () => { $open = false; } }}
         data-testid={dataTestid ? `${dataTestid}-menu` : undefined}
         class="popover-content"
         class:popover-content-color-only={colorOnly}

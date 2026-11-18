@@ -1,4 +1,4 @@
-import { workspacePermissions } from '../../stores';
+import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
 import { BUCKET } from '../buckets.js';
 import { createCommand } from '../types.js';
 
@@ -13,7 +13,13 @@ export function workspaceActionsProvider(ctx) {
   const name = workspace?.name || 'Workspace';
   const out = [];
 
-  if (collectionId) {
+  // Board configuration saves are gated server-side: workspace scope requires
+  // workspace.admin, collection scope requires the creator. Match the
+  // CollectionViewSwitcher entry point and gate both commands on
+  // canAdminWorkspace so non-admins don't reach a page they can't save.
+  const canConfigureBoard = workspacePermissions.canAdminWorkspace(workspaceId);
+
+  if (collectionId && canConfigureBoard) {
     out.push(
       createCommand({
         id: 'collection-configure-board',
@@ -24,7 +30,7 @@ export function workspaceActionsProvider(ctx) {
         url: `/workspaces/${workspaceId}/collections/${collectionId}/board/configure`,
       })
     );
-  } else {
+  } else if (canConfigureBoard) {
     out.push(
       createCommand({
         id: 'workspace-configure-board',
@@ -58,7 +64,7 @@ export function workspaceActionsProvider(ctx) {
   }
 
   // Test management create actions when module enabled in this workspace
-  if (modules?.test_management_enabled && workspacePermissions.canViewTests(workspaceId)) {
+  if (modules?.test_management_enabled) {
     const testBase = `/workspaces/${workspaceId}/tests`;
     const makeTrigger = (label, descriptionKey, eventName, route, keywords) =>
       createCommand({
@@ -77,29 +83,33 @@ export function workspaceActionsProvider(ctx) {
         },
       });
 
-    out.push(
-      makeTrigger(
-        'test-case',
-        'commandPalette.commands.createTestCase.description',
-        'trigger-test-case-form',
-        testBase,
-        ['create', 'new', 'test', 'case', 'testing', 'qa']
-      ),
-      makeTrigger(
-        'test-plan',
-        'commandPalette.commands.createTestPlan.description',
-        'trigger-test-plan-form',
-        `${testBase}/sets`,
-        ['create', 'new', 'test', 'plan', 'testing', 'qa', 'suite']
-      ),
-      makeTrigger(
-        'test-run',
-        'commandPalette.commands.createTestRun.description',
-        'trigger-test-run-form',
-        `${testBase}/runs`,
-        ['create', 'new', 'test', 'run', 'execution']
-      )
-    );
+    if (workspacePermissions.canManageTests(workspaceId))
+      out.push(
+        makeTrigger(
+          'test-case',
+          'commandPalette.commands.createTestCase.description',
+          'trigger-test-case-form',
+          testBase,
+          ['create', 'new', 'test', 'case', 'testing', 'qa']
+        ),
+        makeTrigger(
+          'test-plan',
+          'commandPalette.commands.createTestPlan.description',
+          'trigger-test-plan-form',
+          `${testBase}/sets`,
+          ['create', 'new', 'test', 'plan', 'testing', 'qa', 'suite']
+        )
+      );
+    if (workspacePermissions.canExecuteTests(workspaceId))
+      out.push(
+        makeTrigger(
+          'test-run',
+          'commandPalette.commands.createTestRun.description',
+          'trigger-test-run-form',
+          `${testBase}/runs`,
+          ['create', 'new', 'test', 'run', 'execution']
+        )
+      );
   }
 
   return out;

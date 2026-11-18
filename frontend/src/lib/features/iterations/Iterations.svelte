@@ -1,19 +1,24 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { confirm } from '../../composables/useConfirm.js';
-  import {
-    IconCalendar, IconCircleCheck, IconClock, IconPlus, IconEdit, IconTrash,
-    IconWorld, IconBuilding, IconTarget
-  } from '@tabler/icons-svelte-runes';
+  import IconCalendar from '@tabler/icons-svelte-runes/icons/calendar';
+  import IconCircleCheck from '@tabler/icons-svelte-runes/icons/circle-check';
+  import IconClock from '@tabler/icons-svelte-runes/icons/clock';
+  import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
+  import IconEdit from '@tabler/icons-svelte-runes/icons/edit';
+  import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
+  import IconWorld from '@tabler/icons-svelte-runes/icons/world';
+  import IconBuilding from '@tabler/icons-svelte-runes/icons/building';
+  import IconTarget from '@tabler/icons-svelte-runes/icons/target';
   import DataTable from '../../components/DataTable.svelte';
   import Button from '../../components/Button.svelte';
   import IterationModal from '../../dialogs/IterationModal.svelte';
   import { preservePlanningScope } from '../../utils/planningScope.js';
   import IterationNavigation from './IterationNavigation.svelte';
   import { formatDateShort } from '../../utils/dateFormatter.js';
-  import { api } from '../../api.js';
+  import { iterationTypes as iterationTypesApi, iterations as iterationsApi } from '../../api/planning.js';
   import { permissionStore, isSystemAdmin } from '../../stores/permissions.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { currentRoute, navigate } from '../../router.js';
@@ -80,7 +85,11 @@
     await loadData();
   });
 
+  const controller = new AbortController();
+  onDestroy(() => controller.abort());
+
   async function loadData() {
+    if (controller.signal.aborted) return;
     try {
       loading = true;
       // Global lists exclude local iterations; workspace lists include both scopes.
@@ -88,13 +97,15 @@
         ? { is_global: true }
         : { workspace_id: workspaceId, include_global: true };
       const [iterationsData, typesData] = await Promise.all([
-        api.iterations.getAll(filters),
-        api.iterationTypes.getAll()
+        iterationsApi.getAll(filters, { signal: controller.signal }),
+        iterationTypesApi.getAll({}, { signal: controller.signal })
       ]);
+      if (controller.signal.aborted) return;
       // Force reactivity by creating new array
       iterations = Array.isArray(iterationsData) ? [...iterationsData] : [];
       iterationTypes = Array.isArray(typesData) ? [...typesData] : [];
     } catch (error) {
+      if (controller.signal.aborted || error?.name === 'AbortError') return;
       console.error('Failed to load iterations:', error);
     } finally {
       loading = false;
@@ -121,12 +132,12 @@
   async function handleSave(data) {
     try {
       if (editingIteration) {
-        await api.iterations.update(
+        await iterationsApi.update(
           editingIteration.id,
           preservePlanningScope(data, editingIteration)
         );
       } else {
-        await api.iterations.create(data);
+        await iterationsApi.create(data);
       }
       await loadData();
       showModal = false;
@@ -152,7 +163,7 @@
     });
     if (confirmed) {
       try {
-        await api.iterations.delete(iteration.id);
+        await iterationsApi.delete(iteration.id);
         await loadData();
       } catch (error) {
         console.error('Failed to delete iteration:', error);
@@ -269,7 +280,7 @@
 </script>
 
 <!-- Main container with conditional two-panel layout for global view -->
-<div class="flex h-full min-h-0 overflow-hidden" style="background-color: var(--ds-surface);">
+<div class="flex h-full min-h-0 overflow-hidden" style="background-color: var(--ds-surface);" data-testid="iterations-view">
   <!-- Left Sidebar - Navigation (only in global view) -->
   {#if isGlobalView}
     <IterationNavigation />
@@ -315,7 +326,7 @@
         {:else}
           <IconBuilding class="w-4 h-4" style="color: var(--ds-text-subtle); min-width: 16px;" />
         {/if}
-        <span class="font-medium hover:underline cursor-pointer" style="color: var(--ds-text);">{item.name}</span>
+        <span class="font-medium hover:underline cursor-pointer" dir="auto" style="color: var(--ds-text);" data-testid={`iteration-name-${item.id}`}>{item.name}</span>
       {/snippet}
 
       {#snippet typeCell(item)}

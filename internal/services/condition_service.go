@@ -9,6 +9,7 @@ import (
 
 	"windshift/internal/database"
 	"windshift/internal/models"
+	"windshift/internal/operatorcontrols"
 	"windshift/internal/repository"
 )
 
@@ -21,6 +22,9 @@ type ConditionService struct {
 
 // NewConditionService creates a new condition service.
 func NewConditionService(db database.Database, permService *PermissionService, scriptEngine *ScriptEngine) *ConditionService {
+	if controls := operatorcontrols.From(db); controls != nil {
+		scriptEngine = NewScriptEngine(controls)
+	}
 	return &ConditionService{
 		db:           db,
 		permService:  permService,
@@ -59,7 +63,7 @@ func (s *ConditionService) EvaluateTransitionConditions(ctx context.Context, con
 		SELECT cst.transition_id, cst.logic_mode, c.condition_type, c.config, c.mode, COALESCE(c.error_message, '')
 		FROM condition_set_transitions cst
 		JOIN conditions c ON c.condition_set_transition_id = cst.id
-		WHERE cst.condition_set_id = ? AND cst.transition_id = ? AND c.mode IN (%s)
+		WHERE cst.condition_set_id = ? AND cst.transition_id = ? AND COALESCE(NULLIF(c.mode, ''), 'condition') IN (%s)
 		ORDER BY c.display_order, c.id
 	`, placeholders)
 
@@ -99,7 +103,7 @@ func (s *ConditionService) FilterTransitionsByConditions(ctx context.Context, co
 		SELECT cst.transition_id, cst.logic_mode, c.condition_type, c.config, c.mode, COALESCE(c.error_message, '')
 		FROM condition_set_transitions cst
 		JOIN conditions c ON c.condition_set_transition_id = cst.id
-		WHERE cst.condition_set_id = ? AND c.mode = 'condition'
+		WHERE cst.condition_set_id = ? AND COALESCE(NULLIF(c.mode, ''), 'condition') = 'condition'
 		ORDER BY cst.transition_id, c.display_order, c.id
 	`, conditionSetID)
 	if err != nil {
@@ -161,10 +165,39 @@ type TransitionWithID struct {
 }
 
 func (s *ConditionService) evaluateConditions(ctx context.Context, conditions []conditionRow, logicMode string, userID int, item map[string]any) (allowed bool, failureMessage string, err error) {
+	for _, condition := range conditions {
+		if condition.ConditionType == models.ConditionTypeScript {
+			if err := operatorcontrols.From(s.db).Check(operatorcontrols.Scripts); err != nil {
+				return false, "", err
+			}
+		}
+	}
+	// Validators are hard gates: every validator must pass regardless of the
+	// binding's logic mode. Conditions then decide availability under logicMode.
+	var conditionRules []conditionRow
+	for _, c := range conditions {
+		if c.Mode != models.ConditionModeValidator {
+			conditionRules = append(conditionRules, c)
+			continue
+		}
+		result, err := s.evaluateCondition(ctx, c, userID, item)
+		if err != nil {
+			return false, "", err
+		}
+		if !result {
+			return false, c.ErrorMessage, nil
+		}
+	}
+
+	// No condition-mode rules means the availability gate is vacuously satisfied.
+	if len(conditionRules) == 0 {
+		return true, "", nil
+	}
+
 	if logicMode == "or" {
 		// OR: any condition passing = allowed
 		var lastFailMessage string
-		for _, c := range conditions {
+		for _, c := range conditionRules {
 			result, err := s.evaluateCondition(ctx, c, userID, item)
 			if err != nil {
 				return false, "", err
@@ -180,7 +213,7 @@ func (s *ConditionService) evaluateConditions(ctx context.Context, conditions []
 	}
 
 	// AND (default): all conditions must pass
-	for _, c := range conditions {
+	for _, c := range conditionRules {
 		result, err := s.evaluateCondition(ctx, c, userID, item)
 		if err != nil {
 			return false, "", err
@@ -306,7 +339,7 @@ func (s *ConditionService) evaluateFieldValue(configJSON string, item map[string
 		return false, fmt.Errorf("invalid field_value config: %w", err)
 	}
 
-	fieldValue := fmt.Sprintf("%v", item[cfg.FieldIdentifier])
+	fieldValue := fmt.Sprintf("%v", conditionFieldValue(cfg.FieldIdentifier, item))
 	re, err := regexp.Compile(cfg.Pattern)
 	if err != nil {
 		return false, fmt.Errorf("invalid regex pattern: %w", err)
@@ -315,7 +348,23 @@ func (s *ConditionService) evaluateFieldValue(configJSON string, item map[string
 	return re.MatchString(fieldValue), nil
 }
 
+// conditionFieldValue resolves a field_value identifier against the regular
+// item fields first, then the item's custom fields (keyed by field id as a
+// string, matching the screen_fields convention).
+func conditionFieldValue(fieldIdentifier string, item map[string]any) any {
+	if value, ok := item[fieldIdentifier]; ok {
+		return value
+	}
+	if customFields, ok := item["custom_fields"].(map[string]any); ok {
+		return customFields[fieldIdentifier]
+	}
+	return nil
+}
+
 func (s *ConditionService) evaluateScript(ctx context.Context, configJSON string, userID int, item map[string]any) (bool, error) {
+	if err := operatorcontrols.From(s.db).Check(operatorcontrols.Scripts); err != nil {
+		return false, err
+	}
 	var cfg models.ConditionScriptConfig
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
 		return false, fmt.Errorf("invalid script config: %w", err)
@@ -329,25 +378,19 @@ func (s *ConditionService) evaluateScript(ctx context.Context, configJSON string
 	return s.scriptEngine.ExecuteBool(ctx, cfg.Script, vars, cfg.TimeoutMs)
 }
 
-// GetConditionSetIDForItem returns the condition set ID for an item's workspace/item type,
-// using the same fallback chain as workflows: item type override -> config set default -> nil.
+// GetConditionSetIDForItem returns the condition set ID for an item's workspace/item type
+// using the canonical configuration resolution: item type override → assigned config set
+// (else global default) → nil when unconfigured.
 func (s *ConditionService) GetConditionSetIDForItem(workspaceID int, itemTypeID *int) (*int, error) {
 	repo := repository.NewConfigurationSetRepository(s.db)
-	resolved, err := repo.ResolveForWorkspace(context.Background(), workspaceID, itemTypeID)
-	if err != nil {
+	resolved, err := repo.ResolveEffective(context.Background(), workspaceID, itemTypeID)
+	if err != nil || resolved == nil {
 		return nil, err
 	}
-	if resolved != nil && resolved.IsPersonal {
+	if resolved.IsPersonal {
 		return nil, nil
 	}
-	if resolved != nil && resolved.ConditionSetID != nil {
-		return resolved.ConditionSetID, nil
-	}
-	defaultConfig, err := repo.ResolveDefault(context.Background(), itemTypeID)
-	if err != nil || defaultConfig == nil {
-		return nil, err
-	}
-	return defaultConfig.ConditionSetID, nil
+	return resolved.ConditionSetID, nil
 }
 
 // toInt converts an any to int, returning 0 if not possible.

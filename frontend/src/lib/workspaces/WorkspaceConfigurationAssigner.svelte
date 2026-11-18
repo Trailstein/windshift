@@ -1,7 +1,9 @@
 <script>
+  import FormField from '../components/FormField.svelte';
   import { onMount } from 'svelte';
-  import { api } from '../api.js';
+  import { configurationSets as configurationSetsApi } from '../api/configuration.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { isSystemAdmin } from '../stores/permissions.svelte.js';
   import { errorToast } from '../stores/toasts.svelte.js';
   import Label from '../components/Label.svelte';
   import Card from '../components/Card.svelte';
@@ -29,7 +31,7 @@
       loading = true;
 
       // Load all configuration sets
-      const response = await api.configurationSets.getAll();
+      const response = await configurationSetsApi.getAll();
       // Filter out Personal Tasks Configuration (system-managed) and the default config set
       // (since selecting "Default Configuration" option uses it automatically)
       configurationSets = (response?.configuration_sets || []).filter(cs =>
@@ -70,9 +72,16 @@
 
         try {
           // Analyze comprehensive migration requirements (item types, statuses, custom fields, priorities)
-          const migrationAnalysis = await api.configurationSets.analyzeComprehensiveMigration(newConfigSet.id, parseInt(workspaceId));
+          const migrationAnalysis = await configurationSetsApi.analyzeComprehensiveMigration(newConfigSet.id, parseInt(workspaceId));
           
           if (migrationAnalysis.requires_migration) {
+            // Migrations mutate shared configuration state and are executed
+            // through system-admin-only endpoints (WI-1359). Non-admins get a
+            // clear refusal instead of a wizard that cannot succeed.
+            if (!$isSystemAdmin) {
+              errorToast(t('settings.configSets.migrationRequiresSystemAdmin'));
+              return;
+            }
             // Store the pending configuration change
             pendingConfigurationChange = {
               currentConfigSet,
@@ -91,18 +100,12 @@
             return;
           }
         } catch (error) {
+          // Surface the analysis failure directly. Opening the migration
+          // assistant would re-run the same failing request and cannot produce
+          // an executable plan, so revert the picker to the assigned set.
           console.error('Failed to analyze migration requirements:', error);
-          // If analysis fails, show migration assistant as a fallback
-          pendingConfigurationChange = {
-            currentConfigSet,
-            newConfigSet,
-            newConfigSetId
-          };
-          migrationConfigSet = {
-            ...newConfigSet,
-            workspace_ids: [parseInt(workspaceId)]
-          };
-          showMigrationAssistant = true;
+          errorToast(t('dialogs.alerts.failedToUpdate', { error: error.message || error }));
+          selectedConfigurationSetId = currentConfigSet ? currentConfigSet.id : null;
           return;
         }
       }
@@ -118,60 +121,12 @@
     }
   }
 
-  // Separate function to apply the actual configuration change
+  // Separate function to apply the actual configuration change. The server
+  // endpoint swaps the workspace-assignment join rows atomically; a required
+  // data migration surfaces as a 409 before anything is written.
   async function applyConfigurationChange(newConfigSetId, currentConfigSet, newConfigSet) {
-    // First, remove this workspace from all configuration sets
-    const updatePromises = configurationSets
-      .filter(cs => cs.workspace_ids && cs.workspace_ids.includes(parseInt(workspaceId)))
-      .map(cs => {
-        const updatedWorkspaceIds = cs.workspace_ids.filter(id => id !== parseInt(workspaceId));
-        return api.configurationSets.update(cs.id, {
-          name: cs.name,
-          description: cs.description,
-          workspace_ids: updatedWorkspaceIds,
-          workflow_id: cs.workflow_id,
-          create_screen_id: cs.create_screen_id,
-          edit_screen_id: cs.edit_screen_id,
-          view_screen_id: cs.view_screen_id,
-          notification_setting_id: cs.notification_setting_id,
-          condition_set_id: cs.condition_set_id,
-          approval_set_id: cs.approval_set_id,
-          is_default: cs.is_default,
-          item_type_configs: cs.item_type_configs || [],
-          priority_ids: cs.priority_ids || [],
-          differentiate_by_item_type: cs.differentiate_by_item_type || false,
-          default_item_type_id: cs.default_item_type_id || null
-        });
-      });
-    
-    // Wait for all removals to complete
-    await Promise.all(updatePromises);
-    
-    // If a configuration set is selected, assign this workspace to it
-    if (newConfigSetId) {
-      const selectedConfigSet = configurationSets.find(cs => cs.id === newConfigSetId);
-      if (selectedConfigSet) {
-        const updatedWorkspaceIds = [...(selectedConfigSet.workspace_ids || []), parseInt(workspaceId)];
-        await api.configurationSets.update(newConfigSetId, {
-          name: selectedConfigSet.name,
-          description: selectedConfigSet.description,
-          workspace_ids: updatedWorkspaceIds,
-          workflow_id: selectedConfigSet.workflow_id,
-          create_screen_id: selectedConfigSet.create_screen_id,
-          edit_screen_id: selectedConfigSet.edit_screen_id,
-          view_screen_id: selectedConfigSet.view_screen_id,
-          notification_setting_id: selectedConfigSet.notification_setting_id,
-          condition_set_id: selectedConfigSet.condition_set_id,
-          approval_set_id: selectedConfigSet.approval_set_id,
-          is_default: selectedConfigSet.is_default,
-          item_type_configs: selectedConfigSet.item_type_configs || [],
-          priority_ids: selectedConfigSet.priority_ids || [],
-          differentiate_by_item_type: selectedConfigSet.differentiate_by_item_type || false,
-          default_item_type_id: selectedConfigSet.default_item_type_id || null
-        });
-      }
-    }
-    
+    await configurationSetsApi.assignToWorkspace(parseInt(workspaceId), newConfigSetId);
+
     await loadData(); // Reload to refresh the data
     
     // Notify parent component about the change
@@ -192,13 +147,16 @@
     
     try {
       if (success && pendingConfigurationChange) {
-        // Migration was successful - apply the configuration change
+        // The comprehensive migration already swapped the workspace assignment
+        // inside the migration transaction. Reload the server state and notify
+        // the parent instead of issuing a second assignment request, which
+        // could fail after an otherwise successful migration.
         saving = true;
-        await applyConfigurationChange(
-          pendingConfigurationChange.newConfigSetId,
-          pendingConfigurationChange.currentConfigSet,
-          pendingConfigurationChange.newConfigSet
-        );
+        await loadData();
+        onconfigurationChanged?.({
+          oldConfigSet: pendingConfigurationChange.currentConfigSet,
+          newConfigSet: pendingConfigurationChange.newConfigSet
+        });
       } else if (cancelled || !success) {
         // Migration was cancelled or failed - revert the UI selection
         const currentConfigSet = configurationSets.find(cs => 
@@ -207,7 +165,7 @@
         selectedConfigurationSetId = currentConfigSet ? currentConfigSet.id : null;
       }
     } catch (error) {
-      console.error('Failed to apply configuration change after migration:', error);
+      console.error('Failed to refresh state after migration:', error);
       errorToast(t('dialogs.alerts.failedToApplyConfig', { error: error.message || error }));
       
       // Revert the UI selection on error
@@ -226,12 +184,9 @@
 </script>
 
 <div class="space-y-6">
-  <div>
-    <h3 class="text-lg font-medium mb-4" style="color: var(--ds-text);">{t('settings.configSets.title')}</h3>
-    <p class="text-sm mb-6" style="color: var(--ds-text-subtle);">
-      {t('settings.configSets.assignerDescription')}
-    </p>
-  </div>
+  <p class="text-sm" style="color: var(--ds-text-subtle);">
+    {t('settings.configSets.assignerDescription')}
+  </p>
 
   {#if loading}
     <Card rounded="xl" shadow padding="loose" class="text-center">
@@ -242,6 +197,7 @@
       <div class="space-y-6">
         <!-- Configuration Set Selection -->
         <div>
+          <FormField class="contents">
           <Label color="default" class="mb-3">{t('settings.configSets.select')}</Label>
           <ConfigurationSetPicker
             bind:value={selectedConfigurationSetId}
@@ -249,6 +205,7 @@
             disabled={saving}
             onSelect={(configSet) => updateConfigurationSet(configSet?.id ?? null)}
           />
+          </FormField>
         </div>
 
 

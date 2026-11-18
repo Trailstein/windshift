@@ -1,7 +1,10 @@
 <script>
   import { onMount } from 'svelte';
-  import { api } from '../api.js';
-  import { X, Plus, Search, Link2 } from '@lucide/svelte';
+  import { links as linksApi } from '../api/configuration.js';
+  import X from '@lucide/svelte/icons/x';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Search from '@lucide/svelte/icons/search';
+  import Link2 from '@lucide/svelte/icons/link-2';
   import { errorToast } from '../stores/toasts.svelte.js';
   import Input from '../components/Input.svelte';
   import ItemTypeIcon from '../components/ItemTypeIcon.svelte';
@@ -41,7 +44,7 @@
     if (!itemId || !fieldId) return;
     loading = true;
     try {
-      const result = await api.links.getFieldLinks(itemId, fieldId);
+      const result = await linksApi.getFieldLinks(itemId, fieldId);
       loadedLinks = result || [];
     } catch (e) {
       console.error('Failed to load field links:', e);
@@ -52,28 +55,35 @@
   }
 
   let searchTimeout;
+  let searchSeq = 0;
   async function handleSearch(e) {
     searchQuery = e.target.value;
     clearTimeout(searchTimeout);
     if (!searchQuery.trim()) {
+      searchSeq++; // Invalidate any in-flight request so it cannot land late.
       searchResults = [];
+      searching = false;
       return;
     }
     searchTimeout = setTimeout(async () => {
+      const seq = ++searchSeq;
       searching = true;
       try {
         const entityType = opts.allowed_entity_types?.[0] || 'item';
         const itemTypeIds = opts.allowed_item_type_ids || [];
-        searchResults = await api.links.search(searchQuery, entityType, 20, itemTypeIds) || [];
+        const results = await linksApi.search(searchQuery, entityType, 20, itemTypeIds) || [];
+        // A newer keystroke superseded this request; drop the stale response.
+        if (seq !== searchSeq) return;
         // Filter out already linked items
         const linkedIds = new Set(links.map(l => isMirror ? l.source_id : l.target_id));
         linkedIds.add(itemId); // Exclude self
-        searchResults = searchResults.filter(r => !linkedIds.has(r.id));
+        searchResults = results.filter(r => !linkedIds.has(r.id));
       } catch (e) {
+        if (seq !== searchSeq) return;
         console.error('Search failed:', e);
         searchResults = [];
       } finally {
-        searching = false;
+        if (seq === searchSeq) searching = false;
       }
     }, 300);
   }
@@ -94,7 +104,7 @@
         custom_field_id: fieldId
       };
 
-      await api.links.create(linkRequest);
+      await linksApi.create(linkRequest);
 
       searchQuery = '';
       searchResults = [];
@@ -112,7 +122,7 @@
   async function removeLink(linkId) {
     try {
       const removedLink = links.find(link => Number(link.id) === Number(linkId));
-      await api.links.delete(linkId);
+      await linksApi.delete(linkId);
       if (onChanged) await onChanged({ itemIds: affectedItemIds(removedLink) });
       else await loadLinks();
     } catch (e) {
@@ -185,7 +195,7 @@
           {/if}
           {#if !readonly && !disabled}
             <button
-              class="opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+              class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity cursor-pointer"
               onclick={() => removeLink(link.id)}
               title="Remove link"
             >

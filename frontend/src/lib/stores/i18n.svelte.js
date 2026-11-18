@@ -1,6 +1,7 @@
 /** Reactive i18n store with lazy locales, RTL, interpolation, pluralization,
  * backend-error translation, and persisted selection. */
 
+import { setAppLocale } from './appLocale.svelte.js';
 import { getPluralCategory, negotiateLocale } from './i18n-utils.js';
 
 const STORAGE_KEY = 'windshift-locale';
@@ -12,10 +13,15 @@ export const SUPPORTED_LOCALES = [
   { code: 'de', name: 'Deutsch', direction: 'ltr' },
   { code: 'es', name: 'Español', direction: 'ltr' },
   { code: 'ar', name: 'العربية', direction: 'rtl' },
+  { code: 'fa', name: 'فارسی', direction: 'rtl' },
   { code: 'pt-BR', name: 'Português (Brasil)', direction: 'ltr' },
   { code: 'ru', name: 'Русский', direction: 'ltr' },
   { code: 'zh-CN', name: '简体中文', direction: 'ltr' },
   { code: 'fr', name: 'Français', direction: 'ltr' },
+  { code: 'ko', name: '한국어', direction: 'ltr' },
+  { code: 'it', name: 'Italiano', direction: 'ltr' },
+  { code: 'pl', name: 'Polski', direction: 'ltr' },
+  { code: 'nl', name: 'Nederlands', direction: 'ltr' },
 ];
 
 // Reactive locale state.
@@ -130,17 +136,21 @@ async function loadTranslations(localeCode) {
   loading = true;
 
   try {
-    if (localeCode !== DEFAULT_LOCALE) {
-      await loadFallbackTranslations();
-    }
+    // English is the fallback for missing keys in every other locale. Start
+    // both catalog imports together so a non-English cold start pays one round
+    // trip instead of awaiting English before requesting the selected locale.
+    const needsFallback = localeCode !== DEFAULT_LOCALE;
+    const [, selectedModule] = await Promise.all([
+      needsFallback ? loadFallbackTranslations() : Promise.resolve(),
+      import(`../locales/${localeCode}/index.js`),
+    ]);
 
-    // Dynamic import for lazy loading
-    const module = await import(`../locales/${localeCode}/index.js`);
-    translations = module.default;
-    if (localeCode === DEFAULT_LOCALE) {
-      fallbackTranslations = module.default;
+    translations = selectedModule.default;
+    if (!needsFallback) {
+      fallbackTranslations = selectedModule.default;
     }
     locale = localeCode;
+    setAppLocale(localeCode);
 
     // Persist to localStorage
     if (typeof localStorage !== 'undefined') {

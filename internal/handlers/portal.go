@@ -10,14 +10,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
 
 	"windshift/internal/auth"
+	"windshift/internal/blobstore"
 	"windshift/internal/database"
 	"windshift/internal/fileserve"
 	"windshift/internal/itemevents"
+	"windshift/internal/markdown"
 	"windshift/internal/middleware"
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -48,15 +49,54 @@ type PortalHandler struct {
 	portalAuthRepo       *repository.PortalAuthRepository
 	approvalService      *services.ApprovalService
 	draftRepo            *repository.PortalDraftRepository
-	attachmentPath       string
+	storage              *blobstore.Store
+	attachments          *services.ItemAttachmentService
 	eventCoordinator     *services.EventCoordinator
 	publication          *services.KnowledgePublicationService
+	kbSignals            *services.KBSignalService
+	channelService       *services.ChannelService
 }
 
 // SetKnowledgePublicationService wires the resolver for workspace pages
 // published through portal knowledge bases.
 func (h *PortalHandler) SetKnowledgePublicationService(s *services.KnowledgePublicationService) {
 	h.publication = s
+}
+
+// SetKBSignalService wires the knowledge-base usage-signal recorder. Optional
+// — when unset the KB endpoints serve normally but record no events.
+func (h *PortalHandler) SetKBSignalService(s *services.KBSignalService) {
+	h.kbSignals = s
+}
+
+// portalKBPageLinkResolver maps page:<id> anchors in portal-visible HTML to
+// in-portal article URLs. Only pages published through this portal's KB
+// wiring resolve; everything else returns false so the anchor is stripped to
+// plain text and the portal never renders a dead link or leaks the existence
+// of an unpublished/restricted page. Links carry source=ticket so the view
+// signal attributes them to the assisted (ticket) context.
+func (h *PortalHandler) portalKBPageLinkResolver(config models.ChannelConfig) func(pageID int) (string, bool) {
+	return func(pageID int) (string, bool) {
+		if h.publication == nil || len(config.KnowledgeBasePageSources) == 0 {
+			return "", false
+		}
+		if _, err := h.publication.PublishedPageForPortal(config, pageID); err != nil {
+			return "", false
+		}
+		return fmt.Sprintf("/portal/%s/kb/%d?source=ticket", config.PortalSlug, pageID), true
+	}
+}
+
+// portalRawMarkdown prepares a raw markdown body for portal customers. Page
+// links resolve to published in-portal articles or degrade to plain text, and
+// mention tokens lose their embedded internal user id. The rendered HTML forms
+// already strip both; this covers the raw markdown the read-only editor
+// consumes.
+func (h *PortalHandler) portalRawMarkdown(content string, config models.ChannelConfig) string {
+	if content == "" {
+		return content
+	}
+	return markdown.StripMentionIDs(markdown.RewritePageLinksInMarkdown(content, h.portalKBPageLinkResolver(config)))
 }
 
 // SetApprovalService wires the approval service so portal customers can
@@ -66,9 +106,21 @@ func (h *PortalHandler) SetApprovalService(s *services.ApprovalService) {
 	h.approvalService = s
 }
 
+// SetCommentService wires the application comment service so portal replies
+// notify staff and dispatch webhooks through the standard pipeline.
+func (h *PortalHandler) SetCommentService(cs *services.CommentService) {
+	h.portalService.SetCommentService(cs)
+}
+
 // SetEventCoordinator wires the shared item-created side-effect pipeline.
 func (h *PortalHandler) SetEventCoordinator(ec *services.EventCoordinator) {
 	h.eventCoordinator = ec
+}
+
+// SetChannelService wires channel-manager lookups so the portal snapshot can
+// report whether the viewer may customize this portal.
+func (h *PortalHandler) SetChannelService(s *services.ChannelService) {
+	h.channelService = s
 }
 
 // getClientIP extracts the client IP with proxy validation
@@ -256,7 +308,7 @@ func (h *PortalHandler) getRequestTypeWithVisibility(ctx context.Context, reques
 	err := h.db.QueryRowContext(ctx, `
 		SELECT id, channel_id, name, description, item_type_id, icon, color, display_order, is_active,
 		       visibility_group_ids, visibility_org_ids, title_template, created_at, updated_at
-		FROM request_types WHERE id = ? AND is_active = true
+		FROM request_types WHERE id = ? AND is_active = true AND kind != 'email'
 	`, requestTypeID).Scan(
 		&rt.ID, &rt.ChannelID, &rt.Name, &rt.Description, &rt.ItemTypeID, &rt.Icon, &rt.Color,
 		&rt.DisplayOrder, &rt.IsActive, &visibilityGroupIDs, &visibilityOrgIDs, &rt.TitleTemplate,
@@ -304,7 +356,11 @@ func applyRequestTypeVisibility(rt *models.RequestType, groups, orgs sql.NullStr
 }
 
 // NewPortalHandler creates a new portal handler
-func NewPortalHandler(db database.Database, sessionManager *auth.SessionManager, portalSessionManager *auth.PortalSessionManager, ipExtractor *utils.IPExtractor, attachmentPath string) *PortalHandler {
+func NewPortalHandler(db database.Database, sessionManager *auth.SessionManager, portalSessionManager *auth.PortalSessionManager, ipExtractor *utils.IPExtractor, storage *blobstore.Store) *PortalHandler {
+	var attachments *services.ItemAttachmentService
+	if storage.Enabled() {
+		attachments = services.NewItemAttachmentService(db, storage, nil)
+	}
 	return &PortalHandler{
 		db:                   db,
 		sessionManager:       sessionManager,
@@ -313,7 +369,8 @@ func NewPortalHandler(db database.Database, sessionManager *auth.SessionManager,
 		portalService:        services.NewPortalService(db),
 		portalAuthRepo:       repository.NewPortalAuthRepository(db),
 		draftRepo:            repository.NewPortalDraftRepository(db),
-		attachmentPath:       attachmentPath,
+		storage:              storage,
+		attachments:          attachments,
 	}
 }
 
@@ -485,7 +542,7 @@ func (h *PortalHandler) GetPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
-	response, err := h.loadPortalData(ctx, channel, config)
+	response, err := h.loadPortalData(ctx, r, channel, config)
 	if errors.Is(err, repository.ErrNotFound) {
 		respondNotFound(w, r, "workspace")
 		return
@@ -497,7 +554,7 @@ func (h *PortalHandler) GetPortal(w http.ResponseWriter, r *http.Request) {
 	respondJSONOK(w, response)
 }
 
-func (h *PortalHandler) loadPortalData(ctx context.Context, channel models.Channel, config models.ChannelConfig) (map[string]any, error) {
+func (h *PortalHandler) loadPortalData(ctx context.Context, r *http.Request, channel models.Channel, config models.ChannelConfig) (map[string]any, error) {
 	response := h.loadPortalEntryData(ctx, config)
 
 	// The first configured workspace remains the compatibility value for older clients.
@@ -532,8 +589,30 @@ func (h *PortalHandler) loadPortalData(ctx context.Context, channel models.Chann
 	// Workspace-pages wiring is part of the authenticated portal contract so
 	// the customize panel and the KB itself can mark the exposure.
 	response["knowledge_base_page_sources"] = knowledgeBasePageSourcesResponse(config.KnowledgeBasePageSources)
+	// Internal viewers need to know whether they may edit this portal before
+	// the customize UI is offered; portal customers never can.
+	response["can_manage"] = h.canManagePortal(ctx, r, channel.ID)
 
 	return response, nil
+}
+
+// canManagePortal reports whether the current internal caller holds channel
+// management rights for the portal. Anonymous and portal-customer callers
+// always return false.
+func (h *PortalHandler) canManagePortal(ctx context.Context, r *http.Request, channelID int) bool {
+	if h.channelService == nil {
+		return false
+	}
+	internalUserID, _ := h.getAuthFromContext(r)
+	if internalUserID == nil {
+		return false
+	}
+	canManage, err := h.channelService.UserCanManage(ctx, *internalUserID, channelID)
+	if err != nil {
+		slog.Warn("portal can-manage check failed", "channel_id", channelID, "error", err)
+		return false
+	}
+	return canManage
 }
 
 // knowledgeBasePageSourcesResponse always serializes the wiring as an array.
@@ -599,7 +678,7 @@ func (h *PortalHandler) loadPortalRequestTypes(ctx context.Context, channelID in
 		FROM request_types rt
 		LEFT JOIN item_types it ON rt.item_type_id = it.id
 		LEFT JOIN workspaces ws ON rt.workspace_id = ws.id
-		WHERE rt.channel_id = ? AND rt.is_active = true
+		WHERE rt.channel_id = ? AND rt.is_active = true AND rt.kind != 'email'
 		ORDER BY rt.display_order, rt.name`
 
 	rows, err := h.db.QueryContext(ctx, query, channelID)
@@ -639,6 +718,11 @@ func (h *PortalHandler) loadPortalRequestTypes(ctx context.Context, channelID in
 		}
 
 		if rt.IsVisibleTo(vc.userGroupIDs, vc.customerOrgID) {
+			// Visibility principals are internal routing data; the public portal
+			// contract exposes only what the form needs (mirrors
+			// PublicAssetReport, which drops the same IDs).
+			rt.VisibilityGroupIDs = nil
+			rt.VisibilityOrgIDs = nil
 			requestTypes = append(requestTypes, rt)
 		}
 	}
@@ -663,6 +747,10 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 		Title         string         `json:"title"`
 		Description   string         `json:"description"`
 		CustomFields  map[string]any `json:"custom_fields"`
+		// ShareWithOrganisation is the creator's opt-in to org sharing
+		// (WI-1139). Applied only when the org is in requester_choice mode;
+		// automatic ignores it and disabled never shares.
+		ShareWithOrganisation bool `json:"share_with_organisation"`
 	}
 
 	if err := newJSONDecoder(w, r).Decode(&submission); err != nil {
@@ -718,22 +806,20 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 		submission.Title = sanitize.PlainTextField.Sanitize(rendered)
 	}
 
-	// Resolve the target workspace. The request type's own workspace_id is the
-	// source of truth for routing; fall back to the channel's first configured
-	// workspace only when the request type doesn't pin one (legacy/NULL). A
-	// generic submission (no request type) on a portal serving multiple
-	// workspaces is ambiguous — reject rather than silently routing to the
-	// first workspace.
+	// Resolve the target workspace. A request type pins its workspace at
+	// creation and that binding is the source of truth. A generic submission
+	// (no request type) on a portal serving multiple workspaces is ambiguous —
+	// reject rather than silently routing to the first workspace.
 	if len(config.PortalWorkspaceIDs) == 0 {
 		respondInternalError(w, r, fmt.Errorf("portal has no configured workspaces"))
 		return
 	}
-	if submission.RequestTypeID == nil && len(config.PortalWorkspaceIDs) > 1 {
-		respondValidationError(w, r, "this portal serves multiple workspaces; select a request type so the submission can be routed")
-		return
-	}
-	targetWorkspaceID := config.PortalWorkspaceIDs[0]
-	if validationResult.WorkspaceID != nil {
+	var targetWorkspaceID int
+	if submission.RequestTypeID != nil {
+		if validationResult.WorkspaceID == nil {
+			respondValidationError(w, r, "request type is misconfigured: no target workspace")
+			return
+		}
 		targetWorkspaceID = *validationResult.WorkspaceID
 		// The request type's workspace must be one the portal actually serves.
 		// A mismatch means the channel's workspace list drifted away from the
@@ -743,6 +829,12 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 			respondValidationError(w, r, "request type is misconfigured: its workspace is not served by this portal")
 			return
 		}
+	} else {
+		if len(config.PortalWorkspaceIDs) > 1 {
+			respondValidationError(w, r, "this portal serves multiple workspaces; select a request type so the submission can be routed")
+			return
+		}
+		targetWorkspaceID = config.PortalWorkspaceIDs[0]
 	}
 
 	initialStatus := defaultItemStatus // Default fallback status
@@ -772,6 +864,18 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 	} else if authenticatedUserID != nil {
 		eventMetadata = itemevents.User(*authenticatedUserID, "portal")
 	}
+	// Org sharing (WI-1139): the creator's opt-in is applied only in
+	// requester_choice mode. The item flag is written once and never updated.
+	portalOrgShared := false
+	if portalCustomerID != nil && submission.ShareWithOrganisation {
+		sharing, err := h.portalService.PortalCustomerOrgRequestSharing(ctx, *portalCustomerID)
+		if err != nil {
+			respondInternalError(w, r, err)
+			return
+		}
+		portalOrgShared = sharing.RequestSharing == models.OrgRequestSharingRequesterChoice
+	}
+
 	itemID, err := services.CreateItem(h.db, services.ItemCreationParams{
 		WorkspaceID:             targetWorkspaceID,
 		Title:                   submission.Title,
@@ -783,6 +887,7 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 		CreatorPortalCustomerID: portalCustomerID, // nil for internal users, set for portal customers
 		ChannelID:               &channel.ID,
 		RequestTypeID:           submission.RequestTypeID,
+		PortalOrgShared:         portalOrgShared,
 		CustomFieldValuesJSON:   string(customFieldsJSON),
 		VirtualFieldDataJSON:    string(virtualFieldsJSON),
 		EventMetadata:           eventMetadata,
@@ -830,7 +935,7 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 // from the connected Docmost share (if configured) plus the workspace pages
 // the channel manager wired into the knowledge base.
 func (h *PortalHandler) SearchKnowledgeBase(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel, _, config, ok := h.resolvePortalBySlug(w, r)
+	ctx, cancel, channel, config, ok := h.resolvePortalBySlug(w, r)
 	if !ok {
 		return
 	}
@@ -881,15 +986,44 @@ func (h *PortalHandler) SearchKnowledgeBase(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if pagesWired {
-		if err := h.appendWorkspacePageHits(searchRequest.Query, &data); err != nil {
+		if err := h.appendWorkspacePageHits(config, searchRequest.Query, &data); err != nil {
 			slog.Error("failed to search published workspace pages",
 				slog.String("component", "portal"), slog.Any("error", err))
 		}
 	}
 
+	h.recordKBSearch(r, channel.ID, searchRequest.Query, len(data))
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+// recordKBSearch records the search/no_result signal for one knowledge-base
+// query. Only portal-customer sessions are attributed — staff previews
+// record nothing. Failures are logged, never surfaced: analytics must not
+// break the user-facing path.
+func (h *PortalHandler) recordKBSearch(r *http.Request, channelID int, query string, hitCount int) {
+	if h.kbSignals == nil {
+		return
+	}
+	_, customerID := h.getAuthFromContext(r)
+	if customerID == nil {
+		return
+	}
+	eventType := services.KBEventSearch
+	if hitCount == 0 {
+		eventType = services.KBEventNoResult
+	}
+	err := h.kbSignals.RecordKBEvent(r.Context(), services.KBEventInput{
+		ChannelID:        channelID,
+		PortalCustomerID: customerID,
+		EventType:        eventType,
+		Query:            query,
+	})
+	if err != nil {
+		slog.Warn("failed to record knowledge-base search signal", slog.Any("error", err))
+	}
 }
 
 // knowledgeBasePageSearchLimit caps how many published workspace pages one
@@ -958,9 +1092,10 @@ func (h *PortalHandler) searchDocmostKnowledgeBase(ctx context.Context, config m
 
 // appendWorkspacePageHits searches the workspace pages wired into this
 // portal's knowledge base and appends them to data marked with the
-// workspace_page source.
-func (h *PortalHandler) appendWorkspacePageHits(query string, data *[]map[string]any) error {
-	hits, err := h.publication.SearchPublishedPages(query, knowledgeBasePageSearchLimit)
+// workspace_page source. The config scopes the search to this portal's
+// wiring; other portals' sources are never included.
+func (h *PortalHandler) appendWorkspacePageHits(config models.ChannelConfig, query string, data *[]map[string]any) error {
+	hits, err := h.publication.SearchPublishedPagesForPortal(config, query, knowledgeBasePageSearchLimit)
 	if err != nil {
 		return err
 	}
@@ -980,11 +1115,47 @@ func (h *PortalHandler) appendWorkspacePageHits(query string, data *[]map[string
 	return nil
 }
 
+// ListKnowledgeBasePages serves the browse listing of published workspace
+// pages for one portal's knowledge base: titles and hierarchy only — page
+// bodies stay behind the per-page endpoint. Mirrors the search and detail
+// endpoints' scoping: only this portal's wiring, live pages only, and 404
+// when the portal has no workspace-pages wiring at all.
+func (h *PortalHandler) ListKnowledgeBasePages(w http.ResponseWriter, r *http.Request) {
+	_, cancel, _, config, ok := h.resolvePortalBySlug(w, r)
+	if !ok {
+		return
+	}
+	defer cancel()
+
+	if h.publication == nil || len(config.KnowledgeBasePageSources) == 0 {
+		respondError(w, r, restapi.NewAPIError(http.StatusNotFound, restapi.ErrCodeNotFound, "Page not found"))
+		return
+	}
+	pages, err := h.publication.PublishedPagesForPortal(config)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	result := make([]map[string]any, 0, len(pages))
+	for _, page := range pages {
+		result = append(result, map[string]any{
+			"source":       "workspace_page",
+			"page_id":      page.ID,
+			"workspace_id": page.WorkspaceID,
+			"title":        page.Title,
+			"parent_id":    page.ParentID,
+			"depth":        page.Depth,
+			"updated_at":   page.UpdatedAt,
+		})
+	}
+	respondJSONOK(w, result)
+}
+
 // GetKnowledgeBasePage serves one published workspace page to portal
 // callers. The page must be inside a subtree (or whole-workspace wiring)
 // this portal's knowledge base publishes; anything else is 404.
 func (h *PortalHandler) GetKnowledgeBasePage(w http.ResponseWriter, r *http.Request) {
-	_, cancel, _, config, ok := h.resolvePortalBySlug(w, r)
+	_, cancel, channel, config, ok := h.resolvePortalBySlug(w, r)
 	if !ok {
 		return
 	}
@@ -1005,6 +1176,7 @@ func (h *PortalHandler) GetKnowledgeBasePage(w http.ResponseWriter, r *http.Requ
 		respondError(w, r, restapi.NewAPIError(http.StatusNotFound, restapi.ErrCodeNotFound, "Page not found"))
 		return
 	}
+	h.recordKBPageView(r, channel.ID, page)
 	respondJSONOK(w, map[string]any{
 		"source":       "workspace_page",
 		"page_id":      page.ID,
@@ -1013,6 +1185,63 @@ func (h *PortalHandler) GetKnowledgeBasePage(w http.ResponseWriter, r *http.Requ
 		"content":      page.Content,
 		"updated_at":   page.UpdatedAt,
 	})
+}
+
+// recordKBPageView records the view signal for one served article, plus the
+// deflection signal under the v1 rule: an authenticated portal customer who
+// reaches the article through self-service (search or browse) while having no
+// open requests on this portal counts as deflected. Views opened from a
+// ticket conversation are assisted reads, not self-service; staff previews
+// record nothing.
+func (h *PortalHandler) recordKBPageView(r *http.Request, channelID int, page *models.Page) {
+	if h.kbSignals == nil {
+		return
+	}
+	_, customerID := h.getAuthFromContext(r)
+	if customerID == nil {
+		return
+	}
+	source := normalizedKBViewSource(r.URL.Query().Get("source"))
+	pageID := page.ID
+	workspaceID := page.WorkspaceID
+	input := services.KBEventInput{
+		ChannelID:        channelID,
+		PortalCustomerID: customerID,
+		EventType:        services.KBEventView,
+		PageID:           &pageID,
+		WorkspaceID:      &workspaceID,
+		Source:           source,
+	}
+	if err := h.kbSignals.RecordKBEvent(r.Context(), input); err != nil {
+		slog.Warn("failed to record knowledge-base view signal", slog.Any("error", err))
+		return
+	}
+	if source == services.KBViewSourceTicket {
+		return
+	}
+	open, err := h.kbSignals.PortalCustomerHasOpenRequests(r.Context(), channelID, *customerID)
+	if err != nil {
+		slog.Warn("failed to check open requests for deflection signal", slog.Any("error", err))
+		return
+	}
+	if open {
+		return
+	}
+	input.EventType = services.KBEventDeflection
+	if err := h.kbSignals.RecordKBEvent(r.Context(), input); err != nil {
+		slog.Warn("failed to record knowledge-base deflection signal", slog.Any("error", err))
+	}
+}
+
+// normalizedKBViewSource maps the frontend-reported navigation origin onto
+// the known sources; anything unrecognized counts as browse.
+func normalizedKBViewSource(raw string) string {
+	switch raw {
+	case services.KBViewSourceSearch, services.KBViewSourceTicket:
+		return raw
+	default:
+		return services.KBViewSourceBrowse
+	}
 }
 
 // DownloadPortalAttachment serves portal branding attachments (logos, backgrounds) without authentication
@@ -1061,17 +1290,16 @@ func (h *PortalHandler) DownloadPortalAttachment(w http.ResponseWriter, r *http.
 		return
 	}
 
-	// Open the file confined to the attachment storage root. os.OpenRoot (via
-	// fileserve.OpenUnderRoot) rejects ".." traversal and symlink escapes, so a
-	// malicious stored path or planted symlink cannot read outside the root.
-	// Escapes and missing files both surface as 404 to avoid disclosing
-	// filesystem details or enabling enumeration.
-	file, err := fileserve.OpenUnderRoot(h.attachmentPath, filePath)
+	// Read through the configured backend. The local backend confines reads to
+	// the storage root; S3 maps the stored path to an object key. Escapes and
+	// missing objects both surface as 404 to avoid disclosing storage details
+	// or enabling enumeration.
+	file, err := h.storage.Open(r.Context(), filePath)
 	if err != nil {
-		if !errors.Is(err, fileserve.ErrOutsideRoot) && !errors.Is(err, os.ErrNotExist) {
-			slog.Error("failed to open attachment file", slog.String("component", "portal"), slog.String("path", filePath), slog.Any("error", err))
-		} else if errors.Is(err, fileserve.ErrOutsideRoot) {
+		if errors.Is(err, blobstore.ErrOutsideRoot) {
 			slog.Warn("path traversal attempt blocked", slog.String("component", "portal"), slog.String("file_path", filePath))
+		} else if !errors.Is(err, blobstore.ErrNotFound) {
+			slog.Error("failed to open attachment file", slog.String("component", "portal"), slog.String("path", filePath), slog.Any("error", err))
 		}
 		respondError(w, r, restapi.NewAPIError(http.StatusNotFound, restapi.ErrCodeNotFound, "File not found"))
 		return
@@ -1079,7 +1307,7 @@ func (h *PortalHandler) DownloadPortalAttachment(w http.ResponseWriter, r *http.
 	defer func() { _ = file.Close() }()
 
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Length", strconv.FormatInt(fileSize, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(file.Size(), 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")

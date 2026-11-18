@@ -37,8 +37,14 @@ func sanitizeHubConfig(config *models.PortalHubConfig) {
 		sanitize.ApplyAll(
 			sanitize.Pair{Target: &config.Sections[i].ID, Policy: sanitize.ShortIdentifier},
 			sanitize.Pair{Target: &config.Sections[i].Title, Policy: sanitize.PlainTextField},
+			sanitize.Pair{Target: &config.Sections[i].Subtitle, Policy: sanitize.PlainTextField},
 			sanitize.Pair{Target: &config.Sections[i].Content, Policy: sanitize.RichText},
 		)
+		// Serialize an absent assignment list as [] rather than null so the
+		// frontend never has to distinguish the two.
+		if config.Sections[i].PortalIDs == nil {
+			config.Sections[i].PortalIDs = []int{}
+		}
 	}
 	for i := range config.FooterColumns {
 		sanitize.Apply(&config.FooterColumns[i].Title, sanitize.PlainTextField)
@@ -87,6 +93,17 @@ func (h *HubHandler) HasActivePortals(ctx context.Context) (bool, error) {
 	var count int
 	err := h.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM channels WHERE type = 'portal' AND status = 'enabled'
+	`).Scan(&count)
+	return count > 0, err
+}
+
+// HasPortals reports whether any portal channel exists, enabled or disabled.
+// The customer/organisation management entry stays reachable while every portal
+// is temporarily disabled, so the operator can reactivate one from there.
+func (h *HubHandler) HasPortals(ctx context.Context) (bool, error) {
+	var count int
+	err := h.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM channels WHERE type = 'portal'
 	`).Scan(&count)
 	return count > 0, err
 }
@@ -348,10 +365,12 @@ func (h *HubHandler) getUserGroupIDs(ctx context.Context, userID int) []int {
 // isAdmin: if true, shows all request types regardless of visibility
 // userGroupIDs: internal user group IDs for visibility filtering
 func (h *HubHandler) getEnabledPortals(ctx context.Context, isAdmin bool, userGroupIDs []int) ([]models.HubPortalInfo, error) {
+	// The request-type count is derived from the visibility-filtered list
+	// below, not a raw table count: the two must agree so a portal card never
+	// reveals that hidden request types exist.
 	query := `
 		SELECT
-			c.id, c.name, COALESCE(c.description, ''), c.status, COALESCE(c.config, '{}'),
-			(SELECT COUNT(*) FROM request_types rt WHERE rt.channel_id = c.id AND rt.is_active = true) as request_type_count
+			c.id, c.name, COALESCE(c.description, ''), c.status, COALESCE(c.config, '{}')
 		FROM channels c
 		WHERE c.type = 'portal' AND c.status = 'enabled'
 		ORDER BY c.name ASC
@@ -372,7 +391,6 @@ func (h *HubHandler) getEnabledPortals(ctx context.Context, isAdmin bool, userGr
 
 		err = rows.Scan(
 			&portal.ID, &portal.Name, &description, &portal.Status, &configJSON,
-			&portal.RequestTypeCount,
 		)
 		if err != nil {
 			return nil, err
@@ -411,11 +429,11 @@ func (h *HubHandler) getEnabledPortals(ctx context.Context, isAdmin bool, userGr
 			return nil, err
 		}
 
-		// Map request types to their portals
+		// Map request types to their portals and derive the displayed count
+		// from the same visibility-filtered set.
 		for i := range portals {
-			if rts, ok := requestTypes[portals[i].ID]; ok {
-				portals[i].RequestTypes = rts
-			}
+			portals[i].RequestTypes = requestTypes[portals[i].ID]
+			portals[i].RequestTypeCount = len(portals[i].RequestTypes)
 		}
 	}
 
@@ -444,7 +462,7 @@ func (h *HubHandler) getRequestTypesForPortals(ctx context.Context, portalIDs []
 		SELECT id, channel_id, name, COALESCE(description, ''), COALESCE(icon, ''), COALESCE(color, ''),
 		       visibility_group_ids, visibility_org_ids
 		FROM request_types
-		WHERE channel_id IN (%s) AND is_active = true
+		WHERE channel_id IN (%s) AND is_active = true AND kind != 'email'
 		ORDER BY display_order ASC
 	`, strings.Join(placeholders, ","))
 

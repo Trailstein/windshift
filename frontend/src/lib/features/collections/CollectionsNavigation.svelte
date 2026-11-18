@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { Tag, FolderOpen } from '@lucide/svelte';
+  import Tag from '@lucide/svelte/icons/tag';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
   import { navigate, currentRoute } from '../../router.js';
   import { t } from '../../stores/i18n.svelte.js';
   import NavigationSidebar from '../../layout/NavigationSidebar.svelte';
@@ -49,7 +50,7 @@
       class="nav-link w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-3 no-underline"
       class:active={isAllGlobalActive}
     >
-      <div class="w-4 h-4 rounded bg-gradient-to-br from-purple-400 to-purple-600 flex-shrink-0"></div>
+      <div class="w-4 h-4 rounded bg-gradient-to-br from-ds-nav-purple-from to-ds-nav-purple-to flex-shrink-0"></div>
       <span>{t('collections.allGlobal')}</span>
     </a>
 
@@ -88,17 +89,4 @@
 
 
 <style>
-  .nav-link {
-    color: var(--ds-text-subtle);
-  }
-
-  .nav-link:hover:not(.active) {
-    background: var(--ds-background-neutral-hovered);
-    color: var(--ds-text);
-  }
-
-  .nav-link.active {
-    background: var(--ds-surface-selected);
-    color: var(--ds-text);
-  }
 </style>

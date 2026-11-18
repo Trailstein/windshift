@@ -2,33 +2,39 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { collectionEditorOptions } from '../../stores/collectionEditorOptions.svelte.js';
   import { collectionFieldLinks } from '../../stores/collectionFieldLinks.svelte.js';
-  import { api } from '../../api.js';
+  import { items } from '../../api/items.js';
+  import { updateCustomFieldValue } from '../../utils/customFieldValueUpdates.js';
   import InlineFieldEditor from '../../editors/InlineFieldEditor.svelte';
   import ItemPicker from '../../pickers/ItemPicker.svelte';
   import UserPicker from '../../pickers/UserPicker.svelte';
   import MilestoneCombobox from '../../pickers/MilestoneCombobox.svelte';
-  import ItemKey from '../items/ItemKey.svelte';
+  import ItemKey from '../../components/ItemKey.svelte';
+  import Link from '../../components/Link.svelte';
   import ColorDot from '../../components/ColorDot.svelte';
-  import Lozenge from '../../components/Lozenge.svelte';
   import Checkbox from '../../components/Checkbox.svelte';
   import ListCustomFieldCell from './ListCustomFieldCell.svelte';
-  import { Calendar, User, Target, FolderKanban } from '@lucide/svelte';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import User from '@lucide/svelte/icons/user';
+  import Target from '@lucide/svelte/icons/target';
+  import FolderKanban from '@lucide/svelte/icons/folder-kanban';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
-  import { formatDate, formatDateOnly } from '../../utils/dateFormatter.js';
+  import { formatDate, formatDateOnly, formatDateTimeLocale } from '../../utils/dateFormatter.js';
+  import { durationToString } from '../../utils/timeUtils.js';
   import {
-    createStatusPickerConfig,
     priorityPickerConfig as priorityConfig,
     projectPickerConfig as projectConfig,
   } from '../../pickers/pickerConfigs.js';
   import UserCellValue from './UserCellValue.svelte';
   import IterationCellEditor from './IterationCellEditor.svelte';
   import MilestoneCellValue from './MilestoneCellValue.svelte';
+  import ItemStatusPicker from '../../pickers/ItemStatusPicker.svelte';
+  import { objectDisplayName } from '../../utils/systemLabels.js';
+  import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
 
   let {
     item,
     column,
     workspace,
-    collectionId = null,
     canEdit = true,
     statuses = [],
     statusCategories = [],
@@ -41,6 +47,12 @@
     customFieldDefinitions = [],
     onitemUpdated = undefined,
     onupdateError = undefined,
+    // Rendered before the item key in the Key column. The tree view uses it for
+    // the parent-reference chip so the parent context cannot push a row's
+    // leading type icon and title past its children's.
+    keyBefore = null,
+    // The title opens the item unless the row is selecting instead of opening.
+    titleLink = true,
   } = $props();
 
   // Get the field definition for custom fields
@@ -60,6 +72,19 @@
       : [],
   );
 
+  // The title opens the item like the board card and the item key. Inline
+  // editing stays in the detail view so a click never starts a rename.
+  let itemHref = $derived.by(() => {
+    const wsId = item?.workspace_id ?? workspace?.id;
+    return item?.id != null && wsId != null ? `/workspaces/${wsId}/items/${item.id}` : null;
+  });
+
+  function openItem(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    itemModalStore.open(item.id, item.workspace_id ?? workspace?.id ?? null);
+  }
+
   async function reloadFieldLinks(change) {
     await collectionFieldLinks.refreshForItems([item.id, ...(change?.itemIds || [])]);
   }
@@ -74,24 +99,19 @@
   async function handleItemUpdate(field, value) {
     try {
       const updatedItem = field === 'status_id'
-        ? await api.items.transition(item.id, value)
-        : await api.items.update(item.id, { [field]: value });
+        ? await items.transition(item.id, value)
+        : await items.update(item.id, { [field]: value });
       onitemUpdated?.({ item: updatedItem, field, value });
     } catch (error) {
       onupdateError?.({ error: error.message, field, value });
     }
   }
 
-  // Handle custom field updates
+  // Custom field updates merge per field server-side; only the edited field
+  // is sent.
   async function handleCustomFieldUpdate(fieldIdentifier, value) {
     try {
-      const currentCustomValues = item.custom_field_values || {};
-      const updatedItem = await api.items.update(item.id, {
-        custom_field_values: {
-          ...currentCustomValues,
-          [fieldIdentifier]: value
-        }
-      });
+      const updatedItem = await updateCustomFieldValue(item.id, fieldIdentifier, value);
       onitemUpdated?.({ item: updatedItem, field: fieldIdentifier, value });
     } catch (error) {
       onupdateError?.({ error: error.message, field: fieldIdentifier, value });
@@ -105,7 +125,7 @@
     const PERSONAL_STATUS_OPEN = 1;
     const PERSONAL_STATUS_DONE = 3;
     try {
-      const updatedItem = await api.items.transition(item.id, isCompleted ? PERSONAL_STATUS_DONE : PERSONAL_STATUS_OPEN);
+      const updatedItem = await items.transition(item.id, isCompleted ? PERSONAL_STATUS_DONE : PERSONAL_STATUS_OPEN);
       item = { ...item, status_id: updatedItem.status_id, status_name: updatedItem.status_name };
       onitemUpdated?.({ item, field: 'status', value: updatedItem.status_id });
     } catch (error) {
@@ -113,8 +133,6 @@
     }
   }
 
-  // Configs for pickers
-  const statusConfig = $derived(createStatusPickerConfig(statusCategories));
 </script>
 
 {#if column.field_type === 'workspace'}
@@ -124,40 +142,45 @@
 
 {:else if column.field_type === 'system'}
   {#if column.field_identifier === 'key'}
-    <!-- Item Key -->
-    <div class="flex items-center gap-2 min-w-0">
+    <!-- Item Key, with the tree's parent reference in front when present -->
+    <div class="flex items-center gap-1.5 min-w-0">
+      {#if keyBefore}{@render keyBefore({ item })}{/if}
       <ItemKey
         {item}
         {workspace}
-        href={collectionId && workspace
-          ? `/workspaces/${workspace.id}/collections/${collectionId}/items/${item.id}`
-          : `/workspaces/${workspace?.id || item.workspace_id}/items/${item.id}`}
+        dataTestid={`list-cell-key-${item.id}`}
       />
     </div>
 
   {:else if column.field_identifier === 'title'}
     <!-- Title with type icon -->
     <div class="flex items-center gap-2 min-w-0">
-      {#if item.item_type_id && itemTypes.length > 0}
-        {@const itemType = itemTypes.find(type => type.id === item.item_type_id)}
-        {#if itemType}
-          <ItemTypeIcon {itemType} />
+      {#if item.item_type_icon || item.item_type_id}
+        {@const itemType = item.item_type_id
+          ? itemTypes.find((type) => type.id === item.item_type_id) ?? null
+          : null}
+        {#if item.item_type_icon || itemType}
+          <ItemTypeIcon
+            {itemType}
+            icon={item.item_type_icon}
+            color={item.item_type_color}
+            title={objectDisplayName(itemType, 'item_type') || item.item_type_name || undefined}
+            testId={`list-cell-type-icon-${item.id}`}
+          />
         {/if}
       {/if}
       <div class="flex-1 min-w-0" data-testid={`workspace-item-title-${item.id}`}>
-        {#if canEdit}
-          <InlineFieldEditor
-            {item}
-            field="title"
-            fieldType="text"
-            placeholder="Enter title..."
-            required={true}
-            className=""
-            onitemUpdated={(detail) => onitemUpdated?.(detail)}
-            onupdateError={(detail) => onupdateError?.(detail)}
-          />
+        {#if titleLink && itemHref}
+          <Link
+            href={itemHref}
+            onClick={openItem}
+            class="text-sm line-clamp-2 hover:underline text-ds-text"
+            title={item.title}
+          >
+            {item.title}
+          </Link>
         {:else}
-          <span class="truncate text-sm" style="color: var(--ds-text);">{item.title}</span>
+          <span class="text-sm line-clamp-2" dir="auto" style="color: var(--ds-text);">{item.title}</span>
         {/if}
       </div>
     </div>
@@ -174,40 +197,15 @@
         disabled={!canEdit}
       />
     {:else}
-      {@const selectedStatus = [...editorOptions.statuses, ...statuses].find(s => s.id === item.status_id) || (item.status_name ? { name: item.status_name, category_id: null } : null)}
-      {@const statusCategory = selectedStatus ? statusCategories.find(sc => sc.id === selectedStatus.category_id) : null}
-      {#if canEdit}
-        <ItemPicker
-          value={item.status_id}
-          items={editorOptions.statuses}
-          loading={editorOptions.loading.statuses}
-          config={statusConfig}
-          placeholder="Set status"
-          showUnassigned={false}
-          allowClear={false}
-          onOpen={() => collectionEditorOptions.load(item.workspace_id, 'statuses')}
-          onSelect={async (selected) => {
-            const statusId = selected?.id;
-            if (statusId && statusId !== item.status_id) {
-              await handleItemUpdate('status_id', statusId);
-            }
-          }}
-        >
-          {#snippet children()}
-            <span class="cursor-pointer">
-              <Lozenge
-                text={selectedStatus ? selectedStatus.name : 'Set status'}
-                customBg={statusCategory?.color || '#6b7280'}
-              />
-            </span>
-          {/snippet}
-        </ItemPicker>
-      {:else}
-        <Lozenge
-          text={selectedStatus ? selectedStatus.name : '-'}
-          customBg={statusCategory?.color || '#6b7280'}
-        />
-      {/if}
+      <ItemStatusPicker
+        workspaceId={item.workspace_id}
+        statusId={item.status_id}
+        statusName={item.status_name}
+        {statuses}
+        {statusCategories}
+        {canEdit}
+        onselect={(statusId) => handleItemUpdate('status_id', statusId)}
+      />
     {/if}
 
   {:else if column.field_identifier === 'priority'}
@@ -236,7 +234,7 @@
               style="color: {selectedPriority.color || 'var(--ds-text-subtle)'};"
             >
               <ColorDot color={selectedPriority.color} />
-              {selectedPriority.name}
+              {objectDisplayName(selectedPriority, 'priority')}
             </span>
           {:else}
             <span
@@ -252,7 +250,7 @@
       {#if selectedPriority}
         <span class="flex items-center gap-2 text-sm" style="color: {selectedPriority.color || 'var(--ds-text-subtle)'};">
           <ColorDot color={selectedPriority.color} />
-          {selectedPriority.name}
+          {objectDisplayName(selectedPriority, 'priority')}
         </span>
       {:else}
         <span class="text-sm" style="color: var(--ds-text-subtle);">-</span>
@@ -367,11 +365,89 @@
       </div>
     {/if}
 
+  {:else if column.field_identifier === 'start_date'}
+    <!-- Start Date -->
+    {#if canEdit}
+      <InlineFieldEditor
+        {item}
+        field="start_date"
+        fieldType="date"
+        placeholder={t('items.setField', { field: t('common.startDate').toLowerCase() })}
+        onitemUpdated={(detail) => onitemUpdated?.(detail)}
+        onupdateError={(detail) => onupdateError?.(detail)}
+      />
+    {:else}
+      <div class="flex items-center gap-1 text-sm whitespace-nowrap" style="color: var(--ds-text-subtle);">
+        <Calendar class="w-4 h-4 flex-shrink-0" />
+        {item.start_date ? formatDateOnly(item.start_date) : '-'}
+      </div>
+    {/if}
+
+  {:else if column.field_identifier === 'end_date'}
+    <!-- End Date -->
+    {#if canEdit}
+      <InlineFieldEditor
+        {item}
+        field="end_date"
+        fieldType="date"
+        placeholder={t('items.setField', { field: t('common.endDate').toLowerCase() })}
+        onitemUpdated={(detail) => onitemUpdated?.(detail)}
+        onupdateError={(detail) => onupdateError?.(detail)}
+      />
+    {:else}
+      <div class="flex items-center gap-1 text-sm whitespace-nowrap" style="color: var(--ds-text-subtle);">
+        <Calendar class="w-4 h-4 flex-shrink-0" />
+        {item.end_date ? formatDateOnly(item.end_date) : '-'}
+      </div>
+    {/if}
+
+  {:else if column.field_identifier === 'story_points'}
+    <!-- Story Points -->
+    {#if canEdit}
+      <InlineFieldEditor
+        {item}
+        field="story_points"
+        fieldType="number"
+        placeholder={t('items.setField', { field: t('items.storyPoints').toLowerCase() })}
+        onitemUpdated={(detail) => onitemUpdated?.(detail)}
+        onupdateError={(detail) => onupdateError?.(detail)}
+      />
+    {:else}
+      <span class="text-sm tabular-nums" style="color: var(--ds-text-subtle);">
+        {item.story_points ?? '-'}
+      </span>
+    {/if}
+
+  {:else if column.field_identifier === 'estimate'}
+    <!-- Estimate (stored in minutes, shown as a duration) -->
+    {#if canEdit}
+      <InlineFieldEditor
+        {item}
+        field="estimate_minutes"
+        fieldType="duration"
+        placeholder={t('items.setField', { field: t('items.estimate').toLowerCase() })}
+        onitemUpdated={(detail) => onitemUpdated?.(detail)}
+        onupdateError={(detail) => onupdateError?.(detail)}
+      />
+    {:else}
+      <span class="text-sm" style="color: var(--ds-text-subtle);">
+        {item.estimate_minutes != null && item.estimate_minutes > 0
+          ? durationToString(item.estimate_minutes, { withDays: true })
+          : '-'}
+      </span>
+    {/if}
+
   {:else if column.field_identifier === 'created_at'}
     <!-- Created Date (always read-only) -->
     <div class="flex items-center gap-1 text-sm whitespace-nowrap" style="color: var(--ds-text-subtle);">
       <Calendar class="w-4 h-4 flex-shrink-0" />
       {formatDate(item.created_at) || '-'}
+    </div>
+
+  {:else if column.field_identifier === 'updated_at'}
+    <!-- Updated timestamp (always read-only) -->
+    <div class="text-sm whitespace-nowrap" style="color: var(--ds-text-subtle);">
+      {formatDateTimeLocale(item.updated_at) || '-'}
     </div>
 
   {:else if column.field_identifier === 'project'}

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,7 +19,9 @@ import (
 type OnCallHandler struct {
 	onCallRepo        *repository.OnCallRepository
 	teamRepo          *repository.TeamRepository
+	itemRepo          *repository.ItemRepository
 	onCallService     *services.OnCallService
+	incidentService   *services.IncidentService
 	permissionService *services.PermissionService
 	auditor           *logger.Auditor
 }
@@ -59,11 +62,13 @@ func sanitizeEscalationPolicy(req *models.OnCallEscalationPolicyRequest) {
 	)
 }
 
-func NewOnCallHandler(onCallRepo *repository.OnCallRepository, teamRepo *repository.TeamRepository, onCallService *services.OnCallService, permissionService *services.PermissionService, auditor *logger.Auditor) *OnCallHandler {
+func NewOnCallHandler(onCallRepo *repository.OnCallRepository, teamRepo *repository.TeamRepository, itemRepo *repository.ItemRepository, onCallService *services.OnCallService, incidentService *services.IncidentService, permissionService *services.PermissionService, auditor *logger.Auditor) *OnCallHandler {
 	return &OnCallHandler{
 		onCallRepo:        onCallRepo,
 		teamRepo:          teamRepo,
+		itemRepo:          itemRepo,
 		onCallService:     onCallService,
+		incidentService:   incidentService,
 		permissionService: permissionService,
 		auditor:           auditor,
 	}
@@ -274,7 +279,14 @@ func (h *OnCallHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 		respondInternalError(w, r, err)
 		return
 	}
-	schedules, err := h.onCallRepo.ListSchedulesForTeam(teamID, includeRoster)
+	// The list exposes schedule names, timezones, active state, and creator,
+	// so gate it on team view access like GetSchedule instead of returning
+	// metadata to any authenticated user.
+	if !includeRoster {
+		respondForbidden(w, r)
+		return
+	}
+	schedules, err := h.onCallRepo.ListSchedulesForTeam(teamID, true)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
@@ -283,11 +295,9 @@ func (h *OnCallHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 	if schedules == nil {
 		schedules = []models.OnCallSchedule{}
 	}
-	if includeRoster {
-		now := time.Now()
-		for i := range schedules {
-			schedules[i].CurrentOnCall = h.onCallService.CurrentOnCallForSchedule(&schedules[i], now)
-		}
+	now := time.Now()
+	for i := range schedules {
+		schedules[i].CurrentOnCall = h.onCallService.CurrentOnCallForSchedule(&schedules[i], now)
 	}
 	respondJSONOK(w, schedules)
 }
@@ -508,6 +518,16 @@ func (h *OnCallHandler) SetLayerMembers(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	valid, err := h.teamOnCallUsersValid(schedule.TeamID, req.UserIDs)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	if !valid {
+		respondValidationError(w, r, "all layer members must be members of this team")
+		return
+	}
+
 	if err := h.onCallRepo.SetLayerMembers(layerID, req.UserIDs); err != nil {
 		respondInternalError(w, r, err)
 		return
@@ -540,6 +560,16 @@ func (h *OnCallHandler) CreateOverride(w http.ResponseWriter, r *http.Request) {
 		sanitize.Pair{Target: &req.StartTime, Policy: sanitize.ShortIdentifier},
 		sanitize.Pair{Target: &req.EndTime, Policy: sanitize.ShortIdentifier},
 	)
+
+	valid, err := h.teamOnCallUsersValid(schedule.TeamID, []int{req.UserID, req.OverrideUserID})
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	if !valid {
+		respondValidationError(w, r, "override user is not a member of this team")
+		return
+	}
 
 	startTime, err := time.Parse(time.RFC3339, req.StartTime)
 	if err != nil {
@@ -761,13 +791,12 @@ func (h *OnCallHandler) RespondSwapRequest(w http.ResponseWriter, r *http.Reques
 
 // ListPolicies returns all escalation policies for a team.
 func (h *OnCallHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
-	_, ok := RequireAuth(w, r)
+	teamID, ok := requireIDParam(w, r, "id")
 	if !ok {
 		return
 	}
 
-	teamID, ok := requireIDParam(w, r, "id")
-	if !ok {
+	if !h.canViewTeamOnCall(w, r, teamID) {
 		return
 	}
 
@@ -819,11 +848,6 @@ func (h *OnCallHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 
 // GetPolicy returns a single escalation policy by ID.
 func (h *OnCallHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
-	_, ok := RequireAuth(w, r)
-	if !ok {
-		return
-	}
-
 	id, ok := requireIDParam(w, r, "id")
 	if !ok {
 		return
@@ -838,8 +862,85 @@ func (h *OnCallHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		respondInternalError(w, r, err)
 		return
 	}
+	if !h.canViewTeamOnCall(w, r, policy.TeamID) {
+		return
+	}
 
 	respondJSONOK(w, policy)
+}
+
+// teamOnCallUsersValid reports whether every referenced user is a member or
+// admin of the team. Layer members and overrides decide who gets paged, so a
+// user outside the team would receive incident detail for a team they do not
+// belong to. Non-positive IDs are rejected rather than skipped: the write path
+// inserts every supplied id, and an id of 0 would otherwise fail the foreign
+// key at insert time.
+func (h *OnCallHandler) teamOnCallUsersValid(teamID int, userIDs []int) (bool, error) {
+	for _, userID := range userIDs {
+		if userID <= 0 {
+			return false, nil
+		}
+		member, err := h.teamRepo.IsTeamMember(teamID, userID)
+		if err != nil {
+			return false, err
+		}
+		if member {
+			continue
+		}
+		admin, err := h.teamRepo.IsTeamAdmin(teamID, userID)
+		if err != nil {
+			return false, err
+		}
+		if !admin {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// validateEscalationRuleTargets rejects rule targets that fall outside the
+// policy's team. An escalation rule pages whatever it names, so a rule whose
+// target belongs to another team would leak incident detail and let one team's
+// admin direct another team's rotation. user targets must be team members or
+// admins; team and on_call_schedule targets must be the policy's own team.
+func (h *OnCallHandler) validateEscalationRuleTargets(policy *models.OnCallEscalationPolicy, rules []models.EscalationRuleInput) error {
+	for i, rule := range rules {
+		switch rule.TargetType {
+		case "team":
+			if rule.TargetID != policy.TeamID {
+				return fmt.Errorf("rule %d: target team must be the policy's team", i+1)
+			}
+		case "on_call_schedule":
+			schedule, err := h.onCallRepo.GetScheduleByID(rule.TargetID)
+			if err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					return fmt.Errorf("rule %d: on-call schedule was not found", i+1)
+				}
+				return err
+			}
+			if schedule.TeamID != policy.TeamID {
+				return fmt.Errorf("rule %d: on-call schedule belongs to another team", i+1)
+			}
+		case "user":
+			member, err := h.teamRepo.IsTeamMember(policy.TeamID, rule.TargetID)
+			if err != nil {
+				return err
+			}
+			if member {
+				continue
+			}
+			admin, err := h.teamRepo.IsTeamAdmin(policy.TeamID, rule.TargetID)
+			if err != nil {
+				return err
+			}
+			if !admin {
+				return fmt.Errorf("rule %d: target user is not a member of the policy's team", i+1)
+			}
+		default:
+			return fmt.Errorf("rule %d: target_type must be user, team, or on_call_schedule", i+1)
+		}
+	}
+	return nil
 }
 
 // UpdatePolicy updates an existing escalation policy.
@@ -902,6 +1003,11 @@ func (h *OnCallHandler) SetRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.validateEscalationRuleTargets(policy, req.Rules); err != nil {
+		respondValidationError(w, r, err.Error())
+		return
+	}
+
 	if err := h.onCallRepo.SetEscalationRules(policy.ID, req.Rules); err != nil {
 		respondInternalError(w, r, err)
 		return
@@ -953,7 +1059,7 @@ func (h *OnCallHandler) ListIncidents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	incidents, err := h.onCallRepo.GetActiveIncidents(repository.OnCallIncidentFilter{
+	incidents, err := h.onCallRepo.ListIncidents(repository.IncidentFilter{
 		PolicyID:     policyID,
 		TeamIDs:      teamIDs,
 		WorkspaceIDs: workspaceIDs,
@@ -963,84 +1069,228 @@ func (h *OnCallHandler) ListIncidents(w http.ResponseWriter, r *http.Request) {
 		respondInternalError(w, r, err)
 		return
 	}
-
-	if incidents == nil {
-		incidents = []models.OnCallIncident{}
-	}
 	respondJSONOK(w, incidents)
 }
 
-// resolveIncidentForManage authorizes through the incident's policy team.
-// Missing incidents or policies return 404 to avoid leaking existence.
-func (h *OnCallHandler) resolveIncidentForManage(w http.ResponseWriter, r *http.Request, paramName string) (int, bool) {
-	id, ok := requireIDParam(w, r, paramName)
+// GetItemIncident returns the incident currently attached to an item. Missing
+// incidents return 404 so item-less workspaces do not leak pager state.
+func (h *OnCallHandler) GetItemIncident(w http.ResponseWriter, r *http.Request) {
+	user, ok := RequireAuth(w, r)
 	if !ok {
-		return 0, false
+		return
 	}
 
-	incident, err := h.onCallRepo.GetIncidentByID(id)
+	incident, ok := h.itemIncident(w, r)
+	if !ok {
+		return
+	}
+
+	allowed, err := h.canViewIncidentItem(user.ID, incident)
 	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			respondNotFound(w, r, "Incident")
-			return 0, false
-		}
 		respondInternalError(w, r, err)
-		return 0, false
+		return
 	}
-
-	policy, err := h.onCallRepo.GetPolicyByID(incident.EscalationPolicyID)
-	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			respondNotFound(w, r, "Incident")
-			return 0, false
-		}
-		respondInternalError(w, r, err)
-		return 0, false
+	if !allowed {
+		respondForbidden(w, r)
+		return
 	}
-
-	if !h.canManageTeamOnCall(w, r, policy.TeamID) {
-		return 0, false
-	}
-
-	return id, true
+	respondJSONOK(w, incident)
 }
 
-// AcknowledgeIncident marks an incident as acknowledged.
+// TriggerIncident declares an incident on an item. The item must have an
+// assigned team, and the item's team must have an active escalation policy
+// unless one is named explicitly. Gated on item edit permission.
+func (h *OnCallHandler) TriggerIncident(w http.ResponseWriter, r *http.Request) {
+	user, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	itemID, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+	item, err := h.itemRepo.FindByIDWithDetails(itemID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			respondNotFound(w, r, "Item")
+			return
+		}
+		respondInternalError(w, r, err)
+		return
+	}
+
+	allowed, err := h.permissionService.HasWorkspacePermission(user.ID, item.WorkspaceID, models.PermissionItemEdit)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	if !allowed {
+		respondForbidden(w, r)
+		return
+	}
+
+	var req models.IncidentTriggerRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		decoded, ok := decodeJSON[models.IncidentTriggerRequest](w, r)
+		if !ok {
+			return
+		}
+		req = decoded
+	}
+
+	incident, err := h.incidentService.Trigger(itemID, req.PolicyID, req.Urgency, "manual")
+	if err != nil {
+		switch {
+		case errors.Is(err, services.ErrIncidentItemTeamRequired), errors.Is(err, services.ErrIncidentPolicyUnknown):
+			respondValidationError(w, r, err.Error())
+		case errors.Is(err, services.ErrIncidentAlreadyOpen):
+			respondConflict(w, r, err.Error())
+		default:
+			respondInternalError(w, r, err)
+		}
+		return
+	}
+
+	respondJSONCreated(w, incident)
+}
+
+// AcknowledgeIncident records the ack handshake. Gated on responder-ship, not
+// item permission: the 3am responder may have no rights in the item workspace.
 func (h *OnCallHandler) AcknowledgeIncident(w http.ResponseWriter, r *http.Request) {
 	user, ok := RequireAuth(w, r)
 	if !ok {
 		return
 	}
 
-	id, ok := h.resolveIncidentForManage(w, r, "id")
+	incident, ok := h.itemIncident(w, r)
 	if !ok {
 		return
 	}
+	if !h.requireResponderShip(w, r, user, incident) {
+		return
+	}
 
-	if err := h.onCallService.AcknowledgeIncident(id, user.ID); err != nil {
+	if err := h.incidentService.Acknowledge(incident.ID, user.ID); err != nil {
+		if errors.Is(err, services.ErrIncidentResolved) || errors.Is(err, services.ErrIncidentConflict) {
+			respondConflict(w, r, err.Error())
+			return
+		}
 		respondInternalError(w, r, err)
 		return
 	}
 
-	respondJSONOK(w, map[string]string{"status": "acknowledged"})
+	respondJSONOK(w, h.reloadItemIncident(incident))
 }
 
-// ResolveIncident marks an incident as resolved.
+// UnacknowledgeIncident returns an acknowledged incident to the triggered state.
+func (h *OnCallHandler) UnacknowledgeIncident(w http.ResponseWriter, r *http.Request) {
+	user, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	incident, ok := h.itemIncident(w, r)
+	if !ok {
+		return
+	}
+	if !h.requireResponderShip(w, r, user, incident) {
+		return
+	}
+
+	if err := h.incidentService.Unacknowledge(incident.ID); err != nil {
+		if errors.Is(err, services.ErrIncidentResolved) || errors.Is(err, services.ErrIncidentConflict) || errors.Is(err, services.ErrIncidentNotAcknowledged) {
+			respondConflict(w, r, err.Error())
+			return
+		}
+		respondInternalError(w, r, err)
+		return
+	}
+
+	respondJSONOK(w, h.reloadItemIncident(incident))
+}
+
+// ResolveIncident ends the incident. It does not complete the item.
 func (h *OnCallHandler) ResolveIncident(w http.ResponseWriter, r *http.Request) {
 	user, ok := RequireAuth(w, r)
 	if !ok {
 		return
 	}
 
-	id, ok := h.resolveIncidentForManage(w, r, "id")
+	incident, ok := h.itemIncident(w, r)
 	if !ok {
 		return
 	}
+	if !h.requireResponderShip(w, r, user, incident) {
+		return
+	}
 
-	if err := h.onCallService.ResolveIncident(id, user.ID); err != nil {
+	if err := h.incidentService.Resolve(incident.ID, user.ID); err != nil {
 		respondInternalError(w, r, err)
 		return
 	}
 
-	respondJSONOK(w, map[string]string{"status": "resolved"})
+	respondJSONOK(w, h.reloadItemIncident(incident))
+}
+
+// itemIncident loads the incident attached to the {id} item path parameter.
+func (h *OnCallHandler) itemIncident(w http.ResponseWriter, r *http.Request) (*models.Incident, bool) {
+	itemID, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return nil, false
+	}
+	incident, err := h.onCallRepo.GetIncidentForItem(itemID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			respondNotFound(w, r, "Incident")
+			return nil, false
+		}
+		respondInternalError(w, r, err)
+		return nil, false
+	}
+	return incident, true
+}
+
+// reloadItemIncident re-reads an incident after a mutation so the response
+// carries the updated ack/resolve actors. Write failures only drop the
+// enrichment; the status change itself already committed.
+func (h *OnCallHandler) reloadItemIncident(incident *models.Incident) *models.Incident {
+	updated, err := h.onCallRepo.GetIncidentByID(incident.ID)
+	if err != nil {
+		return incident
+	}
+	return updated
+}
+
+// canViewIncidentItem permits workspace viewers or responders to read an item's
+// incident.
+func (h *OnCallHandler) canViewIncidentItem(userID int, incident *models.Incident) (bool, error) {
+	allowed, err := h.permissionService.HasWorkspacePermission(userID, incident.WorkspaceID, models.PermissionItemView)
+	if err != nil || allowed {
+		return allowed, err
+	}
+	if incident.TeamID == nil {
+		return false, nil
+	}
+	return h.hasTeamOnCallViewAccess(userID, *incident.TeamID)
+}
+
+// requireResponderShip enforces that the caller can respond to the incident:
+// a member or admin of the incident's team, or a global team manager. It is
+// deliberately independent of item workspace permission.
+func (h *OnCallHandler) requireResponderShip(w http.ResponseWriter, r *http.Request, user *models.User, incident *models.Incident) bool {
+	if incident.TeamID == nil {
+		respondForbidden(w, r)
+		return false
+	}
+	allowed, err := h.hasTeamOnCallViewAccess(user.ID, *incident.TeamID)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return false
+	}
+	if !allowed {
+		respondForbidden(w, r)
+		return false
+	}
+	return true
 }

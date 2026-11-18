@@ -1,6 +1,9 @@
 <script>
+  import { createOwnedPopup } from '../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
   import { createPopover, melt } from '@melt-ui/svelte';
-  import { ChevronDown, Check } from '@lucide/svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Check from '@lucide/svelte/icons/check';
   import { t } from '../stores/i18n.svelte.js';
   import { getVisibleColor } from '../utils/colorUtils.js';
   import Input from '../components/Input.svelte';
@@ -37,6 +40,9 @@
       flip: true
     },
     portal: 'body',
+    disableFocusTrap: ownedPopup.withinModal,
+    openFocus: ownedPopup.withinModal ? null : undefined,
+    closeFocus: ownedPopup.withinModal ? null : undefined,
     forceVisible: true
   });
 
@@ -44,6 +50,12 @@
   let highlightedIndex = $state(0);
   let inputElement = $state(null);
   let listRef = $state(null);
+  let triggerRef = $state(null);
+
+  // Render cap (WI-1445): mount at most maxVisibleOptions rows and hint to
+  // narrow the search. ArrowDown past the end of the slice reveals more.
+  let maxVisibleOptions = 100;
+  let revealedCount = $state(maxVisibleOptions);
 
   // Derive display value from current value
   let selectedItem = $derived(
@@ -65,22 +77,33 @@
     );
   });
 
+  const visibleItems = $derived(filteredItems.slice(0, revealedCount));
+  const hiddenItemCount = $derived(filteredItems.length - visibleItems.length);
+
+  // New filter results collapse the reveal window back to the first page.
+  $effect(() => {
+    void filteredItems;
+    revealedCount = maxVisibleOptions;
+  });
+
   // Focus input when popover opens, reset state
   $effect(() => {
     if ($open) {
       searchTerm = '';
       highlightedIndex = 0;
       if (searchable) {
-        setTimeout(() => inputElement?.focus(), 50);
+        const timer = setTimeout(() => inputElement?.focus({ preventScroll: true }), 50);
+        return () => clearTimeout(timer);
       } else {
-        setTimeout(() => listRef?.focus(), 50);
+        const timer = setTimeout(() => listRef?.focus({ preventScroll: true }), 50);
+        return () => clearTimeout(timer);
       }
     }
   });
 
-  // Reset highlighted index when filtered items change
+  // Reset highlighted index when visible items change
   $effect(() => {
-    const len = filteredItems.length;
+    const len = visibleItems.length;
     if (highlightedIndex >= len) {
       highlightedIndex = Math.max(0, len - 1);
     }
@@ -88,7 +111,7 @@
 
   // Scroll highlighted item into view
   $effect(() => {
-    if ($open && listRef && filteredItems.length > 0) {
+    if ($open && listRef && visibleItems.length > 0) {
       const highlightedEl = listRef.children[highlightedIndex];
       if (highlightedEl) {
         highlightedEl.scrollIntoView({ block: 'nearest' });
@@ -96,9 +119,7 @@
     }
   });
 
-  // Melt restores focus to the trigger after closing. Let that single delayed
-  // focus operation own the hand-off: focusing here as well creates a race
-  // where a fast Tab reaches the next control before Melt moves focus back.
+  // The modal scope owns restoration inside dialogs; Melt handles standalone use.
   function closePicker() {
     $open = false;
   }
@@ -110,12 +131,14 @@
   }
 
   function handleKeyDown(e) {
-    const total = filteredItems.length;
+    // A closed picker owns no keys. Consuming Escape here (preventDefault +
+    // stopPropagation) would trap an enclosing dialog that only closes on an
+    // unprevented Escape.
+    if (!$open) return;
 
-    // Tab is intentionally left to native handling: when closed it moves to the
-    // next field (no trap, WI-445); when open the user selects with Enter rather
-    // than tabbing out. Melt restores focus to the trigger on select/Escape;
-    // Tab itself is not intercepted.
+    const total = visibleItems.length;
+
+    // The modal scope coordinates Tab across the owned popup and trigger.
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -123,12 +146,15 @@
       return;
     }
 
-    if (!$open || total === 0) return;
+    if (total === 0) return;
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
-      highlightedIndex = (highlightedIndex + 1) % total;
+      if (highlightedIndex === total - 1 && hiddenItemCount > 0) {
+        revealedCount += maxVisibleOptions;
+      }
+      highlightedIndex = (highlightedIndex + 1) % visibleItems.length;
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
@@ -137,7 +163,7 @@
       e.preventDefault();
       e.stopPropagation();
       if (highlightedIndex >= 0 && highlightedIndex < total) {
-        handleSelect(filteredItems[highlightedIndex]);
+        handleSelect(visibleItems[highlightedIndex]);
       }
     }
   }
@@ -145,6 +171,7 @@
 
 <!-- Chip Trigger Button -->
 <button
+  bind:this={triggerRef}
   use:melt={$trigger}
   {disabled}
   data-testid={testId}
@@ -174,7 +201,7 @@
   {#if colorDot}
     <div class="w-2 h-2 rounded-full flex-shrink-0" style="background-color: {getVisibleColor(colorDot)};"></div>
   {/if}
-  <span class="truncate max-w-[120px]">
+  <span class="truncate max-w-[120px]" dir="auto">
     {displayValue || placeholder}
   </span>
   <ChevronDown size={12} style="color: var(--ds-text-subtle); flex-shrink: 0;" />
@@ -184,6 +211,7 @@
 {#if $open}
   <div
     use:melt={$content}
+    use:ownedPopup={{ trigger: () => triggerRef, close: closePicker, keepTabStops: false }}
     data-testid={testId ? `${testId}-dropdown` : undefined}
     class="z-[70] rounded-lg shadow-lg flex flex-col overflow-hidden"
     style="
@@ -219,12 +247,12 @@
       onkeydown={handleKeyDown}
       style="outline: none;"
     >
-      {#if filteredItems.length === 0}
+      {#if visibleItems.length === 0}
         <div class="p-4 text-center text-sm" style="color: var(--ds-text-subtle);">
           {t('pickers.noItemsFound')}
         </div>
       {:else}
-        {#each filteredItems as item, index (getValue(item))}
+        {#each visibleItems as item, index (getValue(item))}
           {@const itemValue = getValue(item)}
           {@const isSelected = itemValue === value}
           {@const isHighlighted = highlightedIndex === index}
@@ -245,7 +273,7 @@
               {#if itemSnippet}
                 {@render itemSnippet({ item, isSelected })}
               {:else}
-                <span class="truncate">{getLabel(item)}</span>
+                <span class="truncate" dir="auto">{getLabel(item)}</span>
               {/if}
             </div>
             {#if isSelected}
@@ -253,6 +281,11 @@
             {/if}
           </button>
         {/each}
+        {#if hiddenItemCount > 0}
+          <div data-testid="picker-more-hint" class="px-3 py-2 text-xs text-center" style="color: var(--ds-text-subtle);">
+            {t('pickers.showingOfTotal', { shown: visibleItems.length, total: filteredItems.length })}
+          </div>
+        {/if}
       {/if}
     </div>
   </div>

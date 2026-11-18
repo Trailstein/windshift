@@ -1,5 +1,5 @@
 <script>
-  import { api } from '../api.js';
+  import { onCallSchedules } from '../api/oncall.js';
   import { t } from '../stores/i18n.svelte.js';
   import { errorToast, successToast } from '../stores/toasts.svelte.js';
   import Modal from '../dialogs/Modal.svelte';
@@ -48,7 +48,7 @@
     }
     busy = true;
     try {
-      await api.onCallSchedules.createOverride(scheduleId, {
+      await onCallSchedules.createOverride(scheduleId, {
         user_id: formData.user_id,
         override_user_id: formData.override_user_id,
         start_time: toRFC3339(formData.start_time),
@@ -92,13 +92,13 @@
       <label for="override-start" class="block text-sm font-medium" style="color: var(--ds-text)">
         {t('teams.oncall.startTime')}
       </label>
-      <Input id="override-start" type="datetime-local" bind:value={formData.start_time} required />
+      <Input id="override-start" dataTestid="override-start" type="datetime-local" bind:value={formData.start_time} required />
     </div>
     <div>
       <label for="override-end" class="block text-sm font-medium" style="color: var(--ds-text)">
         {t('teams.oncall.endTime')}
       </label>
-      <Input id="override-end" type="datetime-local" bind:value={formData.end_time} required />
+      <Input id="override-end" dataTestid="override-end" type="datetime-local" bind:value={formData.end_time} required />
     </div>
     <div>
       <label for="override-reason" class="block text-sm font-medium" style="color: var(--ds-text)">

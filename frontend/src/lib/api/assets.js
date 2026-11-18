@@ -21,6 +21,13 @@ export const assetSets = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+  // Portal exposure (set administrators only)
+  getPortalAccess: (id) => fetchV2Data(`/asset-sets/${id}/portal-access`),
+  setPortalAccess: (id, enabled) =>
+    fetchV2Data(`/asset-sets/${id}/portal-access`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
 };
 
 export const assetRoles = {
@@ -102,7 +109,8 @@ export const assets = {
 };
 
 export const itemLinkedAssets = {
-  get: (itemId) => fetchV2Data(`/items/${itemId}/linked-assets`),
+  get: (itemId, requestOptions = {}) =>
+    fetchV2Data(`/items/${itemId}/linked-assets`, requestOptions),
 };
 
 export const assetImport = {

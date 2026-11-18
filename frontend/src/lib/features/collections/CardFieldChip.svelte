@@ -1,16 +1,20 @@
 <script>
-  import { CalendarDays, Clock, CornerLeftUp } from '@lucide/svelte';
+  import CalendarDays from '@lucide/svelte/icons/calendar-days';
+  import Clock from '@lucide/svelte/icons/clock';
+  import ParentChip from '../../components/ParentChip.svelte';
   import Chip from '../../components/Chip.svelte';
   import { formatDate, formatDateOnly, formatDateShort, formatStatusAge } from '../../utils/dateFormatter.js';
   import { resolveOptionLabel, resolveOptionLabels } from '../../utils/optionUtils.js';
   import { durationToString } from '../../utils/timeUtils.js';
   import { booleanCustomFieldChecked, isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
   import { t } from '../../stores/i18n.svelte.js';
+  import { objectDisplayName } from '../../utils/systemLabels.js';
 
   // Renders the chip(s) for a single configured board card field. Centralising
   // this here keeps the board configuration surface (CARD_SELECTABLE_FIELDS) and
-  // the on-card rendering from drifting apart — every selectable field should
-  // have a branch below.
+  // the on-card rendering from drifting apart — every selectable field rendered
+  // in the chip row has a branch below. Footer fields (due_date, sla) are
+  // filtered out by BoardItemCard and rendered there instead.
   let {
     cardField,
     item,
@@ -74,7 +78,7 @@
     {@const prio = priorities.find(p => p.id === item.priority_id)}
     {#if prio}
       <Chip appearance="metadata" dotColor={prio.color} title="Priority">
-        {prio.name}
+        {objectDisplayName(prio, 'priority')}
       </Chip>
     {/if}
   {:else if cardField.field_identifier === 'due_date' && item.due_date}
@@ -125,7 +129,7 @@
     {@const st = statuses.find(s => s.id === item.status_id)}
     {#if st}
       <Chip appearance="metadata" dotColor={st.color || st.category_color || '#6b7280'} title="Status">
-        {st.name}
+        {objectDisplayName(st, 'status')}
       </Chip>
     {/if}
   {:else if cardField.field_identifier === 'created_at' && item.created_at}
@@ -140,22 +144,7 @@
       </Chip>
     {/if}
   {:else if cardField.field_identifier === 'parent' && item.parent_id}
-    {@const parentKey = item.parent_workspace_item_number != null && item.workspace_key
-      ? `${item.workspace_key}-${item.parent_workspace_item_number}`
-      : null}
-    <Chip
-      appearance="metadata"
-      icon={CornerLeftUp}
-      class="max-w-[12rem]"
-      title={item.parent_title || parentKey || 'Parent'}
-    >
-      {#if parentKey}
-        <span class="font-mono flex-shrink-0">{parentKey}</span>
-      {/if}
-      {#if item.parent_title}
-        <span class="truncate">{item.parent_title}</span>
-      {/if}
-    </Chip>
+    <ParentChip {item} maxWidth="12rem" />
   {:else if cardField.field_identifier === 'time_in_status' && item.status_since}
     {@const age = formatStatusAge(item.status_since)}
     {#if age}
@@ -201,6 +190,11 @@
     {:else if customFieldDef.field_type === 'multi_user' && customFieldUserNames.length > 0}
       <Chip appearance="metadata" title={customFieldDef.name}>
         {customFieldUserNames[0]}{#if customFieldUserNames.length > 1} +{customFieldUserNames.length - 1}{/if}
+      </Chip>
+    {:else if customFieldDef.field_type === 'multi_milestone'}
+      {@const milestoneCount = Array.isArray(customFieldValue) ? customFieldValue.length : 0}
+      <Chip appearance="metadata" title={customFieldDef.name}>
+        {milestoneCount} {t('pickers.milestones')}
       </Chip>
     {:else if customFieldDef.field_type === 'url' && String(customFieldValue).trim()}
       <Chip appearance="metadata" title={customFieldValue}>

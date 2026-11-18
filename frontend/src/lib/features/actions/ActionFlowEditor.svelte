@@ -1,33 +1,33 @@
 <script>
-  import { onMount } from 'svelte';
-  import { Pencil, RefreshCw, MessageSquare, Bell, HelpCircle, Database, PlusSquare, Box, Globe, Sparkles, Bot, Milestone, UsersRound, X } from '@lucide/svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import { workspaceConditionOperators } from './conditionOperators.js';
+  import { fetchV2Data } from '../../api/core.js';
+  import { queryLanguage } from '../../api/queryLanguage.js';
+  import { customFields as customFieldsApi } from '../../api/configuration.js';
+  import { assetSets as assetSetsApi, assetTypes as assetTypesApi, assetCategories as assetCategoriesApi, assetStatuses as assetStatusesApi } from '../../api/assets.js';
+  import { completionFieldToFilterField } from '../../utils/qlCompletion.js';
+  import PlaceholderFieldLabel from './PlaceholderFieldLabel.svelte';
+  import X from '@lucide/svelte/icons/x';
   import { toHotkeyString, getShortcutDisplay } from '../../utils/keyboardShortcuts.js';
-  import { api } from '../../api.js';
+  import { actionCapabilities } from '../../api/ai.js';
+  import { actions } from '../../api/actions.js';
+  import { milestones as milestonesApi } from '../../api/planning.js';
+  import { teams as teamsApi } from '../../api/teams.js';
+  import { cannedResponses as cannedResponsesApi, itemTypes as itemTypesApi, linkTypes as linkTypesApi } from '../../api/configuration.js';
+  import { statusCategories as statusCategoriesApi } from '../../api/workflows.js';
+  import { getAssignableUsers } from '../../api/users.js';
+  import { labels } from '../../api/misc.js';
   import FieldSelector from '../../pickers/FieldSelector.svelte';
   import MilestoneCombobox from '../../pickers/MilestoneCombobox.svelte';
-  import TriggerNode from './nodes/TriggerNode.svelte';
-  import SetFieldNode from './nodes/SetFieldNode.svelte';
-  import SetStatusNode from './nodes/SetStatusNode.svelte';
-  import AddCommentNode from './nodes/AddCommentNode.svelte';
-  import NotifyUserNode from './nodes/NotifyUserNode.svelte';
-  import ConditionNode from './nodes/ConditionNode.svelte';
-  import UpdateAssetNode from './nodes/UpdateAssetNode.svelte';
-  import CreateAssetNode from './nodes/CreateAssetNode.svelte';
-  import RelatedItemsNode from './nodes/RelatedItemsNode.svelte';
-  import TransitionItemNode from './nodes/TransitionItemNode.svelte';
-  import RoundRobinAssignNode from './nodes/RoundRobinAssignNode.svelte';
-  import ContainerRunNode from './nodes/ContainerRunNode.svelte';
-  import HTTPRequestNode from './nodes/HTTPRequestNode.svelte';
-  import AIExtractNode from './nodes/AIExtractNode.svelte';
-  import AIAgentNode from './nodes/AIAgentNode.svelte';
-  import CreateMilestoneNode from './nodes/CreateMilestoneNode.svelte';
+  import { actionNodeDefinitions, nodePresentation, triggerLabel, minimapNodeColor, minimapNodeStroke } from './shared/actionNodeDefinitions.js';
   import CreateMilestoneConfigPanel from './CreateMilestoneConfigPanel.svelte';
+  import ScriptConfigPanel from './ScriptConfigPanel.svelte';
   import UpdateAssetConfigPanel from './UpdateAssetConfigPanel.svelte';
   import CreateAssetConfigPanel from './CreateAssetConfigPanel.svelte';
   import PlaceholderReferenceModal from './PlaceholderReferenceModal.svelte';
   import BaseActionFlowEditor from './shared/BaseActionFlowEditor.svelte';
   import HttpHeadersEditor from './shared/HttpHeadersEditor.svelte';
-  import { getFieldSelectorValue, backendFieldName, standardFieldTypes, collectOutputFields, isValidOutputFieldName } from './shared/fieldNameMapping.js';
+  import { getFieldSelectorValue, backendFieldName, standardFieldTypes, collectOutputFields, isValidOutputFieldName, conditionFieldScope, stripConditionScope, scopeConditionFieldName } from './shared/fieldNameMapping.js';
   import { t } from '../../stores/i18n.svelte.js';
   import Checkbox from '../../components/Checkbox.svelte';
   import Input from '../../components/Input.svelte';
@@ -36,24 +36,127 @@
   import UserPicker from '../../pickers/UserPicker.svelte';
   import RolePicker from '../../pickers/RolePicker.svelte';
   import { actionFlowStore } from '../../stores/actionFlowStore.svelte.js';
-  import { permissionStore } from '../../stores';
+  import { permissionStore } from '../../stores/permissions.svelte.js';
   import { agentRuns } from '../../stores/agentRuns.svelte.js';
   import { infoToast } from '../../stores/toasts.svelte.js';
 
   let {
     action,
     statuses = [],
+    statusesState = 'ready',
     onSave,
     onCancel
   } = $props();
 
   let showPlaceholderModal = $state(false);
-  let milestones = $state([]);
-  let teams = $state([]);
-  let linkTypes = $state([]);
-  let itemTypes = $state([]);
-  let statusCategories = $state([]);
-  let assignableUsers = $state([]);
+  const idleLookup = { items: [], state: 'idle' };
+  let lookups = $state({});
+  const lookup = (key) => lookups[key] ?? idleLookup;
+  let milestones = $derived(lookup('milestones').items);
+  let teams = $derived(lookup('teams').items);
+  let linkTypes = $derived(lookup('linkTypes').items);
+  let itemTypes = $derived(lookup('itemTypes').items);
+  let statusCategories = $derived(lookup('statusCategories').items);
+  let assignableUsers = $derived(lookup('users').items);
+  let cannedResponses = $derived(lookup('cannedResponses').items.filter((response) => response.is_active !== false));
+  let workspaceLabels = $derived(lookup('labels').items);
+  let assetSets = $state({ items: [], state: 'idle' });
+  let assetReferenceFields = $state({ items: [], state: 'idle' });
+  let assetDestinations = $state({});
+  let assetFieldsByType = $state({});
+  const assetSetRequests = new Map();
+  const assetFieldRequests = new Map();
+  let hasAssetNodes = $derived(actionFlowStore.nodes.some((node) => ['create_asset', 'update_asset'].includes(node.type)));
+  let hasAssetUpdates = $derived(actionFlowStore.nodes.some((node) => node.type === 'update_asset'));
+  let hasRunnerPools = $derived(actionFlowStore.nodes.some((node) => node.type === 'container_run' && node.data?.config?.pool_capability_id));
+  let runnerPools = $state({ items: [], state: 'idle' });
+
+  function sourceAssetSet(config) {
+    if (!config?.source_field_id) return config?.asset_set_id || 0;
+    const source = assetReferenceFields.items.find((field) => String(field.id) === String(config?.source_field_id) || field.field_name === config?.source_field_id);
+    return config?.asset_set_id || source?.field_config?.asset_set_id || 0;
+  }
+  let assetScopes = $derived(actionFlowStore.nodes.filter((node) => ['create_asset', 'update_asset'].includes(node.type))
+    .map((node) => ({ setId: sourceAssetSet(node.data?.config), typeId: node.data?.config?.asset_type_id || 0 })));
+  let assetSetKeys = $derived([...new Set(assetScopes.map((scope) => scope.setId).filter(Boolean))].sort((a, b) => a - b).join(','));
+
+  onDestroy(() => { assetSetRequests.clear(); assetFieldRequests.clear(); });
+
+  $effect(() => {
+    if (!hasAssetNodes) { assetSets = { items: [], state: 'idle' }; return; }
+    let active = true;
+    assetSets = { items: [], state: 'loading' };
+    assetSetsApi.getAll().then((items) => { if (active) assetSets = { items: items || [], state: 'ready' }; })
+      .catch(() => { if (active) assetSets = { items: [], state: 'error' }; });
+    return () => { active = false; };
+  });
+  $effect(() => {
+    if (!hasAssetUpdates) { assetReferenceFields = { items: [], state: 'idle' }; return; }
+    let active = true;
+    assetReferenceFields = { items: [], state: 'loading' };
+    customFieldsApi.getAll().then((items) => { if (active) assetReferenceFields = { items: items || [], state: 'ready' }; })
+      .catch(() => { if (active) assetReferenceFields = { items: [], state: 'error' }; });
+    return () => { active = false; };
+  });
+  $effect(() => {
+    const workspaceId = action?.workspace_id;
+    if (!hasRunnerPools || !workspaceId) { runnerPools = { items: [], state: 'idle' }; return; }
+    let active = true;
+    runnerPools = { items: [], state: 'loading' };
+    actionCapabilities.getForWorkspace(workspaceId, 'runner_pool').then((items) => { if (active) runnerPools = { items: items || [], state: 'ready' }; })
+      .catch(() => { if (active) runnerPools = { items: [], state: 'error' }; });
+    return () => { active = false; };
+  });
+
+  $effect(() => {
+    const keys = assetSetKeys ? assetSetKeys.split(',') : [];
+    untrack(() => {
+      for (const key of assetSetRequests.keys()) if (!keys.includes(key)) assetSetRequests.delete(key);
+      assetDestinations = Object.fromEntries(Object.entries(assetDestinations).filter(([key]) => keys.includes(key)));
+      for (const key of keys) {
+        if (assetSetRequests.has(key)) continue;
+        const token = Symbol(key);
+        assetSetRequests.set(key, token);
+        assetDestinations[key] = {
+          types: { items: [], state: 'loading' }, categories: { items: [], state: 'loading' }, statuses: { items: [], state: 'loading' },
+        };
+        const requests = { types: () => assetTypesApi.getAll(key), categories: () => assetCategoriesApi.getAll(key), statuses: () => assetStatusesApi.getAll(key) };
+        for (const [kind, request] of Object.entries(requests)) {
+          request().then((items) => {
+            if (assetSetRequests.get(key) === token) assetDestinations[key][kind] = { items: items || [], state: 'ready' };
+          }).catch(() => {
+            if (assetSetRequests.get(key) === token) assetDestinations[key][kind] = { items: [], state: 'error' };
+          });
+        }
+      }
+    });
+  });
+
+  $effect(() => {
+    const scopes = assetScopes.filter((scope) => scope.setId && scope.typeId).map((scope) => ({
+      ...scope, key: `${scope.setId}:${scope.typeId}`, taxonomy: assetDestinations[String(scope.setId)]?.types,
+    }));
+    untrack(() => {
+      const keys = scopes.map((scope) => scope.key);
+      for (const key of assetFieldRequests.keys()) if (!keys.includes(key)) assetFieldRequests.delete(key);
+      assetFieldsByType = Object.fromEntries(Object.entries(assetFieldsByType).filter(([key]) => keys.includes(key)));
+      for (const { key, typeId, taxonomy } of scopes) {
+        if (assetFieldRequests.has(key)) continue;
+        if (!taxonomy || taxonomy.state === 'loading') { assetFieldsByType[key] = { items: [], state: 'loading' }; continue; }
+        if (taxonomy.state !== 'ready' || !taxonomy.items.some((type) => String(type.id) === String(typeId))) {
+          assetFieldsByType[key] = { items: [], state: 'error' }; continue;
+        }
+        const token = Symbol(key);
+        assetFieldRequests.set(key, token);
+        assetFieldsByType[key] = { items: [], state: 'loading' };
+        assetTypesApi.getFields(typeId).then((items) => {
+          if (assetFieldRequests.get(key) === token) assetFieldsByType[key] = { items: items || [], state: 'ready' };
+        }).catch(() => {
+          if (assetFieldRequests.get(key) === token) assetFieldsByType[key] = { items: [], state: 'error' };
+        });
+      }
+    });
+  });
 
   // Actor override: null means the action runs under the triggering user's
   // permissions. Only users with the global action.set_actor permission can
@@ -81,240 +184,72 @@
     allowedRoleIds = [...roleIDs];
   });
 
-  const nodeTypes = {
-    trigger: TriggerNode,
-    set_field: SetFieldNode,
-    set_status: SetStatusNode,
-    add_comment: AddCommentNode,
-    notify_user: NotifyUserNode,
-    condition: ConditionNode,
-    update_asset: UpdateAssetNode,
-    create_asset: CreateAssetNode,
-    related_items: RelatedItemsNode,
-    transition_item: TransitionItemNode,
-    round_robin_assign: RoundRobinAssignNode,
-    container_run: ContainerRunNode,
-    http_request: HTTPRequestNode,
-    ai_extract: AIExtractNode,
-    ai_agent: AIAgentNode,
-    create_milestone: CreateMilestoneNode,
-  };
+  let catalog = $state(null);
+  let nodePalette = $derived((catalog?.nodes ?? [])
+    .filter((node) => node.type !== 'trigger' && Object.hasOwn(actionNodeDefinitions, node.type))
+    .map((node) => ({ type: node.type, ...nodePresentation(node.type, t, node.label) })));
+  let triggerTypes = $derived((catalog?.triggers ?? [])
+    .map((trigger) => ({ value: trigger.type, label: triggerLabel(trigger.type, t, trigger.label) })));
 
-  // Mirror each node's accentColor in the minimap so the overview reflects
-  // the canvas colour coding instead of rendering every node the same grey.
-  const nodeTypeAccents = {
-    trigger: 'amber',
-    set_field: 'purple',
-    set_status: 'teal',
-    add_comment: 'orange',
-    notify_user: 'magenta',
-    condition: 'yellow',
-    update_asset: 'teal',
-    create_asset: 'green',
-    related_items: 'indigo',
-    transition_item: 'teal',
-    round_robin_assign: 'magenta',
-    container_run: 'blue',
-    http_request: 'cyan',
-    ai_extract: 'purple',
-    ai_agent: 'magenta',
-    create_milestone: 'green',
-  };
-
-  function minimapNodeColor(node) {
-    const accent = nodeTypeAccents[node.type];
-    if (!accent) return 'var(--ds-accent-gray-subtle, #94a3b8)';
-    return `var(--ds-accent-${accent}-subtle)`;
+  function getEditorData() {
+    return {
+      domain: 'workspace', workspaceId: action?.workspace_id,
+      statuses: { items: statuses, state: statusesState },
+      teams: lookup('teams'), linkTypes: lookup('linkTypes'), itemTypes: lookup('itemTypes'),
+      users: lookup('users'), cannedResponses: lookup('cannedResponses'), labels: lookup('labels'),
+      customFields: lookup('customFields'), milestones: lookup('milestones'), roles: lookup('roles'),
+      assetSets, assetDestinations, assetFieldsByType, assetReferenceFields, sourceAssetSet,
+      capabilitiesByType: { docker_environment: lookup('docker_environment'), http_client: lookup('http_client'), llm_connection: lookup('llm_connection'), runner_pool: runnerPools },
+      allowedRoleIds,
+      nodeLabels: Object.fromEntries((catalog?.nodes ?? []).map((node) => [node.type, node.label])),
+    };
   }
 
-  function minimapNodeStroke(node) {
-    const accent = nodeTypeAccents[node.type];
-    if (!accent) return 'var(--ds-border, #64748b)';
-    return `var(--ds-accent-${accent})`;
-  }
-
-  // Map node types to lucide icons (icons stay client-side; everything else
-  // about the palette comes from the server-provided catalog so adding a new
-  // node type only requires registering it in internal/services/actioncatalog
-  // and rebuilding — the editor picks it up automatically). Types missing
-  // from this map render with the trigger icon as a neutral fallback.
-  const typeIcons = {
-    set_field: Pencil,
-    set_status: RefreshCw,
-    add_comment: MessageSquare,
-    notify_user: Bell,
-    condition: HelpCircle,
-    update_asset: Database,
-    create_asset: PlusSquare,
-    http_request: Globe,
-    container_run: Box,
-    ai_extract: Sparkles,
-    ai_agent: Bot,
-    transition_item: RefreshCw,
-    related_items: RefreshCw,
-    round_robin_assign: UsersRound,
-    create_milestone: Milestone,
-  };
-
-  // i18n keys for node types. When a type isn't in this map, the palette
-  // falls back to the server-provided label string (English). New node types
-  // can ship as catalog-only entries; translations land here in a follow-up.
-  const typeI18nKeys = {
-    set_field: 'actions.nodes.setField',
-    set_status: 'actions.nodes.setStatus',
-    add_comment: 'actions.nodes.addComment',
-    notify_user: 'actions.nodes.notifyUser',
-    condition: 'actions.nodes.condition',
-    update_asset: 'actions.nodes.updateAsset',
-    create_asset: 'actions.nodes.createAsset',
-    http_request: 'actions.nodes.httpRequest',
-    container_run: 'actions.nodes.containerRun',
-    ai_extract: 'actions.nodes.aiExtract',
-    ai_agent: 'actions.nodes.aiAgent',
-    transition_item: 'actions.nodes.transitionItem',
-    related_items: 'actions.nodes.relatedItems',
-    round_robin_assign: 'actions.nodes.roundRobinAssign',
-  };
-
-  // nodePalette is built from the catalog response on mount. Trigger nodes
-  // are filtered out (they're created implicitly by the editor) along with
-  // any type the editor doesn't yet have a custom Svelte node component for.
-  let nodePalette = $state([]);
-  let triggerTypes = $state([]);
-
-  function buildPaletteFromCatalog(catalog) {
-    nodePalette = (catalog?.nodes ?? [])
-      .filter((n) => n.type !== 'trigger' && nodeTypes[n.type])
-      .map((n) => ({
-        type: n.type,
-        label: typeI18nKeys[n.type] ? t(typeI18nKeys[n.type]) : n.label,
-        icon: typeIcons[n.type] ?? Pencil,
-      }));
-    triggerTypes = (catalog?.triggers ?? []).map((tr) => ({
-      value: tr.type,
-      label: triggerI18nKey(tr.type) ? t(triggerI18nKey(tr.type)) : tr.label,
-    }));
-  }
-
-  function triggerI18nKey(triggerType) {
-    switch (triggerType) {
-      case 'status_transition': return 'actions.trigger.statusTransition';
-      case 'item_created': return 'actions.trigger.itemCreated';
-      case 'item_updated': return 'actions.trigger.itemUpdated';
-      case 'item_linked': return 'actions.trigger.itemLinked';
-      case 'manual': return 'actions.trigger.manual';
-      default: return null;
+  $effect(() => {
+    const workspaceId = action?.workspace_id;
+    let active = true;
+    catalog = null;
+    lookups = {};
+    if (!workspaceId) return;
+    actions.getCatalog(workspaceId).then((result) => {
+      if (active) catalog = result;
+    }).catch(() => {});
+    // These collections also feed the existing pickers; never retry a denial elsewhere.
+    const requests = {
+      milestones: () => milestonesApi.getAll({ workspace_id: workspaceId, include_global: true }),
+      teams: () => teamsApi.getAll(), linkTypes: () => linkTypesApi.getAll(),
+      itemTypes: () => itemTypesApi.getAll({ workspace_id: workspaceId }),
+      statusCategories: () => statusCategoriesApi.getAll(),
+      users: () => getAssignableUsers(workspaceId),
+      cannedResponses: () => cannedResponsesApi.getAll(workspaceId, true),
+      labels: () => labels.getAll(workspaceId),
+      roles: () => fetchV2Data('/workspace-roles'),
+      customFields: async () => (await queryLanguage.getCatalog())?.fields
+        ?.filter((field) => /^cfid_\d+$/i.test(field.name)).map(completionFieldToFilterField) || [],
+      docker_environment: () => actionCapabilities.getForWorkspace(workspaceId, 'docker_environment'),
+      http_client: () => actionCapabilities.getForWorkspace(workspaceId, 'http_client'),
+      llm_connection: () => actionCapabilities.getForWorkspace(workspaceId, 'llm_connection'),
+    };
+    lookups = Object.fromEntries(Object.keys(requests).map((key) => [key, { items: [], state: 'loading' }]));
+    for (const [key, request] of Object.entries(requests)) {
+      request().then((items) => {
+        if (active) lookups[key] = { items: items || [], state: 'ready' };
+      }).catch(() => {
+        if (active) lookups[key] = { items: [], state: 'error' };
+      });
     }
-  }
-
-  // Workspace-scoped capability lists for the picker. Loaded once per
-  // capability type when the editor mounts, then reused as the user clicks
-  // through capability-consuming nodes.
-  let capabilitiesByType = $state({
-    docker_environment: [],
-    http_client: [],
-    llm_connection: [],
+    return () => { active = false; };
   });
 
-  async function loadCapabilities(type) {
-    if (!action?.workspace_id) return;
-    try {
-      const list = await api.actionCapabilities.getForWorkspace(action.workspace_id, type);
-      capabilitiesByType[type] = list || [];
-    } catch (err) {
-      console.error(`Failed to load ${type} capabilities for workspace`, err);
-    }
-  }
-
-  async function loadCatalog() {
-    if (!action?.workspace_id) return;
-    try {
-      const catalog = await api.actions.getCatalog(action.workspace_id);
-      buildPaletteFromCatalog(catalog);
-    } catch (err) {
-      console.error('Failed to load action catalog; palette will be empty', err);
-    }
-  }
-
-  async function loadMilestones() {
-    if (!action?.workspace_id) return;
-    try {
-      milestones = await api.milestones.getAll({ workspace_id: action.workspace_id, include_global: true }) || [];
-    } catch (err) {
-      console.error('Failed to load milestones for action editor', err);
-      milestones = [];
-    }
-  }
-
-  async function loadTeams() {
-    try {
-      teams = await api.teams.getAll() || [];
-    } catch (err) {
-      console.error('Failed to load teams for action editor', err);
-      teams = [];
-    }
-  }
-
-  async function loadLinkTypes() {
-    try {
-      linkTypes = await api.linkTypes.getAll() || [];
-    } catch (err) {
-      console.error('Failed to load link types for action editor', err);
-      linkTypes = [];
-    }
-  }
-
-  async function loadItemTypes() {
-    if (!action?.workspace_id) return;
-    try {
-      itemTypes = await api.itemTypes.getAll({ workspace_id: action.workspace_id }) || [];
-    } catch (err) {
-      console.error('Failed to load item types for action editor', err);
-      itemTypes = [];
-    }
-  }
-
-  async function loadStatusCategories() {
-    try {
-      statusCategories = await api.statusCategories.getAll() || [];
-    } catch (err) {
-      console.error('Failed to load status categories for action editor', err);
-      statusCategories = [];
-    }
-  }
-
-  async function loadAssignableUsers() {
-    if (!action?.workspace_id) return;
-    try {
-      assignableUsers = await api.getAssignableUsers(action.workspace_id) || [];
-    } catch (err) {
-      console.error('Failed to load users for action editor', err);
-      assignableUsers = [];
-    }
-  }
-
   onMount(() => {
-    if (action?.workspace_id) {
-      loadCatalog();
-      loadCapabilities('docker_environment');
-      loadCapabilities('http_client');
-      loadCapabilities('llm_connection');
-      loadMilestones();
-      loadTeams();
-      loadLinkTypes();
-      loadItemTypes();
-      loadStatusCategories();
-      loadAssignableUsers();
-    }
-
     // Live-reload after every AI chat agent run, regardless of tool calls:
     // any agent activity may have touched this action indirectly, so refetch
     // and rehydrate to reflect the latest server state.
     const unsub = agentRuns.subscribe(async () => {
       if (!action?.id) return;
       try {
-        const fresh = await api.actions.get(action.workspace_id, action.id);
-        actionFlowStore.init(fresh, statuses);
+        const fresh = await actions.get(action.workspace_id, action.id);
+        actionFlowStore.init(fresh);
         infoToast(t('actions.aiUpdated', 'Action updated by AI'));
       } catch (err) {
         console.error('Failed to reload action after agent run:', err);
@@ -325,11 +260,20 @@
 
   function capabilityOptions(type) {
     const empty = [{ value: '', label: t('actions.config.selectCapability') }];
-    const list = capabilitiesByType[type] || [];
+    const list = lookup(type).items;
     if (list.length === 0) {
       return [{ value: '', label: t('actions.config.noCapabilitiesForWorkspace') }];
     }
     return empty.concat(list.map((c) => ({ value: String(c.id), label: c.name })));
+  }
+
+  // Toggle a label ID in one of the adjust_labels config lists.
+  function toggleLabelID(store, nodeId, config, field, labelId, checked) {
+    const current = Array.isArray(config?.[field]) ? config[field] : [];
+    const next = checked
+      ? Array.from(new Set([...current, labelId]))
+      : current.filter((id) => id !== labelId);
+    store.updateNodeConfig(nodeId, { [field]: next });
   }
 
   // Block save on invalid or duplicate output field names. doSave() in
@@ -389,6 +333,28 @@
     };
     if (fieldName === 'milestone_ids') updates.value = '[]';
     return updates;
+  }
+
+  // Condition fields can evaluate against the trigger item's parent — the
+  // backend resolver honors a "parent." prefix (GH #267: "transition the
+  // parent when all its children are done").
+  function conditionScope(fieldName) {
+    return conditionFieldScope(fieldName);
+  }
+
+  // Applies the chosen scope while preserving the selected backend field key.
+  function applyConditionScope(fieldName, scope) {
+    return scopeConditionFieldName(fieldName, scope);
+  }
+
+  // Keeps the current scope when a different field is picked.
+  function withConditionScope(currentFieldName, backendName) {
+    return scopeConditionFieldName(backendName, conditionScope(currentFieldName));
+  }
+
+  // Hydrates the condition's field selection with the scope prefix stripped.
+  function getConditionSelectorValue(config) {
+    return getFieldSelectorValue({ ...config, field_name: stripConditionScope(config?.field_name) });
   }
 
   function isMilestoneSetField(config) {
@@ -547,8 +513,7 @@
 <BaseActionFlowEditor
   {action}
   flowStore={actionFlowStore}
-  initArgs={[statuses]}
-  {nodeTypes}
+  {getEditorData}
   {nodePalette}
   {triggerTypes}
   sidebarTitle={t('actions.title')}
@@ -633,7 +598,9 @@
         >
           {t('actions.manualAccess.label')}
         </label>
-        <RolePicker
+      <RolePicker
+        roles={lookup('roles').items}
+        rolesState={lookup('roles').state}
           bind:value={allowedRoleIds}
           id="manual-action-role-selector-input"
           multiple={true}
@@ -683,10 +650,33 @@
         />
       </div>
     {/if}
+    {#if (selectedNode.data?.triggerType || action?.trigger_type) === 'status_loop'}
+      <div>
+        <label for="config-loop-status" class="block text-xs font-medium mb-1">{t('actions.config.loopStatus')}</label>
+        <Select
+          id="config-loop-status"
+          options={[{ value: '', label: t('actions.config.anyStatus') }, ...statuses.map(s => ({ value: s.id, label: s.name }))]}
+          value={selectedNode.data?.config?.to_status_id || ''}
+          onchange={(v) => store.updateNodeConfig(selectedNode.id, { to_status_id: v ? parseInt(v) : null })}
+          size="small"
+        />
+      </div>
+      <div>
+        <label for="config-loop-item-type" class="block text-xs font-medium mb-1">Item type</label>
+        <Select
+          id="config-loop-item-type"
+          options={[{ value: '', label: 'Any item type' }, ...itemTypes.map(it => ({ value: it.id, label: it.name }))]}
+          value={selectedNode.data?.config?.item_type_id || ''}
+          onchange={(v) => store.updateNodeConfig(selectedNode.id, { item_type_id: v ? parseInt(v) : null })}
+          size="small"
+        />
+      </div>
+    {/if}
     {#if (selectedNode.data?.triggerType || action?.trigger_type) === 'item_updated'}
       <div>
         <div class="block text-xs font-medium mb-1">{t('actions.config.triggerField')}</div>
         <FieldSelector
+          customFieldItems={lookup('customFields').items}
           placeholder={t('actions.config.anyField')}
           selectedField={getFieldSelectorValue(selectedNode.data?.config)}
           onSelect={(field) => {
@@ -718,6 +708,38 @@
           onchange={(v) => store.updateNodeConfig(selectedNode.id, { link_type_id: v ? parseInt(v) : null })}
           size="small"
         />
+      </div>
+    {/if}
+    {#if (selectedNode.data?.triggerType || action?.trigger_type) === 'comment_created'}
+      <div>
+        <label for="config-comment-author" class="block text-xs font-medium mb-1">{t('actions.config.commentAuthor')}</label>
+        <Select
+          id="config-comment-author"
+          options={[
+            { value: '', label: t('actions.config.commentAnyAuthor') },
+            { value: 'customer', label: t('actions.config.commentCustomer') },
+            { value: 'agent', label: t('actions.config.commentAgent') },
+          ]}
+          value={selectedNode.data?.config?.from_customer === true ? 'customer' : selectedNode.data?.config?.from_customer === false ? 'agent' : ''}
+          onchange={(v) => store.updateNodeConfig(selectedNode.id, { from_customer: v === '' ? null : v === 'customer' })}
+          size="small"
+        />
+      </div>
+      <p class="text-xs mt-1 sidebar-hints">{t('actions.config.commentPrivacyHint')}</p>
+    {/if}
+    {#if (selectedNode.data?.triggerType || action?.trigger_type) === 'item_inactive'}
+      <div>
+        <label for="config-inactive-hours" class="block text-xs font-medium mb-1">{t('actions.config.inactiveHours')}</label>
+        <Input
+          id="config-inactive-hours"
+          dataTestid="trigger-inactive-hours"
+          type="number"
+          min="1"
+          value={selectedNode.data?.config?.inactive_hours || ''}
+          oninput={(e) => store.updateNodeConfig(selectedNode.id, { inactive_hours: e.currentTarget.value ? parseInt(e.currentTarget.value) : 0 })}
+          placeholder={t('actions.config.inactiveHoursPlaceholder')}
+        />
+        <p class="text-xs mt-1 sidebar-hints">{t('actions.config.inactiveHoursHint')}</p>
       </div>
     {/if}
     <div class="pt-4 border-t cascade-option">
@@ -753,6 +775,7 @@
       <div>
         <label for="config-set-field-name" class="block text-xs font-medium mb-1">{t('actions.config.fieldName')}</label>
         <FieldSelector
+          customFieldItems={lookup('customFields').items}
           selectedField={getFieldSelectorValue(selectedNode.data?.config)}
           excludedFieldIds={['itemType', 'createdAt', 'updatedAt', 'labels']}
           onSelect={(field) => {
@@ -762,16 +785,11 @@
         />
       </div>
       <div>
-        <div class="flex items-center gap-1 mb-1">
-          <label for="config-set-field-value" class="block text-xs font-medium">{t('actions.config.value')}</label>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="config-set-field-value"
+          label={t('actions.config.value')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         {#if isMilestoneSetField(selectedNode.data?.config)}
           <MilestoneCombobox
             value={getSetFieldMilestoneIDs(selectedNode.data?.config)}
@@ -814,16 +832,11 @@
       </div>
     {:else if selectedNode.type === 'add_comment'}
       <div>
-        <div class="flex items-center gap-1 mb-1">
-          <label for="config-comment-content" class="block text-xs font-medium">{t('actions.config.commentContent')}</label>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="config-comment-content"
+          label={t('actions.config.commentContent')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         <Textarea
           id="config-comment-content"
           rows={4}
@@ -842,25 +855,31 @@
     {:else if selectedNode.type === 'condition'}
       <div>
         <label for="config-condition-field" class="block text-xs font-medium mb-1">{t('actions.config.fieldToCheck')}</label>
-        <FieldSelector
-          selectedField={getFieldSelectorValue(selectedNode.data?.config)}
-          onSelect={(field) => store.updateNodeConfig(selectedNode.id, { field_name: backendFieldName(field) })}
-          onClear={() => store.updateNodeConfig(selectedNode.id, { field_name: '' })}
-        />
+        <div class="flex items-center gap-2">
+          <Select
+            id="config-condition-scope"
+            options={[
+              { value: 'item', label: t('actions.config.scopeThisItem') },
+              { value: 'parent', label: t('actions.config.scopeParentItem') }
+            ]}
+            value={conditionScope(selectedNode.data?.config?.field_name)}
+            onchange={(v) => store.updateNodeConfig(selectedNode.id, { field_name: applyConditionScope(selectedNode.data?.config?.field_name || '', v) })}
+            size="small"
+          />
+          <FieldSelector
+            customFieldItems={lookup('customFields').items}
+            selectedField={getConditionSelectorValue(selectedNode.data?.config)}
+            includeAggregates
+            onSelect={(field) => store.updateNodeConfig(selectedNode.id, { field_name: withConditionScope(selectedNode.data?.config?.field_name, backendFieldName(field)) })}
+            onClear={() => store.updateNodeConfig(selectedNode.id, { field_name: '' })}
+          />
+        </div>
       </div>
       <div>
         <label for="config-condition-operator" class="block text-xs font-medium mb-1">{t('actions.config.operator')}</label>
         <Select
           id="config-condition-operator"
-          options={[
-            { value: 'eq', label: t('actions.operators.equals') },
-            { value: 'ne', label: t('actions.operators.notEquals') },
-            { value: 'contains', label: t('actions.operators.contains') },
-            { value: 'gt', label: t('actions.operators.greaterThan') },
-            { value: 'lt', label: t('actions.operators.lessThan') },
-            { value: 'is_empty', label: t('actions.operators.isEmpty') },
-            { value: 'is_not_empty', label: t('actions.operators.isNotEmpty') }
-          ]}
+          options={workspaceConditionOperators(t)}
           value={selectedNode.data?.config?.operator || 'eq'}
           onchange={(v) => store.updateNodeConfig(selectedNode.id, { operator: v })}
           size="small"
@@ -926,16 +945,11 @@
         </div>
       {/if}
       <div>
-        <div class="flex items-center gap-1 mb-1">
-          <label for="config-notify-message" class="block text-xs font-medium">{t('actions.config.notifyMessage')}</label>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="config-notify-message"
+          label={t('actions.config.notifyMessage')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         <Textarea
           id="config-notify-message"
           rows={4}
@@ -957,6 +971,91 @@
       <CreateAssetConfigPanel {selectedNode} flowStore={store} bind:showPlaceholderModal />
     {:else if selectedNode.type === 'create_milestone'}
       <CreateMilestoneConfigPanel {selectedNode} flowStore={store} bind:showPlaceholderModal />
+    {:else if selectedNode.type === 'execute_script'}
+      <ScriptConfigPanel {selectedNode} flowStore={store} />
+    {:else if selectedNode.type === 'notify_customer'}
+      <div>
+        <label for="config-notify-customer-subject" class="block text-xs font-medium mb-1">{t('actions.config.notifySubject')}</label>
+        <Input
+          id="config-notify-customer-subject"
+          dataTestid="notify-customer-subject"
+          type="text"
+          value={selectedNode.data?.config?.subject || ''}
+          oninput={(e) => store.updateNodeConfig(selectedNode.id, { subject: e.currentTarget.value })}
+          placeholder={t('actions.config.notifySubjectPlaceholder')}
+        />
+      </div>
+      <div>
+        <PlaceholderFieldLabel
+          forId="config-notify-customer-message"
+          label={t('actions.config.notifyMessage')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
+        <Textarea
+          id="config-notify-customer-message"
+          data-testid="notify-customer-message"
+          rows={4}
+          value={selectedNode.data?.config?.message || ''}
+          oninput={(e) => store.updateNodeConfig(selectedNode.id, { message: e.currentTarget.value })}
+          placeholder={t('actions.config.notifyPlaceholder')}
+          size="small"
+        />
+      </div>
+      <p class="text-xs sidebar-hints">{t('actions.config.notifyCustomerPrivacyHint')}</p>
+    {:else if selectedNode.type === 'insert_canned_response'}
+      <div>
+        <label for="config-canned-response" class="block text-xs font-medium mb-1">{t('actions.config.cannedResponse')}</label>
+        <Select
+          id="config-canned-response"
+          options={[
+            { value: '', label: t('actions.config.selectCannedResponse') },
+            ...cannedResponses.map((response) => ({
+              value: String(response.id),
+              label: response.is_private ? `${response.name} (${t('actions.config.private')})` : response.name,
+            })),
+          ]}
+          value={selectedNode.data?.config?.canned_response_id ? String(selectedNode.data.config.canned_response_id) : ''}
+          onchange={(v) => store.updateNodeConfig(selectedNode.id, { canned_response_id: v ? parseInt(v) : 0 })}
+          size="small"
+        />
+      </div>
+      <p class="text-xs mt-1 sidebar-hints">{t('actions.config.cannedResponseHint')}</p>
+    {:else if selectedNode.type === 'adjust_labels'}
+      {@const addLabelIDs = selectedNode.data?.config?.add_label_ids || []}
+      {@const removeLabelIDs = selectedNode.data?.config?.remove_label_ids || []}
+      <div>
+        <span class="block text-xs font-medium mb-1">{t('actions.config.addLabels')}</span>
+        {#if workspaceLabels.length === 0}
+          <p class="text-xs sidebar-hints">{t('actions.config.noLabels')}</p>
+        {:else}
+          <div class="flex flex-col gap-1" data-testid="adjust-labels-add">
+            {#each workspaceLabels as label (label.id)}
+              <Checkbox
+                checked={addLabelIDs.includes(label.id)}
+                onchange={(checked) => toggleLabelID(store, selectedNode.id, selectedNode.data?.config, 'add_label_ids', label.id, checked)}
+                label={label.name}
+                dataTestid={`adjust-label-add-${label.id}`}
+                size="small"
+              />
+            {/each}
+          </div>
+        {/if}
+      </div>
+      <div>
+        <span class="block text-xs font-medium mb-1">{t('actions.config.removeLabels')}</span>
+        <div class="flex flex-col gap-1" data-testid="adjust-labels-remove">
+          {#each workspaceLabels as label (label.id)}
+            <Checkbox
+              checked={removeLabelIDs.includes(label.id)}
+              onchange={(checked) => toggleLabelID(store, selectedNode.id, selectedNode.data?.config, 'remove_label_ids', label.id, checked)}
+              label={label.name}
+              dataTestid={`adjust-label-remove-${label.id}`}
+              size="small"
+            />
+          {/each}
+        </div>
+      </div>
+      <p class="text-xs sidebar-hints">{t('actions.config.adjustLabelsHint')}</p>
     {:else if selectedNode.type === 'related_items'}
       <div>
         <label for="config-related-relation" class="block text-xs font-medium mb-1">Relation</label>
@@ -1158,16 +1257,11 @@
         />
       </div>
       <div>
-        <div class="flex items-center gap-1 mb-1">
-          <label for="config-http-url" class="block text-xs font-medium">{t('actions.config.urlTemplate')}</label>
-          <button
-            onclick={() => showPlaceholderModal = true}
-            class="text-[var(--ds-text-subtlest)] hover:text-[var(--ds-interactive)] transition-colors"
-            title={t('actions.placeholders.showReference')}
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <PlaceholderFieldLabel
+          forId="config-http-url"
+          label={t('actions.config.urlTemplate')}
+          onShowReference={() => (showPlaceholderModal = true)}
+        />
         <Input
           id="config-http-url"
           type="text"
@@ -1320,10 +1414,10 @@
       <div>
         <label for="config-aia-tools" class="block text-xs font-medium mb-1">{t('actions.config.agentTools')}</label>
         <p class="text-xs mb-2" style="color: var(--ds-text-subtle);">{t('actions.config.agentToolsHint')}</p>
-        {#if (capabilitiesByType.http_client || []).length === 0}
+        {#if lookup('http_client').items.length === 0}
           <p class="text-xs" style="color: var(--ds-text-subtle); font-style: italic;">{t('actions.config.noToolsAvailable')}</p>
         {:else}
-          {#each capabilitiesByType.http_client as cap}
+          {#each lookup('http_client').items as cap}
             <Checkbox
                 checked={(selectedNode.data?.config?.tools || []).includes(String(cap.id))}
                 onchange={(checked) => {

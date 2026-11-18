@@ -1,11 +1,15 @@
 <script>
   import { createCombobox, melt } from '@melt-ui/svelte';
-  import { api } from '../api.js';
+  import { homepage, search } from '../api/misc.js';
   import { contextCommands } from '../utils/contextCommands.js';
   import { currentRoute } from '../router.js';
-  import { permissionStore, workspacesStore, isSystemAdmin, currentWorkspace } from '../stores';
+  import { itemDetailStore } from '../stores/itemDetailStore.svelte.js';
+  import { toExternal } from '../runtime/contextPath.js';
+  import { permissionStore, isSystemAdmin } from '../stores/permissions.svelte.js';
+  import { workspacesStore, currentWorkspace } from '../stores/workspaces.svelte.js';
   import { moduleSettings } from '../stores/moduleSettings.js';
   import { timerStore } from '../stores/timerStore.svelte.js';
+  import { loadExtensions } from '../stores/extensions.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
 
@@ -18,6 +22,7 @@
   import {
     adminProvider,
     createProvider,
+    delegatedAdminProvider,
     globalNavigationProvider,
     makeExternalProvider,
     recentlyViewedProvider,
@@ -34,9 +39,13 @@
     onclose,
   } = $props();
 
-  let workspaces = $state([]);
   let workItems = $state([]);
-  let searchTimeout;
+  let workItemsQuery = $state('');
+  let workspaceHits = $state([]);
+  let workspaceHitsQuery = $state('');
+  // Plugin admin tabs are fetched once per session, on first palette open by a
+  // system admin; adminProvider reads them from the extensions store.
+  let extensionsRequested = false;
 
   // Sub-palette state. `mode` is 'commands' (the default command list) or
   // 'recent' (the recently-viewed work-item picker reached from the launcher
@@ -51,32 +60,14 @@
       if (!$workspacesStore.loaded) tasks.push(workspacesStore.load());
       if (!$workspacesStore.personalWorkspace) tasks.push(workspacesStore.loadPersonalWorkspace());
       if (tasks.length) await Promise.all(tasks);
-      workspaces = [
-        ...($workspacesStore.personalWorkspace ? [$workspacesStore.personalWorkspace] : []),
-        ...$workspacesStore.regularWorkspaces,
-      ];
     } catch (err) {
       console.error('Failed to load data for command palette:', err);
     }
-  }
 
-  async function searchWorkItems(query) {
-    if (!query || query.length < 2) {
-      workItems = [];
-      return;
+    if ($permissionStore.canAccessAdmin && !extensionsRequested) {
+      extensionsRequested = true;
+      void loadExtensions();
     }
-    try {
-      const results = await api.search.items({ query: query.trim(), limit: 6 });
-      workItems = results || [];
-    } catch (err) {
-      console.error('Failed to search work items:', err);
-      workItems = [];
-    }
-  }
-
-  function debouncedSearchWorkItems(query) {
-    clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(() => searchWorkItems(query), 300);
   }
 
   const {
@@ -87,17 +78,53 @@
     portal: null,
   });
 
+  const normalizedQuery = $derived($inputValue.trim());
+  const workspaces = $derived.by(() => {
+    const cached = [
+      ...($workspacesStore.personalWorkspace ? [$workspacesStore.personalWorkspace] : []),
+      ...$workspacesStore.regularWorkspaces,
+    ];
+    const hits = workspaceHitsQuery === normalizedQuery ? workspaceHits : [];
+    return [...new Map([...cached, ...hits].map((ws) => [String(ws.id), ws])).values()];
+  });
+
   $effect(() => {
     if (isOpen !== $open) open.set(isOpen);
   });
 
   $effect(() => {
-    if (mode !== 'commands') return;
-    if ($inputValue && $inputValue.length >= 2) {
-      debouncedSearchWorkItems($inputValue);
-    } else if ($inputValue.length < 2) {
-      workItems = [];
-    }
+    const query = normalizedQuery;
+    const truncated = $workspacesStore.truncated;
+    workItems = [];
+    workItemsQuery = '';
+    workspaceHits = [];
+    workspaceHitsQuery = '';
+    if (!isOpen || mode !== 'commands' || query.length < 2) return;
+
+    const controller = new AbortController();
+    const ownsQuery = () => !controller.signal.aborted && isOpen && mode === 'commands' && normalizedQuery === query;
+    const timer = setTimeout(() => {
+      void search.items({ query, limit: 6, signal: controller.signal }).then((results) => {
+        if (!ownsQuery()) return;
+        workItems = results || [];
+        workItemsQuery = query;
+      }).catch((err) => {
+        if (!ownsQuery()) return;
+        console.error('Failed to search work items:', err);
+        workItems = [];
+      });
+      if (truncated) {
+        void workspacesStore.searchWorkspaces(query, { limit: 25, signal: controller.signal }).then((result) => {
+          if (!ownsQuery()) return;
+          workspaceHits = result.workspaces;
+          workspaceHitsQuery = query;
+        });
+      }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   });
 
   // Provider order: focused-entity first, then workspace-context, then
@@ -114,6 +141,7 @@
     workspacesProvider,
     createProvider,
     adminProvider,
+    delegatedAdminProvider,
     timeProvider,
     searchProvider,
     systemProvider,
@@ -127,10 +155,13 @@
       modules: $moduleSettings,
       workspaces,
       currentWorkspace: $currentWorkspace,
-      workItems,
+      workItems: workItemsQuery === normalizedQuery ? workItems : [],
+      workItemsQuery,
+      item: itemDetailStore.item,
+      itemWorkspace: itemDetailStore.workspace,
       activeTimer: timerStore.activeTimer,
       t,
-      query: $inputValue,
+      query: normalizedQuery,
     }),
     PROVIDERS,
   ));
@@ -144,6 +175,8 @@
       return {
         id: `recent-item-${it.item_id}`,
         label: `${key}: ${it.title}`,
+        labelKey: key,
+        labelTitle: it.title,
         description: it.status || '',
         bucket: BUCKET.RECENT,
         keywords: [key.toLowerCase(), it.title?.toLowerCase()].filter(Boolean),
@@ -184,7 +217,7 @@
   async function loadRecentItems() {
     recentLoading = true;
     try {
-      const data = await api.homepage.get();
+      const data = await homepage.get();
       const list = (data?.recently_viewed ?? [])
         .filter((a) => a && a.item_id)
         .map((a) => ({ ...a, lastActivityDate: a.last_activity ? new Date(a.last_activity) : null }));
@@ -226,6 +259,14 @@
     }
   }
 
+  // Rows with a url are real links: modified and middle clicks fall through to
+  // the browser so the target can open in a new tab.
+  function handleOptionClick(e, cmd) {
+    if (cmd.url && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) return;
+    e.preventDefault();
+    executeAndClose(cmd);
+  }
+
   function close() {
     isOpen = false;
     open.set(false);
@@ -235,7 +276,7 @@
   }
 
   function handleKeydown(e) {
-    if (!isOpen) return;
+    if (!isOpen || e.isComposing || e.target !== searchInputRef) return;
     if (e.key === 'Enter' && $selected) {
       e.preventDefault();
       const cmd = filteredCommands.find((c) => c.id === $selected.value);
@@ -259,10 +300,11 @@
 
   $effect(() => {
     if (isOpen && searchInputRef) {
-      setTimeout(() => {
-        searchInputRef.focus();
-        searchInputRef.select();
+      const timer = setTimeout(() => {
+        searchInputRef?.focus();
+        searchInputRef?.select();
       }, 50);
+      return () => clearTimeout(timer);
     }
   });
 </script>
@@ -311,9 +353,7 @@
   }
 </style>
 
-<svelte:window onkeydown={handleKeydown} />
-
-<ModalBackdrop bind:show={isOpen} opacity={0.4} blur={8} extraFilter="saturate(120%)" zIndex={60} align="top" paddingTop="pt-[20vh]" onclose={close}>
+<ModalBackdrop bind:show={isOpen} onKeydown={handleKeydown} ariaLabel={t('nav.search')} opacity={0.4} blur={8} extraFilter="saturate(120%)" zIndex={60} align="top" paddingTop="pt-[20vh]" onclose={close}>
   <div
     class="relative w-full max-w-2xl mx-4"
   >
@@ -367,14 +407,23 @@
                     {BUCKET_LABELS[command.bucket] || ''}
                   </div>
                 {/if}
-                <div
+                <svelte:element
+                  this={command.url ? 'a' : 'div'}
+                  href={command.url ? toExternal(command.url) : undefined}
                   use:melt={$option({ value: command.id, label: command.label })}
-                  onclick={() => executeAndClose(command)}
+                  onclick={(e) => handleOptionClick(e, command)}
                   data-testid={`command-palette-option-${command.id}`}
-                  class="w-full text-left px-4 py-2.5 transition-colors cursor-pointer command-option"
+                  class="block w-full text-left px-4 py-2.5 transition-colors cursor-pointer no-underline command-option"
                 >
                   <div class="flex items-center gap-2">
-                    <div class="font-medium" style="color: var(--ds-text);">{command.label}</div>
+                    <div class="font-medium" style="color: var(--ds-text);">
+                      {#if command.labelTitle}
+                        <span dir="ltr">{command.labelKey}:</span>
+                        <span dir="auto">{command.labelTitle}</span>
+                      {:else}
+                        {command.label}
+                      {/if}
+                    </div>
                     {#if command._isContextCommand}
                       <span class="px-1.5 py-0.5 text-xs rounded font-medium" style="background-color: var(--ds-accent-blue-subtler); color: var(--ds-accent-blue);">
                         {t('commandPalette.context')}
@@ -382,9 +431,9 @@
                     {/if}
                   </div>
                   {#if command.description}
-                    <div class="text-sm mt-0.5" style="color: var(--ds-text-subtle);">{command.description}</div>
+                    <div class="text-sm mt-0.5" dir="auto" style="color: var(--ds-text-subtle);">{command.description}</div>
                   {/if}
-                </div>
+                </svelte:element>
               {/each}
             </div>
           {/if}
@@ -404,6 +453,7 @@
             </div>
             <div class="flex justify-between items-center">
               <button
+                data-testid="command-palette-advanced-search"
                 onclick={() => executeAndClose({ url: '/search' })}
                 class="text-xs underline"
                 style="color: var(--ds-interactive);"

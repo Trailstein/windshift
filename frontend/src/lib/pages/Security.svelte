@@ -1,10 +1,22 @@
 <script>
-	import { currentRoute, navigate } from '../router.js';
-	import { authStore, securityStore } from '../stores';
+	import { navigate } from '../router.js';
+	import { authStore } from '../stores/auth.svelte.js';
+	import { securityStore } from '../stores/securityStore.svelte.js';
 	import { t } from '../stores/i18n.svelte.js';
-	import { User, Shield, Key, Smartphone, Plus, Trash2, Code, Copy, Terminal, AlertTriangle, X } from '@lucide/svelte';
+	import User from '@lucide/svelte/icons/user';
+	import Shield from '@lucide/svelte/icons/shield';
+	import Key from '@lucide/svelte/icons/key';
+	import Smartphone from '@lucide/svelte/icons/smartphone';
+	import Plus from '@lucide/svelte/icons/plus';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Code from '@lucide/svelte/icons/code';
+	import Copy from '@lucide/svelte/icons/copy';
+	import Terminal from '@lucide/svelte/icons/terminal';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import X from '@lucide/svelte/icons/x';
 	import Button from '../components/Button.svelte';
 	import Input from '../components/Input.svelte';
+	import TextField from '../components/TextField.svelte';
 	import EmptyState from '../components/EmptyState.svelte';
 	import SectionHeader from '../layout/SectionHeader.svelte';
 	import PageHeader from '../layout/PageHeader.svelte';
@@ -116,11 +128,9 @@
 		securityStore.newTokenScopes = [];
 	}
 
-	// Initialize in a dedicated enrollment-only mode when login issued a
-	// restricted first-passkey session. This must happen before loading normal
-	// Security-page resources, which the server intentionally denies.
+	// Session state keeps enrollment mandatory across reloads and deep links.
 	$effect(() => {
-		const enrollmentRequested = $currentRoute.query?.enroll === 'passkey';
+		const enrollmentRequested = $authStore.session?.enrollment_required === true;
 		if (enrollmentRequested) {
 			securityStore.checkEnrollmentRequired('passkey');
 		}
@@ -393,6 +403,7 @@
 				<Button
 					variant="primary"
 					onclick={() => securityStore.showAddToken = true}
+          dataTestid="security-create-token"
 					icon={Plus}
 					size="medium"
 					keyboardHint="T"
@@ -488,8 +499,10 @@
 		{:else}
 			<div class="space-y-4">
 				<div>
-					<Label for="current-password" color="default" class="mb-1">{t('auth.currentPassword')}</Label>
-					<Input
+					<TextField
+						label={t('auth.currentPassword')}
+						labelColor="default"
+						labelClass="mb-1"
 						id="current-password"
 						type="password"
 						value={changePasswordData.current_password}
@@ -499,8 +512,10 @@
 				</div>
 
 				<div>
-					<Label for="new-password" color="default" class="mb-1">{t('auth.newPassword')}</Label>
-					<Input
+					<TextField
+						label={t('auth.newPassword')}
+						labelColor="default"
+						labelClass="mb-1"
 						id="new-password"
 						type="password"
 						value={changePasswordData.new_password}
@@ -510,8 +525,10 @@
 				</div>
 
 				<div>
-					<Label for="confirm-password" color="default" class="mb-1">{t('auth.confirmPassword')}</Label>
-					<Input
+					<TextField
+						label={t('auth.confirmPassword')}
+						labelColor="default"
+						labelClass="mb-1"
 						id="confirm-password"
 						type="password"
 						value={changePasswordData.confirm_password}
@@ -590,10 +607,11 @@
 
 		<div class="space-y-4">
 			<div>
-				<Label for="credential-name" color="default" class="mb-1">{credentialType === 'fido' ? 'Security Key Name' : 'SSH Key Name'}</Label>
-				<Input
+				<TextField
+					label={credentialType === 'fido' ? 'Security Key Name' : 'SSH Key Name'}
+					labelColor="default"
+					labelClass="mb-1"
 					id="credential-name"
-					type="text"
 					value={newCredentialName}
 					oninput={(e) => setNewCredentialName(/** @type {HTMLInputElement} */ (e.target).value)}
 					placeholder={credentialType === 'fido' ? 'e.g., YubiKey, iPhone Touch ID' : 'e.g., MacBook Pro, CI Server'}
@@ -652,10 +670,11 @@
 
 		<div class="space-y-5">
 			<div>
-				<Label for="token-name" color="default" class="mb-1">{t('security.tokenName')}</Label>
-				<Input
+				<TextField
+					label={t('security.tokenName')}
+					labelColor="default"
+					labelClass="mb-1"
 					id="token-name"
-					type="text"
 					value={newTokenName}
 					oninput={(e) => setNewTokenName(/** @type {HTMLInputElement} */ (e.target).value)}
 					placeholder="e.g., Mobile App, CI/CD Pipeline"
@@ -721,9 +740,12 @@
 			</div>
 
 			<div>
-				<Label for="token-expiry" color="default" class="mb-1">Last valid date (optional)</Label>
-				<Input
+				<TextField
+					label="Last valid date (optional)"
 					id="token-expiry"
+					dataTestid="token-expiry"
+					labelColor="default"
+					labelClass="mb-1"
 					type="date"
 					value={newTokenExpiry}
 					oninput={(e) => setNewTokenExpiry(/** @type {HTMLInputElement} */ (e.target).value)}

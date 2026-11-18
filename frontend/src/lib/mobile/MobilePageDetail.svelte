@@ -1,18 +1,22 @@
 <script>
-  import { ChevronRight, House, Loader, Pencil, X } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import House from '@lucide/svelte/icons/house';
+  import Loader from '@lucide/svelte/icons/loader';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import X from '@lucide/svelte/icons/x';
+  import { pages } from '../api/pages.js';
+  import { requirements as requirementsApi } from '../api/requirements.js';
   import { navigate } from '../router.js';
   import { errorToast, infoToast } from '../stores/toasts.svelte.js';
-  import { workspacesStore } from '../stores';
-  import { t } from '../stores/i18n.svelte.js';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { formatRelativeCompact } from '../utils/dateFormatter.js';
-  import { renderMarkdown } from '../utils/render-markdown.js';
-  import SafeMarkdown from '../components/SafeMarkdown.svelte';
+  import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import Lozenge from '../components/Lozenge.svelte';
   import MobileHeader from './MobileHeader.svelte';
   import MobilePromoteRequirementSheet from './MobilePromoteRequirementSheet.svelte';
-  import { autoGrow, enterMovesFocus } from './autoGrowTextarea.js';
+  import { autoGrow, enterMovesFocus } from '../utils/autoGrowTextarea.js';
   import { pageAncestors, pageChildren } from './mobilePagesData.js';
+  import { t } from '../stores/i18n.svelte.js';
 
   // Phone page reader: rendered markdown, breadcrumb, and sub-page rows.
   // Editing is a borderless full-page form (same Linear-style hero fields as
@@ -43,7 +47,6 @@
   });
   const ancestors = $derived(pageAncestors(flatPages, page));
   const children = $derived(pageChildren(flatPages, pageId));
-  const contentHtml = $derived(page ? renderMarkdown(page.content) : '');
 
   function back() {
     if (window.history.length > 1) window.history.back();
@@ -78,20 +81,20 @@
     if (saving) return;
     saving = true;
     try {
-      const updated = await api.pages.updatePage(workspaceId, pageId, {
+      const updated = await pages.updatePage(workspaceId, pageId, {
         title: draftTitle.trim() || page.title,
         content: draftContent,
         expectedContentHash: page.content_hash,
       });
       page = { ...page, ...updated };
       editing = false;
-      infoToast('Page saved.');
+      infoToast(t('mobile.pages.saved'));
     } catch (err) {
       console.error('Failed to save page:', err);
       errorToast(
         err?.status === 409
-          ? 'This page changed elsewhere. Reload and try again.'
-          : 'Saving failed. Try again.',
+          ? t('mobile.pages.conflict')
+          : t('mobile.pages.saveFailed'),
       );
     } finally {
       saving = false;
@@ -106,10 +109,10 @@
       // Fetch the page and the workspace tree in parallel; the tree powers
       // breadcrumbs + sub-page rows and may be permission-denied on its own.
       const [pageRes, listRes, permsRes, reqRes] = await Promise.allSettled([
-        api.pages.getPage(workspaceId, pageId),
-        api.pages.getAll(workspaceId),
-        api.pages.getPermissions(workspaceId, pageId),
-        api.requirements.getByPage(workspaceId, pageId),
+        pages.getPage(workspaceId, pageId),
+        pages.getAll(workspaceId),
+        pages.getPermissions(workspaceId, pageId),
+        requirementsApi.getByPage(workspaceId, pageId),
       ]);
       if (token !== loadToken) return;
       if (pageRes.status === 'rejected') throw pageRes.reason;
@@ -145,7 +148,7 @@
 <MobileHeader title={page?.title ?? ''} onback={back}>
   {#snippet right()}
     {#if editing}
-      <button class="hdr-btn" onclick={cancelEditing} data-testid="mobile-page-cancel" aria-label="Cancel editing" type="button">
+      <button class="hdr-btn" onclick={cancelEditing} data-testid="mobile-page-cancel" aria-label={t('mobile.pages.cancelEditing')} type="button">
         <X size={20} />
       </button>
     {:else if page}
@@ -168,7 +171,7 @@
         >
           {t('requirements.mobile.promoteAction')}
         </button>
-        <button class="hdr-btn" onclick={startEditing} data-testid="mobile-page-edit" aria-label="Edit page" type="button">
+        <button class="hdr-btn" onclick={startEditing} data-testid="mobile-page-edit" aria-label={t('pages.modeEdit')} type="button">
           <Pencil size={18} />
         </button>
       {/if}
@@ -180,8 +183,8 @@
   <div class="center" data-testid="page-loading"><Loader class="spin" size={22} /></div>
 {:else if errored || !page}
   <div class="msg" data-testid="page-error">
-    <p>Couldn't load this page.</p>
-    <button class="retry" onclick={() => load(++loadToken)} disabled={loading} type="button">Retry</button>
+    <p>{t('pages.errorLoadPage')}</p>
+    <button class="retry" onclick={() => load(++loadToken)} disabled={loading} type="button">{t('common.retry')}</button>
   </div>
 {:else if editing}
   <!-- Borderless Linear-style editor: hero title + content, actions pinned
@@ -192,33 +195,34 @@
       bind:value={draftTitle}
       rows={1}
       enterkeyhint="next"
-      placeholder="Page title"
+      placeholder={t('mobile.pages.pageTitle')}
       use:autoGrow={draftTitle}
       use:enterMovesFocus={{ next: draftContentField }}
       data-testid="mobile-page-title-input"
-      aria-label="Page title"
+      aria-label={t('mobile.pages.pageTitle')}
     ></textarea>
     <textarea
       class="hero-content"
       bind:value={draftContent}
       bind:this={draftContentField}
       data-testid="mobile-page-content-input"
-      aria-label="Page content (Markdown)"
+      aria-label={t('mobile.pages.contentLabel')}
       spellcheck="false"
-      placeholder="Write something…"
+      placeholder={t('pages.editorPlaceholder')}
+      use:autoGrow={draftContent}
     ></textarea>
     <div class="editor-actions">
-      <button class="btn secondary" onclick={cancelEditing} data-testid="mobile-page-editor-cancel" type="button">Cancel</button>
+      <button class="btn secondary" onclick={cancelEditing} data-testid="mobile-page-editor-cancel" type="button">{t('common.cancel')}</button>
       <button class="btn primary" onclick={save} disabled={saving} data-testid="mobile-page-save" type="button">
         {#if saving}<Loader class="spin" size={16} />{/if}
-        Save
+        {t('common.save')}
       </button>
     </div>
   </div>
 {:else}
   <div class="detail" data-testid="mobile-page-detail">
     {#if ancestors.length > 0}
-      <nav class="breadcrumb" data-testid="page-breadcrumb" aria-label="Ancestor pages">
+      <nav class="breadcrumb" data-testid="page-breadcrumb" aria-label={t('mobile.pages.ancestors')}>
         {#each ancestors as anc (anc.id)}
           <button class="crumb" onclick={() => openSubPage(anc.id)} data-testid="page-breadcrumb-crumb" type="button">
             {#if anc.is_home}<House size={12} />{/if}
@@ -237,18 +241,25 @@
 
     <p class="meta" data-testid="mobile-page-meta">
       {#if workspaceName}{workspaceName} · {/if}
-      Updated {page.updated_at ? formatRelativeCompact(new Date(page.updated_at)) : '—'}
+      {t('common.updated')} {page.updated_at ? formatRelativeCompact(new Date(page.updated_at)) : '—'}
     </p>
 
     {#if page.content}
-      <SafeMarkdown html={contentHtml} testid="mobile-page-content" />
+      <LazyMilkdownEditor
+        content={page.content}
+        readonly={true}
+        showToolbar={false}
+        testId="mobile-page-content"
+        enableDiagrams={true}
+        {workspaceId}
+      />
     {:else}
-      <p class="empty" data-testid="mobile-page-empty">This page is empty.</p>
+      <p class="empty" data-testid="mobile-page-empty">{t('mobile.pages.empty')}</p>
     {/if}
 
     {#if children.length > 0}
       <section class="subpages" data-testid="mobile-page-subpages">
-        <h2 class="section-title">Sub-pages</h2>
+        <h2 class="section-title">{t('mobile.pages.children')}</h2>
         <div class="sub-rows">
           {#each children as child (child.id)}
             <button
@@ -343,7 +354,6 @@
     color: var(--ds-text-link, var(--ds-interactive));
     white-space: nowrap;
   }
-  .crumb-sep { flex-shrink: 0; color: var(--ds-text-subtlest, var(--ds-text-subtle)); }
   .crumb.current {
     flex-shrink: 0;
     cursor: default;

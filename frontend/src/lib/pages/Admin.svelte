@@ -11,7 +11,11 @@
   import LinkComponent from '../components/Link.svelte';
   import SidebarHeader from '../layout/SidebarHeader.svelte';
   import ScrollableSidebar from '../layout/ScrollableSidebar.svelte';
-  import { IconFileText, IconMenu2, IconPuzzle, IconSearch, IconX } from '@tabler/icons-svelte-runes';
+  import IconFileText from '@tabler/icons-svelte-runes/icons/file-text';
+  import IconMenu2 from '@tabler/icons-svelte-runes/icons/menu-2';
+  import IconPuzzle from '@tabler/icons-svelte-runes/icons/puzzle';
+  import IconSearch from '@tabler/icons-svelte-runes/icons/search';
+  import IconX from '@tabler/icons-svelte-runes/icons/x';
   import { useEventListener } from 'runed';
   import {
     ADMIN_COMPONENT_LOADERS,
@@ -20,6 +24,8 @@
   import { resolveAdminGroups } from '../admin/adminNavigation.js';
   import { isTypingInField } from '../utils/keyboardShortcuts.js';
   import { isSystemAdmin } from '../stores/permissions.svelte.js';
+  import { capabilitiesStore } from '../stores/capabilities.svelte.js';
+  import AlertBox from '../components/AlertBox.svelte';
 
   const ADMIN_DETAIL_ROUTES = [
     { prefix: '/admin/permission-sets/', tabId: 'permissions', componentKey: 'permission-set-detail' },
@@ -237,7 +243,7 @@
     // Load plugin extensions into component-local state for proper reactivity
     loadedExtensions = (await loadExtensions()) || {};
 
-    if (!$currentRoute.params?.tab && !isNestedRoute && !$currentRoute.path.startsWith('/admin/channels')) {
+    if (!$currentRoute.params?.tab && !$currentRoute.query?.tab && !isNestedRoute && !$currentRoute.path.startsWith('/admin/channels')) {
       navigate('/admin/custom-fields');
     }
   });
@@ -281,11 +287,15 @@
 
 {#snippet activeAdminComponent()}
   {#key adminComponentKey}
+    {#if adminComponentKey === 'system-import' && !capabilitiesStore.operatorAllows('imports')}
+      <div data-testid="operator-controls-import-restricted"><AlertBox variant="info" message={t('operatorControls.restricted')} /></div>
+    {:else}
     <LazyRootView
       loader={adminComponentLoader}
       componentProps={adminComponentProps}
       label={activeAdminItem?.label || adminComponentKey}
     />
+    {/if}
   {/key}
 {/snippet}
 

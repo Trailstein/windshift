@@ -1,5 +1,8 @@
 <script>
-  import { api } from '../api.js';
+  let tabPanelElement = $state(null);
+  import { untrack } from 'svelte';
+  import { configurationSets } from '../api/configuration.js';
+  import { workflows } from '../api/workflows.js';
   import StateDisplay from '../components/StateDisplay.svelte';
   import Button from '../components/Button.svelte';
   import BasePicker from '../pickers/BasePicker.svelte';
@@ -8,7 +11,12 @@
   import Badge from '../components/Badge.svelte';
   import TabStrip from '../components/TabStrip.svelte';
   import Input from '../components/Input.svelte';
-  import { X, ArrowRight, Type, FileText, Flag, Activity } from '@lucide/svelte';
+  import X from '@lucide/svelte/icons/x';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import Type from '@lucide/svelte/icons/type';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Flag from '@lucide/svelte/icons/flag';
+  import Activity from '@lucide/svelte/icons/activity';
   import DialogFooter from '../dialogs/DialogFooter.svelte';
   import { t } from '../stores/i18n.svelte.js';
 
@@ -51,7 +59,8 @@
   $effect(() => {
     if (!isVisible) return;
     if (preloadedAnalysis) {
-      hydrateFromAnalysis(preloadedAnalysis);
+      // Hydration initializes editable state; user edits must not retrigger it.
+      untrack(() => hydrateFromAnalysis(preloadedAnalysis));
     } else if (configurationSet || targetConfigurationSet) {
       analyzeMigration();
     }
@@ -126,12 +135,12 @@
     try {
       let response;
       if (comprehensive) {
-        response = await api.configurationSets.analyzeComprehensiveMigration(
+        response = await configurationSets.analyzeComprehensiveMigration(
           targetConfigurationSet.id,
           workspaceId
         );
       } else {
-        response = await api.configurationSets.analyzeMigration(configurationSet.id, workspaceId);
+        response = await configurationSets.analyzeMigration(configurationSet.id, workspaceId);
       }
       migrationAnalysis = response;
 
@@ -291,7 +300,7 @@
             }))
         };
 
-        await api.configurationSets.executeComprehensiveMigration(migrationRequest);
+        await configurationSets.executeComprehensiveMigration(migrationRequest);
       } else {
         const migrationRequest = {
           configuration_set_id: configurationSet.id,
@@ -307,7 +316,7 @@
             }))
         };
 
-        await api.configurationSets.executeMigration(migrationRequest);
+        await configurationSets.executeMigration(migrationRequest);
       }
 
       migrationSuccess = true;
@@ -389,7 +398,7 @@
 
   async function loadWorkflowStatuses() {
     try {
-      const workflow = await api.workflows.get(migrationAnalysis.new_workflow_id);
+      const workflow = await workflows.get(migrationAnalysis.new_workflow_id);
       // Extract unique statuses from workflow transitions
       const statusSet = new Set();
       workflow.transitions.forEach(transition => {
@@ -477,6 +486,7 @@
             {#if comprehensive}
               <!-- Tabs for each dimension -->
               <TabStrip
+                panelElement={tabPanelElement}
                 tabs={[
                   { id: 'itemType', label: t('migrationAssistant.itemTypes'), count: itemTypeCount, countVariant: 'warning', icon: Type, testid: 'migration-tab-item-types' },
                   { id: 'fields', label: t('migrationAssistant.fields'), count: fieldCount, countVariant: 'warning', icon: FileText, testid: 'migration-tab-fields' },
@@ -488,6 +498,7 @@
             {/if}
 
             <!-- Item Type Migrations -->
+            <div bind:this={tabPanelElement}>
             {#if activeTab === 'itemType' && comprehensive}
               <div>
                 <h3 class="text-lg font-medium mb-4" style="color: var(--ds-text);">{t('migrationAssistant.itemTypeMigrations')}</h3>
@@ -725,6 +736,7 @@
               </div>
             {/if}
 
+            </div>
             {#if migrationSuccess}
               <AlertBox variant="success" message="Migration Completed - All items have been successfully migrated." />
             {/if}

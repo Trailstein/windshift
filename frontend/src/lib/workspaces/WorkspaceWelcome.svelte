@@ -1,8 +1,11 @@
 <script>
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { get } from 'svelte/store';
-  import { useDebounce } from 'runed';
-  import { api } from '../api.js';
+  import { useDebouncedAction } from '../composables/useDebouncedAction.svelte.js';
+  import { workspaces } from '../api/workspaces.js';
+  import { collections } from '../api/collections.js';
+  import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
+  import { overviewChartData, overviewChartRange } from './overviewChartData.js';
   import {
     useGradientStyles,
     loadWorkspaceGradient,
@@ -12,13 +15,19 @@
     workspaceBackgroundImageUrl
   } from '../stores/workspaceGradient.svelte.js';
 
-  import { getCollection } from '../features/collections/collectionService.js';
-  import { Edit3, Plus, X, LayoutGrid, Pencil, Trash2 } from '@lucide/svelte';
+  import Edit3 from '@lucide/svelte/icons/edit-3';
+  import Plus from '@lucide/svelte/icons/plus';
+  import X from '@lucide/svelte/icons/x';
+  import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
   import { t } from '../stores/i18n.svelte.js';
   import { formatDateOnly } from '../utils/dateFormatter.js';
-  import { errorToast } from '../stores/toasts.svelte.js';
+  import { createId } from '../utils/uuid.js';
+  import { errorToast, surfaceError } from '../stores/toasts.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
-  import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+  import { createDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.js';
+  import { useDashboardCustomization } from '../composables/useDashboardCustomization.svelte.js';
   import {
     WORKSPACE_WIDGET_GRID_COLUMNS,
     clampWidgetWidth,
@@ -34,6 +43,7 @@
   } from '../services/workspaceWidgetLayout.js';
   import Button from '../components/Button.svelte';
   import Card from '../components/Card.svelte';
+  import StateDisplay from '../components/StateDisplay.svelte';
   import Input from '../components/Input.svelte';
   import ViewHeader from '../layout/ViewHeader.svelte';
   import StaticViewBackground from '../layout/StaticViewBackground.svelte';
@@ -50,7 +60,10 @@
   import UpcomingDeadlinesWidget from '../widgets/UpcomingDeadlinesWidget.svelte';
   import IterationTimelineWidget from '../widgets/IterationTimelineWidget.svelte';
   import TestCoverageWidget from '../widgets/TestCoverageWidget.svelte';
+  import ZammadSupportWidget from '../widgets/ZammadSupportWidget.svelte';
   import SavedSearchWidget from '../widgets/dashboard/SavedSearchWidget.svelte';
+  import StoryPointsWidget from '../widgets/StoryPointsWidget.svelte';
+	import SupportMetricsWidget from '../widgets/SupportMetricsWidget.svelte';
 
   // Customization sidebar
   import WorkspaceCustomizationSidebar from './WorkspaceCustomizationSidebar.svelte';
@@ -71,6 +84,12 @@
   let currentCollectionName = $state('Default');
   let collectionFilter = $state(null);
   let dataLoadVersion = $state(0);
+  let dataController = new AbortController();
+  let activeScope = $state(null);
+  let loadError = $state(false);
+  let chartLoading = $state(false);
+  let chartError = $state(false);
+  let chartRetry = $state(0);
 
   // Homepage layout state
   let sections = $state([]);
@@ -78,7 +97,6 @@
   let isEditMode = $state(false);
   let isCustomizeMode = $state(false);
   let customizationCategory = $state('built-in');
-  let setupCleanups = [];
   let savePending = $state(false);
   let savedWidgetWidths = new Map();
 
@@ -89,18 +107,12 @@
   // Initialize gradient styles from global stores
   const gradientStyles = useGradientStyles();
 
-  // Section editing
-  let editingSectionId = $state(null);
-  let editingSectionTitle = $state('');
-  let editingSectionSubtitle = $state('');
-  let isNewSection = $state(false); // Track if we're creating a new section
-  let pendingSaveQueued = false;
 
   // Default section layout
   function getDefaultSections() {
     return [
       {
-        id: crypto.randomUUID(),
+        id: createId(),
         title: t('workspaceDashboard.overview'),
         subtitle: t('workspaceDashboard.overviewDescription'),
         system_key: 'overview',
@@ -108,7 +120,7 @@
         widget_ids: []
       },
       {
-        id: crypto.randomUUID(),
+        id: createId(),
         title: t('workspaceDashboard.progress'),
         subtitle: t('workspaceDashboard.progressDescription'),
         system_key: 'progress',
@@ -125,34 +137,16 @@
 
     if (!section1Id || !section2Id) return [];
 
-    const widget1 = { id: crypto.randomUUID(), type: 'stats', section_id: section1Id, position: 0, width: 3, config: {} };
-    const widget2 = { id: crypto.randomUUID(), type: 'completion-chart', section_id: section2Id, position: 0, width: 2, config: {} };
-    const widget3 = { id: crypto.randomUUID(), type: 'created-chart', section_id: section2Id, position: 1, width: 1, config: {} };
-    const widget4 = { id: crypto.randomUUID(), type: 'milestone-progress', section_id: section2Id, position: 2, width: 3, config: {} };
+    const widget1 = { id: createId(), type: 'stats', section_id: section1Id, position: 0, width: 3, config: {} };
+    const widget2 = { id: createId(), type: 'completion-chart', section_id: section2Id, position: 0, width: 2, config: {} };
+    const widget3 = { id: createId(), type: 'created-chart', section_id: section2Id, position: 1, width: 1, config: {} };
+    const widget4 = { id: createId(), type: 'milestone-progress', section_id: section2Id, position: 2, width: 3, config: {} };
 
     // Update section widget_ids
     sections[0].widget_ids = [widget1.id];
     sections[1].widget_ids = [widget2.id, widget3.id, widget4.id];
 
     return [widget1, widget2, widget3, widget4];
-  }
-
-  const normalizeStatusName = value => (typeof value === 'string' ? value.toLowerCase().trim() : '');
-
-  function resolveItemStatus(item, statusMapById, statusMapByName) {
-    if (!item || !statusMapById || !statusMapByName) return null;
-    if (item.status_id && statusMapById.has(item.status_id)) {
-      return statusMapById.get(item.status_id);
-    }
-    const normalizedName = normalizeStatusName(item.status);
-    if (!normalizedName) return null;
-    return statusMapByName.get(normalizedName) || null;
-  }
-
-  function isItemCompleted(item, statusMapById, statusMapByName, completedCategoryIds) {
-    const status = resolveItemStatus(item, statusMapById, statusMapByName);
-    if (!status || !status.category_id) return false;
-    return completedCategoryIds.has(status.category_id);
   }
 
   let lastLoadKey = null;
@@ -163,38 +157,81 @@
     const key = loadKey;
     if (key && key !== lastLoadKey) {
       lastLoadKey = key;
-      loadData();
+      untrack(() => void loadData());
     }
   });
 
   // Setup drag and drop when in customize mode
+  const dnd = createDashboardWidgetDrag({
+    widgetCardSelector: '[data-widget-card]',
+    dropZoneSelector: '[data-section-drop-zone]',
+    dragType: 'widget-type',
+    setDraggedWidget: (value) => {
+      draggedWidget = value;
+    },
+    setDropZoneState: (sectionId, state) => {
+      dropZoneStates.set(sectionId, state);
+      dropZoneStates = new Map(dropZoneStates);
+    },
+    resetDropZones: () => {
+      dropZoneStates = new Map();
+    },
+    onDropWidget: (sectionId, widgetType) => {
+      addWidgetToSection(sectionId, widgetType);
+    },
+  });
+
   let dragSetupKey = $derived(isCustomizeMode ? customizationCategory : null);
   $effect(() => {
     if (dragSetupKey === null) {
-      cleanupDragAndDrop();
+      dnd.cleanup();
       return;
     }
-    const id = setTimeout(() => setupDragAndDrop(), 350);
-    return () => clearTimeout(id);
+    dnd.schedule();
+    return () => dnd.cleanup();
   });
 
   async function loadData() {
     if (!workspaceId) return;
     const currentVersion = ++dataLoadVersion;
+    const targetWorkspace = workspaceId;
+    const targetCollection = collectionId;
+    dataController.abort();
+    const controller = new AbortController();
+    dataController = controller;
+    activeScope = null;
+    loadError = false;
     loading = true;
+    workspace = null;
+    statusCategories = [];
+    sections = [];
+    widgets = [];
+    stats = { totalCollections: 0, itemsByStatusCategory: {}, totalItems: 0 };
+    milestones = [];
     try {
-      const filter = await resolveCollectionContext();
-      if (currentVersion !== dataLoadVersion) return;
-      collectionFilter = filter;
-
-      await loadWorkspace();
-      await loadStatusCategories();
-      await Promise.all([
-        loadStats(),
-        loadChartData(),
-        loadHomepageLayout()
+      const [snapshot, collection, layout] = await Promise.all([
+        workspaceDataStore.getReferenceSnapshot(targetWorkspace),
+        targetCollection ? collections.get(targetCollection, { signal: controller.signal }) : null,
+        loadWorkspaceGradient(targetWorkspace)
       ]);
+      if (controller.signal.aborted || currentVersion !== dataLoadVersion) return;
+      if (!snapshot?.workspace || (targetCollection && !collection)) throw new Error('Overview scope unavailable');
+      workspace = snapshot.workspace;
+      statusCategories = snapshot.status_categories ?? [];
+      currentCollectionName = collection?.name || 'Default';
+      collectionFilter = collection?.ql_query?.trim() || null;
+      if (layout?.sections?.length > 0) {
+        sections = [...layout.sections].sort((a, b) => a.display_order - b.display_order);
+        widgets = normalizeWorkspaceWidgets(layout.widgets);
+      } else {
+        sections = getDefaultSections();
+        widgets = getDefaultWidgets();
+      }
+      savedWidgetWidths = captureWorkspaceWidgetWidths(widgets);
+      activeScope = { workspaceId: targetWorkspace, collectionId: targetCollection, version: currentVersion };
     } catch (error) {
+      if (controller.signal.aborted || currentVersion !== dataLoadVersion) return;
+      loadError = true;
       console.error('Failed to load workspace data:', error);
     } finally {
       if (currentVersion === dataLoadVersion) {
@@ -203,183 +240,94 @@
     }
   }
 
-  async function resolveCollectionContext() {
-    if (!collectionId) {
-      currentCollectionName = 'Default';
-      return null;
-    }
+  const needsStats = $derived(widgets.some(widget => widget.type === 'stats' || widget.type === 'milestone-progress'));
+  const needsCreated = $derived(widgets.some(widget => widget.type === 'created-chart'));
+  const needsCompleted = $derived(widgets.some(widget => widget.type === 'completion-chart'));
 
-    try {
-      const collection = await getCollection(collectionId);
-      if (collection) {
-        currentCollectionName = collection.name || 'Collection';
-        const query = (collection.ql_query || '').trim();
-        return query.length > 0 ? query : null;
-      }
-      currentCollectionName = 'Default';
-      return null;
-    } catch (error) {
-      console.error('Failed to load collection context:', error);
-      currentCollectionName = 'Default';
-      return null;
-    }
-  }
+  $effect(() => {
+    const scope = activeScope;
+    if (!scope || !needsStats) return;
+    const controller = new AbortController();
+    void loadStats(scope.workspaceId, scope.collectionId, scope.version, controller.signal);
+    return () => controller.abort();
+  });
 
-  async function loadWorkspace() {
+  async function loadStats(targetWorkspace, targetCollection, version, signal) {
     try {
-      workspace = await api.workspaces.get(workspaceId);
-    } catch (error) {
-      console.error('Failed to load workspace:', error);
-    }
-  }
-
-  async function loadStatusCategories() {
-    try {
-      statusCategories = await api.statusCategories.getAll();
-    } catch (error) {
-      console.error('Failed to load status categories:', error);
-    }
-  }
-
-  async function loadStats() {
-    try {
-      const params = {};
-      if (collectionId) {
-        params.collection_id = collectionId;
-      }
-      const statsData = await api.workspaces.getStats(workspaceId, params);
+      const statsData = await workspaces.getStats(targetWorkspace, targetCollection ? { collection_id: targetCollection } : {}, { signal });
+      if (signal.aborted || version !== dataLoadVersion) return;
       stats.totalCollections = statsData.total_collections || 0;
       stats.totalItems = statsData.total_items || 0;
       stats.itemsByStatusCategory = statsData.items_by_status_category || {};
       milestones = Array.isArray(statsData.milestone_progress) ? statsData.milestone_progress : [];
     } catch (error) {
+      if (signal.aborted || version !== dataLoadVersion) return;
       console.error('Failed to load stats:', error);
     }
   }
 
-  async function loadChartData() {
+  $effect.pre(() => {
+    const scope = activeScope;
+    if (!scope || (!needsCreated && !needsCompleted)) return;
+    void chartRetry;
+    const controller = new AbortController();
+    void loadChartData(scope.workspaceId, scope.collectionId, needsCreated, needsCompleted, scope.version, controller.signal);
+    return () => controller.abort();
+  });
+
+  async function loadChartData(targetWorkspace, targetCollection, created, completed, version, signal) {
+    chartLoading = true;
+    chartError = false;
+    completedByWeekData = [];
+    createdLast7DaysData = [];
     try {
-      const filters = { workspace_id: workspaceId, limit: 5000 };
-      if (collectionId) {
-        filters.collection_id = collectionId;
-      }
-
-      const itemsResponse = await api.items.getAll(filters);
-      const items = itemsResponse?.data ?? [];
-      const fetchedStatuses = await api.statuses.getAll();
-      const statusList = Array.isArray(fetchedStatuses) ? fetchedStatuses : [];
-      const localStatusById = new Map(
-        statusList
-          .filter(status => status?.id)
-          .map(status => [status.id, status])
-      );
-      const localStatusByName = new Map(
-        statusList
-          .filter(status => status?.name)
-          .map(status => [status.name.toLowerCase().trim(), status])
-      );
-      const localCompletedCategoryIds = new Set(
-        statusCategories
-          .filter(category => category?.is_completed)
-          .map(category => category.id)
-      );
-
-      // Completed by week (last 4 weeks aligned to current week)
-      const now = new Date();
-      const startOfCurrentWeek = new Date(now);
-      startOfCurrentWeek.setHours(0, 0, 0, 0);
-      startOfCurrentWeek.setDate(startOfCurrentWeek.getDate() - startOfCurrentWeek.getDay());
-
-      completedByWeekData = [];
-      const totalWeeks = 4;
-      const dayMs = 24 * 60 * 60 * 1000;
-      for (let i = 0; i < totalWeeks; i++) {
-        const offsetWeeks = totalWeeks - 1 - i;
-        const weekStart = new Date(startOfCurrentWeek.getTime() - (offsetWeeks * 7 * dayMs));
-        const weekEnd = new Date(weekStart.getTime() + (7 * dayMs));
-
-        const completedCount = items.filter(item => {
-          if (!isItemCompleted(item, localStatusById, localStatusByName, localCompletedCategoryIds)) return false;
-          const updatedAt = new Date(item.updated_at);
-          return updatedAt >= weekStart && updatedAt < weekEnd;
-        }).length;
-
-        completedByWeekData.push({
-          date: new Date(weekStart),
-          count: completedCount,
-          label: t('workspaceDashboard.weekOf', {
-            date: formatDateOnly(weekStart, { month: 'short', day: 'numeric' })
-          })
-        });
-      }
-
-      // Created last 7 days
-      const sevenDaysAgo = new Date(now.getTime() - (7 * 24 * 60 * 60 * 1000));
-      createdLast7DaysData = [];
-      for (let i = 0; i < 7; i++) {
-        const day = new Date(sevenDaysAgo.getTime() + (i * 24 * 60 * 60 * 1000));
-        const nextDay = new Date(day.getTime() + (24 * 60 * 60 * 1000));
-
-        const createdCount = items.filter(item => {
-          const createdAt = new Date(item.created_at);
-          return createdAt >= day && createdAt < nextDay;
-        }).length;
-
-        createdLast7DaysData.push({
-          date: day,
-          count: createdCount
-        });
-      }
+      const range = overviewChartRange(new Date(), completed);
+      const response = await workspaces.getOverviewCharts(targetWorkspace, {
+        ...range,
+        ...(targetCollection ? { collection_id: targetCollection } : {}),
+        series: [created && 'created', completed && 'completed'].filter(Boolean).join(',')
+      }, { signal });
+      if (signal.aborted || version !== dataLoadVersion) return;
+      const chart = overviewChartData(response.buckets, range.to);
+      completedByWeekData = chart.completed.map(point => ({ ...point, label: t('workspaceDashboard.weekOf', {
+        date: formatDateOnly(point.date, { month: 'short', day: 'numeric' })
+      }) }));
+      createdLast7DaysData = chart.created;
     } catch (error) {
+      if (signal.aborted || version !== dataLoadVersion) return;
+      chartError = true;
       console.error('Failed to load chart data:', error);
+    } finally {
+      if (!signal.aborted && version === dataLoadVersion) chartLoading = false;
     }
   }
 
-  async function loadHomepageLayout() {
-    try {
-      // Single fetch: loadWorkspaceGradient returns the layout so we can also
-      // pull sections/widgets from it without a second API call.
-      const layout = await loadWorkspaceGradient(workspaceId);
-      if (layout && layout.sections && layout.sections.length > 0) {
-        sections = layout.sections.sort((a, b) => a.display_order - b.display_order);
-        widgets = normalizeWorkspaceWidgets(layout.widgets);
-      } else {
-        sections = getDefaultSections();
-        widgets = getDefaultWidgets();
-      }
-    } catch (error) {
-      console.error('Failed to load homepage layout:', error);
-      sections = getDefaultSections();
-      widgets = getDefaultWidgets();
-    }
-    savedWidgetWidths = captureWorkspaceWidgetWidths(widgets);
+  let destroyed = false;
+  let queuedLayout = null;
+
+  function captureLayout() {
+    return {
+      sections: sections.map((s, display_order) => ({ ...s, display_order })),
+      widgets: widgets.map((w, position) => ({ ...w, position })),
+      gradient: get(workspaceGradientIndex),
+      applyToAllViews: get(applyToAllViewsStore),
+      backgroundImageUrl: get(workspaceBackgroundImageUrl) || ''
+    };
   }
 
-  async function saveHomepageLayout() {
+  async function saveHomepageLayout(layout = captureLayout()) {
     if (savePending) {
-      pendingSaveQueued = true;
+      queuedLayout = layout;
       return;
     }
     savePending = true;
     let attemptedLayout = null;
 
     try {
-      attemptedLayout = {
-        sections: sections.map((s, idx) => ({
-          ...s,
-          display_order: idx
-        })),
-        widgets: widgets.map((w, idx) => ({
-          ...w,
-          position: idx
-        })),
-        gradient: get(workspaceGradientIndex),
-        applyToAllViews: get(applyToAllViewsStore),
-        backgroundImageUrl: get(workspaceBackgroundImageUrl) || ''
-      };
+      attemptedLayout = layout;
 
-      await api.workspaces.updateHomepageLayout(workspaceId, attemptedLayout);
-      hydrateWorkspaceGradientLayout(workspaceId, attemptedLayout);
+      await workspaces.updateHomepageLayout(workspaceId, attemptedLayout);
+      if (!destroyed) hydrateWorkspaceGradientLayout(workspaceId, attemptedLayout);
       savedWidgetWidths = captureWorkspaceWidgetWidths(attemptedLayout.widgets);
     } catch (error) {
       console.error('Failed to save homepage layout:', error);
@@ -393,30 +341,38 @@
       errorToast(t('dialogs.alerts.failedToSaveLayout'));
     } finally {
       savePending = false;
-      if (pendingSaveQueued) {
-        pendingSaveQueued = false;
-        debouncedSave();
+      if (queuedLayout) {
+        const next = queuedLayout;
+        queuedLayout = null;
+        void saveHomepageLayout(next);
       }
     }
   }
 
-  const debouncedSave = useDebounce(() => saveHomepageLayout(), 1000);
+  const debouncedSave = useDebouncedAction(() => saveHomepageLayout(), 1000);
+
+  // Section editing. The workspace dashboard keeps its own local state and
+  // debounced save, so persistence is injected.
+  const customization = useDashboardCustomization({
+    updateSection: (sectionId, values) => {
+      sections = sections.map(s => (s.id === sectionId ? { ...s, ...values } : s));
+      debouncedSave();
+    },
+    removeSection: (sectionId) => {
+      sections = sections.filter(s => s.id !== sectionId);
+    },
+    findSection: (sectionId) => sections.find(s => s.id === sectionId),
+    getSectionDisplay: (section) => ({ title: section.title, subtitle: section.subtitle }),
+    getSectionSaveValues: (_section, draft) => draft,
+  });
 
   // Mode toggles
   function toggleEditMode() {
     isEditMode = !isEditMode;
     if (!isEditMode) {
-      // If exiting edit mode while creating a new section, either keep it
-      // (if the user typed a title) or discard it.
-      if (isNewSection && editingSectionId) {
-        if (editingSectionTitle.trim()) {
-          saveSection();
-        } else {
-          sections = sections.filter(s => s.id !== editingSectionId);
-        }
-      }
-      editingSectionId = null;
-      isNewSection = false;
+      // If exiting edit mode while creating a new section, keep it when the
+      // user typed a title and discard it otherwise.
+      customization.commitOrDiscardDraft();
       debouncedSave();
     }
     if (isEditMode && isCustomizeMode) {
@@ -434,57 +390,14 @@
   // Section management
   function addSection() {
     const newSection = {
-      id: crypto.randomUUID(),
+      id: createId(),
       title: t('dashboard.sections.new'),
       subtitle: '',
       display_order: sections.length,
       widget_ids: []
     };
     sections = [...sections, newSection];
-    editingSectionId = newSection.id;
-    editingSectionTitle = newSection.title;
-    editingSectionSubtitle = newSection.subtitle;
-    isNewSection = true; // Mark as new section
-  }
-
-  function startEditingSection(section) {
-    editingSectionId = section.id;
-    editingSectionTitle = section.title;
-    editingSectionSubtitle = section.subtitle || '';
-    isNewSection = false; // Editing existing section
-  }
-
-  function saveSection() {
-    if (!editingSectionId) return;
-
-    sections = sections.map(s =>
-      s.id === editingSectionId
-        ? { ...s, title: editingSectionTitle, subtitle: editingSectionSubtitle }
-        : s
-    );
-    editingSectionId = null;
-    isNewSection = false; // Reset after save
-    debouncedSave();
-  }
-
-  function cancelEditingSection() {
-    // If canceling a new section, remove it from the list
-    if (isNewSection && editingSectionId) {
-      sections = sections.filter(s => s.id !== editingSectionId);
-    }
-
-    editingSectionId = null;
-    isNewSection = false;
-  }
-
-  function handleSectionEditKeydown(event) {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      saveSection();
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      cancelEditingSection();
-    }
+    customization.beginNewSection(newSection);
   }
 
   async function deleteSection(sectionId) {
@@ -509,7 +422,7 @@
   // Widget management
   function addWidgetToSection(sectionId, widgetType) {
     const newWidget = {
-      id: crypto.randomUUID(),
+      id: createId(),
       type: widgetType,
       section_id: sectionId,
       position: widgets.filter(w => w.section_id === sectionId).length,
@@ -570,74 +483,14 @@
     debouncedSave();
   }
 
-  // Drag and drop setup
-  function setupDragAndDrop() {
-    cleanupDragAndDrop();
-
-    // Setup draggable widget cards in sidebar
-    const widgetCards = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-widget-card]'));
-    widgetCards.forEach(cardElement => {
-      const cleanup = draggable({
-        element: cardElement,
-        getInitialData: () => ({
-          type: 'widget-type',
-          widgetType: cardElement.dataset.widgetType
-        }),
-        onDragStart: () => {
-          const currentType = cardElement.dataset.widgetType;
-          draggedWidget = currentType ? { type: currentType } : null;
-          cardElement.style.opacity = '0.5';
-        },
-        onDrop: () => {
-          draggedWidget = null;
-          cardElement.style.opacity = '';
-          dropZoneStates = new Map();
-        }
-      });
-      setupCleanups.push(cleanup);
-    });
-
-    // Setup drop zones for sections
-    const sectionDropZones = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-section-drop-zone]'));
-    sectionDropZones.forEach(element => {
-      const sectionId = element.dataset.sectionId;
-
-      dropZoneStates.set(sectionId, { isOver: false });
-
-      const cleanup = dropTargetForElements({
-        element,
-        canDrop: ({ source }) => source.data.type === 'widget-type',
-        onDragEnter: () => {
-          dropZoneStates.set(sectionId, { isOver: true });
-          dropZoneStates = new Map(dropZoneStates);
-        },
-        onDragLeave: () => {
-          dropZoneStates.set(sectionId, { isOver: false });
-          dropZoneStates = new Map(dropZoneStates);
-        },
-        onDrop: ({ source }) => {
-          dropZoneStates.set(sectionId, { isOver: false });
-          dropZoneStates = new Map(dropZoneStates);
-
-          const data = source.data;
-          if (data.type === 'widget-type') {
-            addWidgetToSection(sectionId, data.widgetType);
-          }
-        }
-      });
-
-      setupCleanups.push(cleanup);
-    });
-  }
-
-  function cleanupDragAndDrop() {
-    setupCleanups.forEach(cleanup => cleanup());
-    setupCleanups = [];
-  }
-
   onDestroy(() => {
-    cleanupDragAndDrop();
-    debouncedSave.cancel();
+    destroyed = true;
+    dataLoadVersion += 1;
+    dataController.abort();
+    dnd.cleanup();
+    void Promise.resolve(debouncedSave.runScheduledNow()).catch(error => {
+      surfaceError(error, { context: 'saveWorkspaceLayoutOnLeave' });
+    });
   });
 
   function getWidgetTitle(type) {
@@ -676,11 +529,12 @@
   contextVars={gradientStyles.contextVars}
   class="workspace-welcome-wrapper"
   contentClass="workspace-welcome p-6"
+  testid="workspace-welcome"
 >
     {#if loading}
-      <div class="flex items-center justify-center h-64">
-        <p style={gradientStyles.emptyStateStyle}>{t('workspaceDashboard.loading')}</p>
-      </div>
+      <StateDisplay type="loading" message={t('workspaceDashboard.loading')} />
+    {:else if loadError}
+      <StateDisplay type="error" message={t('workspaceDashboard.loadError')} onRetry={() => void loadData()} dataTestid="workspace-overview-error" />
     {:else}
     <!-- Header -->
     <ViewHeader
@@ -698,6 +552,7 @@
             variant={isEditMode ? 'primary' : 'default'}
             icon={isEditMode ? X : Edit3}
             onclick={toggleEditMode}
+            dataTestid="workspace-dashboard-edit-toggle"
           >
             {isEditMode ? t('workspaceDashboard.doneEditing') : t('common.edit')}
           </Button>
@@ -707,6 +562,7 @@
             variant={isCustomizeMode ? 'primary' : 'default'}
             icon={isCustomizeMode ? X : LayoutGrid}
             onclick={toggleCustomizeMode}
+            dataTestid="workspace-dashboard-customize"
           >
             {isCustomizeMode ? t('common.done') : t('workspaceDashboard.customize')}
           </Button>
@@ -727,6 +583,7 @@
           size="small"
           icon={Plus}
           onclick={addSection}
+          dataTestid="workspace-add-section"
         >
           {t('layout.addSection')}
         </Button>
@@ -737,37 +594,38 @@
     <div class="space-y-6">
       {#each sections as section (section.id)}
         {@const sectionWidgets = getWidgetsForSection(section.id)}
-        <Card glass padding="spacious">
+        <Card glass padding="spacious" dataTestid="workspace-section">
           <!-- Section header -->
           <div class="flex items-center justify-between mb-4">
-            {#if editingSectionId === section.id}
+            {#if customization.editingSectionId === section.id}
               <!-- Editing mode -->
               <div class="flex-1 flex items-center gap-2">
                 <Input
                   type="text"
-                  bind:value={editingSectionTitle}
+                  bind:value={customization.editingSectionTitle}
                   class="text-lg font-semibold"
                   placeholder={t('dashboard.sections.titlePlaceholder')}
-                  onkeydown={handleSectionEditKeydown}
+                  onkeydown={customization.handleSectionEditKeydown}
+                  dataTestid="workspace-section-title-input"
                 />
                 <Input
                   type="text"
-                  bind:value={editingSectionSubtitle}
+                  bind:value={customization.editingSectionSubtitle}
                   placeholder={t('dashboard.sections.subtitlePlaceholder')}
-                  onkeydown={handleSectionEditKeydown}
+                  onkeydown={customization.handleSectionEditKeydown}
                   size="small"
                 />
                 <Button
                   variant="primary"
                   size="small"
-                  onclick={saveSection}
+                  onclick={customization.save}
                 >
                   {t('common.save')} <span class="ml-1 opacity-60">⏎</span>
                 </Button>
                 <Button
                   variant="default"
                   size="small"
-                  onclick={cancelEditingSection}
+                  onclick={customization.cancel}
                 >
                   {t('common.cancel')} <span class="ml-1 opacity-60">Esc</span>
                 </Button>
@@ -785,8 +643,9 @@
                 <div class="flex items-center gap-2">
                   <button
                     class="section-edit p-2 rounded"
-                    onclick={() => startEditingSection(section)}
+                    onclick={() => customization.startEditing(section)}
                     title={t('dashboard.sections.rename')}
+                    data-testid="workspace-section-edit"
                   >
                     <Pencil class="h-4 w-4" />
                   </button>
@@ -836,12 +695,26 @@
                   >
                     {#if widget.type === 'stats'}
                       <StatsCardWidget {stats} {statusCategories} />
-                    {:else if widget.type === 'completion-chart'}
-                      <CompletionChartWidget chartData={completedByWeekData} />
-                    {:else if widget.type === 'created-chart'}
-                      <CreatedChartWidget chartData={createdLast7DaysData} />
+                    {:else if widget.type === 'completion-chart' || widget.type === 'created-chart'}
+                      {#if chartLoading}
+                        <StateDisplay type="loading" dataTestid="workspace-chart-loading" />
+                      {:else if chartError}
+                        <StateDisplay type="error" message={t('workspaceDashboard.chartError')} onRetry={() => chartRetry += 1} dataTestid="workspace-chart-error" />
+                      {:else if widget.type === 'completion-chart'}
+                        <CompletionChartWidget chartData={completedByWeekData} />
+                      {:else}
+                        <CreatedChartWidget chartData={createdLast7DaysData} />
+                      {/if}
                     {:else if widget.type === 'milestone-progress'}
                       <MilestoneProgressWidget {milestones} />
+                    {:else if widget.type === 'story-points-by-assignee'}
+                      <StoryPointsWidget {workspaceId} />
+                    {:else if widget.type === 'support-metrics'}
+                      <SupportMetricsWidget
+                        {workspaceId}
+                        {collectionId}
+                        config={widget.config ?? {}}
+                      />
                     {:else if widget.type === 'recent-items'}
                       <RecentItemsWidget {workspaceId} {collectionFilter} />
                     {:else if widget.type === 'my-tasks'}
@@ -854,6 +727,8 @@
                       <IterationTimelineWidget {workspaceId} />
                     {:else if widget.type === 'test-coverage'}
                       <TestCoverageWidget {workspaceId} collectionId={collectionId} />
+                    {:else if widget.type === 'zammad-support-overview'}
+                      <ZammadSupportWidget {workspaceId} />
                     {:else if widget.type === 'saved-search'}
                       <SavedSearchWidget
                         {workspaceId}

@@ -1,8 +1,8 @@
-import { api } from '../api.js';
+import { assets } from '../api/assets.js';
 
 /**
  * @param {number} assetId
  */
 export function loadMobileAssetSummary(assetId) {
-  return api.assets.get(assetId);
+  return assets.get(assetId);
 }

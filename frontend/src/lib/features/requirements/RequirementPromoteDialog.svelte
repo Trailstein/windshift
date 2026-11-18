@@ -8,7 +8,8 @@
   import Select from '../../components/Select.svelte';
   import UserPicker from '../../pickers/UserPicker.svelte';
   import Spinner from '../../components/Spinner.svelte';
-  import { api } from '../../api.js';
+import { pages } from '../../api/pages.js';
+import { requirements } from '../../api/requirements.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { requirementTypeOptions } from './requirementTypes.js';
   import { requirementStatusOptions } from './requirementStatuses.js';
@@ -27,6 +28,7 @@
   let saving = $state(false);
   let error = $state('');
   let pageContent = $state('');
+  let pageTitle = $state('');
   let pageLoading = $state(false);
   let insertTemplate = $state(true);
   let loadSeq = 0;
@@ -40,13 +42,14 @@
     pageLoading = true;
     error = '';
     try {
-      const page = await api.pages.getPage(workspaceId, pageId);
+      const page = await pages.getPage(workspaceId, pageId);
       if (seq !== loadSeq) return;
       pageContent = page?.content ?? '';
+      pageTitle = page?.title ?? '';
       insertTemplate = !pageContent.trim();
     } catch (err) {
       if (seq !== loadSeq) return;
-      console.error('Failed to load page for promote:', err);
+      error = err?.message || t('requirements.loadError');
       pageContent = '';
       insertTemplate = true;
     } finally {
@@ -65,6 +68,7 @@
       loadSeq += 1;
       error = '';
       pageContent = '';
+      pageTitle = '';
       pageLoading = false;
       insertTemplate = true;
     }
@@ -77,10 +81,10 @@
       if (pageIsEmpty && insertTemplate) {
         const template = applyStarterTemplate(requirementType, t);
         if (template) {
-          await api.pages.updatePage(workspaceId, pageId, { content: template });
+          await pages.updatePage(workspaceId, pageId, { title: pageTitle, content: template });
         }
       }
-      const promoted = await api.requirements.promote(workspaceId, pageId, {
+      const promoted = await requirements.promote(workspaceId, pageId, {
         requirement_type: requirementType,
         status,
         owner_id: ownerId,
@@ -121,12 +125,12 @@
       />
     {/if}
   </div>
-  <DialogFooter>
-    <Button variant="secondary" onclick={() => (open = false)} disabled={saving}>
-      {t('common.cancel')}
-    </Button>
-    <Button onclick={submit} disabled={saving || pageLoading}>
-      {t('requirements.promote')}
-    </Button>
-  </DialogFooter>
+  <DialogFooter
+    cancelLabel={t('common.cancel')}
+    confirmLabel={t('requirements.promote')}
+    confirmDisabled={saving || pageLoading}
+    loading={saving}
+    onCancel={() => (open = false)}
+    onConfirm={submit}
+  />
 </Modal>

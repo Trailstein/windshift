@@ -217,6 +217,7 @@ func (h *RunnerBrokerHandler) ProxyLLM(w http.ResponseWriter, r *http.Request) {
 	pricing := h.llmConns.ModelPricing(llm.ProviderType(cfg.ProviderType), cfg.Model)
 	request.EnablePromptCache = cfg.Protocol == llm.APIContractAnthropic && pricing != nil && pricing.HasCompleteCacheRates()
 	client := llm.NewProviderClient(llm.ConnectionConfig{
+		Controls:     cfg.Controls,
 		ProviderType: llm.ProviderType(cfg.ProviderType), Model: cfg.Model,
 		APIKey: cfg.APIKey, BaseURL: cfg.BaseURL, ProviderConfig: cfg.ProviderConfig,
 		Timeout: llmResponseHeaderTimeout,
@@ -224,7 +225,10 @@ func (h *RunnerBrokerHandler) ProxyLLM(w http.ResponseWriter, r *http.Request) {
 
 	// Inference can outlive the server's ordinary 30s response deadline.
 	unbindStreamDeadlines(w)
-	response, err := client.Complete(r.Context(), request)
+	// A run is one conversation. Every turn, retry, and tool call from the
+	// harness shares this id so the provider can route and cache consistently.
+	ctx := llm.WithSessionID(r.Context(), fmt.Sprintf("ws-run-%d", runID))
+	response, err := client.Complete(ctx, request)
 	if err != nil {
 		respondServiceUnavailable(w, r, services.RedactString(err.Error()))
 		return
@@ -234,7 +238,7 @@ func (h *RunnerBrokerHandler) ProxyLLM(w http.ResponseWriter, r *http.Request) {
 			response.Choices[i].Message.ProviderBinding = binding
 		}
 	}
-	h.persistLLMUsage(runID, cfg, request, response.Usage)
+	h.persistLLMUsage(r.Context(), runID, cfg, request, response.Usage)
 	w.Header().Set("Cache-Control", "no-store")
 	respondJSON(w, http.StatusOK, response)
 }
@@ -244,56 +248,25 @@ func llmBindingFingerprint(connectionID int, providerType, model string) string 
 	return fmt.Sprintf("sha256:%x", sum[:])
 }
 
-func (h *RunnerBrokerHandler) persistLLMUsage(runID int, cfg *llm.ConnectionRuntimeConfig, request llm.CompletionRequest, usage llm.Usage) {
+func (h *RunnerBrokerHandler) persistLLMUsage(ctx context.Context, runID int, cfg *llm.ConnectionRuntimeConfig, request llm.CompletionRequest, usage llm.Usage) {
 	if h.usage == nil {
 		return
 	}
-	record := repository.LLMUsageRecord{
-		RunID: runID, Model: cfg.Model, PromptTokens: usage.PromptTokens,
-		CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
-		CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
-		ReasoningTokens: usage.ReasoningTokens,
+	// The descriptor carries only non-secret identity plus catalog pricing; the
+	// client holding the decrypted key stays inside the manager.
+	descriptor := llm.ConnectionDescriptor{
+		ProviderType: llm.ProviderType(cfg.ProviderType),
+		Model:        cfg.Model,
+		Pricing:      h.llmConns.ModelPricing(llm.ProviderType(cfg.ProviderType), cfg.Model),
 	}
-	pricing := h.llmConns.ModelPricing(llm.ProviderType(cfg.ProviderType), cfg.Model)
-	switch {
-	case usage.ProviderCostUSD != nil:
-		// The provider billed a number; it beats any rate we could apply.
-		record.CostUSD = usage.ProviderCostUSD
-		record.CostSource = "provider"
-	case pricing != nil && pricing.CanPriceUsage(usage):
-		cost := pricing.CostUSD(usage, completionRequestImageCount(request))
-		record.CostUSD = &cost
-		record.CostSource = "computed"
-	case pricing != nil:
-		// Rates exist but not for every class this call actually used. Pricing
-		// it anyway would bill a cache write at the base input rate, so the row
-		// stays costless — but it is recorded as unpriced rather than left
-		// indistinguishable from a model with no configured rates at all.
-		record.CostSource = "unpriced"
-		slog.Warn("llm usage not priced: model pricing is missing a rate for a token class this call used",
-			slog.Int("run_id", runID),
-			slog.String("model", cfg.Model),
-			slog.Int("cache_read_tokens", usage.CacheReadTokens),
-			slog.Int("cache_write_tokens", usage.CacheWriteTokens),
-		)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := h.usage.Insert(ctx, record); err != nil {
+	_, err := services.RecordLLMCall(ctx, h.usage, runID, descriptor, services.MeteredCall{
+		Usage:  usage,
+		Images: llm.CompletionRequestImageCount(request),
+		Calls:  1,
+	})
+	if err != nil {
 		slog.Warn("persist llm usage", slog.Int("run_id", runID), slog.Any("error", err))
 	}
-}
-
-func completionRequestImageCount(request llm.CompletionRequest) int {
-	count := 0
-	for _, message := range request.Messages {
-		for _, attachment := range message.Attachments {
-			if strings.HasPrefix(strings.ToLower(attachment.MimeType), "image/") {
-				count++
-			}
-		}
-	}
-	return count
 }
 
 // allowedGitProxyPath reports whether the {gitpath...} tail is one of the three
@@ -513,26 +486,18 @@ func (h *RunnerBrokerHandler) ProxyHTTP(w http.ResponseWriter, r *http.Request) 
 	proxy.ServeHTTP(w, r)
 }
 
-// ssrfSafeTransport is an http.RoundTripper whose dialer rejects connections
-// to non-public IPs. It reuses utils.SafeNetDialer, which checks the resolved
-// address post-resolution but pre-handshake (via ControlContext), so the guard
-// is robust against DNS rebinding. The blocklist is the conservative SSRF
-// superset (loopback, RFC1918, CGNAT 100.64/10, link-local, multicast and the
-// unspecified 0.0.0.0/:: addresses that route to localhost) — broader than the
-// plain IsPrivateIP check, which misses several localhost-reachable ranges.
-// Used by the HTTP egress broker.
+// ssrfSafeTransport is the shared SSRF-safe RoundTripper for the egress
+// brokers. The dialer checks the resolved address post-resolution but
+// pre-handshake (utils.SafeNetDialer), so the guard is robust against DNS
+// rebinding, and the transport honors HTTP(S)_PROXY / NO_PROXY only while local
+// connections are allowed. With --allow-local-connections=false the proxy hook
+// returns nil, so an environment proxy cannot become an unchecked alternate
+// dial path. Used by the git and HTTP egress brokers.
 func ssrfSafeTransport(responseHeaderTimeout time.Duration) http.RoundTripper {
-	return utils.ConfigureHTTPTransport(&http.Transport{
-		// No ProxyFromEnvironment (WI-238 security Phase 7): an env-configured
-		// HTTP(S)_PROXY would be dialed directly, bypassing the post-resolution
-		// blocklist below and reopening the SSRF hole the dialer closes. The
-		// broker always connects to the validated target itself.
-		Proxy:                 nil,
-		ResponseHeaderTimeout: responseHeaderTimeout,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		DialContext:           utils.SafeNetDialer(10 * time.Second).DialContext,
-	})
+	transport := utils.NewSSRFSafeTransport(10 * time.Second)
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	transport.IdleConnTimeout = 60 * time.Second
+	return transport
 }
 
 // authorizeGitPush parses the pushed ref-update commands from a

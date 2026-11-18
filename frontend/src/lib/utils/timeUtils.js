@@ -1,5 +1,34 @@
 // Shared helpers for time parsing and synchronization between duration strings and HH:MM values.
 
+const FALLBACK_TIMEZONES = [
+  'UTC',
+  'Europe/Berlin',
+  'Europe/London',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'America/Sao_Paulo',
+  'Asia/Tokyo',
+  'Australia/Sydney',
+];
+
+/**
+ * Return the IANA timezone identifiers known to the runtime, so pickers can
+ * offer every zone (including South America) instead of a hardcoded subset.
+ * Falls back to a small curated set when Intl.supportedValuesOf is unavailable.
+ */
+export function listIanaTimezones() {
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
+      return Intl.supportedValuesOf('timeZone');
+    }
+  } catch {
+    // fall through to the curated list
+  }
+  return [...FALLBACK_TIMEZONES];
+}
+
 /**
  * Parse a duration string like "2h", "30m", "2h30m", "1d", or "3d 4h" (8 hours/day by default).
  * Returns total minutes.
@@ -70,6 +99,39 @@ export function durationToString(totalMinutes, options = {}) {
   if (hours === 0) return `${mins}m`;
   if (mins === 0) return `${hours}h`;
   return `${hours}h${mins}m`;
+}
+
+/**
+ * Convert total minutes to the spaced "1h 30m" form used by time reports,
+ * timesheets, and the day planner. Returns '0m' for zero/negative input.
+ */
+export function formatDurationMinutes(totalMinutes) {
+  const minutes = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours === 0) return `${mins}m`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+}
+
+/**
+ * Format an elapsed-millisecond span as "Nms" / "N.Ns". Callers pick the
+ * decimal precision their surface needs (2 for compact log rows, 1 for
+ * detail views). Returns '-' for non-finite input.
+ */
+export function formatElapsedMs(ms, decimals = 1) {
+  if (!Number.isFinite(ms)) return '-';
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(decimals)}s`;
+}
+
+/**
+ * Elapsed milliseconds between an action log's start and completion, or null
+ * when either timestamp is missing.
+ */
+export function actionLogElapsedMs(log) {
+  if (!log?.started_at || !log?.completed_at) return null;
+  return new Date(log.completed_at).getTime() - new Date(log.started_at).getTime();
 }
 
 /**

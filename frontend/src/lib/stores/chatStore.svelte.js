@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { ai, llmProviders } from '../api/ai.js';
 import { agentRuns } from './agentRuns.svelte.js';
 
 let open = $state(false);
@@ -33,12 +33,25 @@ function applyGeneralSession(session, storedMessages, afterMessageId = 0) {
   sessionType = 'general';
   sessionWorkspaceId = 0;
   agentProfileId = 0;
-  messages = (Array.isArray(storedMessages) ? storedMessages : []).map((message) => ({
+  messages = (Array.isArray(storedMessages) ? storedMessages : []).map(toChatMessage);
+  historyAfterMessageId = afterMessageId;
+}
+
+/**
+ * Normalize a stored or live message into the shape the panel renders. Model
+ * and usage are carried through so a turn's metering survives a reload — the
+ * fields are absent on user turns, which is why this maps defensively rather
+ * than spreading.
+ */
+function toChatMessage(message) {
+  const normalized = {
     id: message.id,
     role: message.role,
     content: message.content,
-  }));
-  historyAfterMessageId = afterMessageId;
+  };
+  if (message.model) normalized.model = message.model;
+  if (message.usage) normalized.usage = message.usage;
+  return normalized;
 }
 
 async function loadGeneralHistory() {
@@ -46,10 +59,10 @@ async function loadGeneralHistory() {
   if (historyPromise) return historyPromise;
   historyPromise = (async () => {
     try {
-      const session = await api.ai.getGeneralSession();
+      const session = await ai.getGeneralSession();
       let stored = [];
       if (session?.id) {
-        stored = await api.ai.getSessionMessages(session.id);
+        stored = await ai.getSessionMessages(session.id);
       }
       applyGeneralSession(session, stored);
       historyLoaded = true;
@@ -66,8 +79,8 @@ async function startNewGeneralChat() {
   if (conversationLoading) return;
   conversationLoading = true;
   try {
-    const session = await api.ai.getGeneralSession();
-    const stored = session?.id ? await api.ai.getSessionMessages(session.id) : [];
+    const session = await ai.getGeneralSession();
+    const stored = session?.id ? await ai.getSessionMessages(session.id) : [];
     applyGeneralSession(session, stored, messageID(Array.isArray(stored) ? stored : []));
     messages = [];
     error = '';
@@ -85,17 +98,13 @@ async function loadSession(session) {
   conversationLoading = true;
   historyLoaded = false;
   try {
-    const stored = await api.ai.getSessionMessages(session.id);
+    const stored = await ai.getSessionMessages(session.id);
     sessionId = session.id;
     sessionType = session.session_type || 'standard';
     sessionWorkspaceId = session.workspace_id || 0;
     agentProfileId = session.agent_profile_id || 0;
     historyAfterMessageId = 0;
-    messages = (Array.isArray(stored) ? stored : []).map((message) => ({
-      id: message.id,
-      role: message.role,
-      content: message.content,
-    }));
+    messages = (Array.isArray(stored) ? stored : []).map(toChatMessage);
     error = '';
     itemKeyMap = {};
     historyLoaded = true;
@@ -123,8 +132,8 @@ async function prepareWorkspaceOptions(workspaceId, allowStandard) {
 
   try {
     const [sessionResult, agentResult] = await Promise.all([
-      api.ai.listSessions(),
-      api.ai.listAvailableStandardAgents(normalizedWorkspaceId),
+      ai.listSessions(),
+      ai.listAvailableStandardAgents(normalizedWorkspaceId),
     ]);
     sessions = (Array.isArray(sessionResult) ? sessionResult : []).filter(
       (session) =>
@@ -164,7 +173,7 @@ async function startStandardConversation(workspaceId, profileId = agentProfileId
   conversationLoading = true;
   try {
     const agent = availableAgents.find((candidate) => candidate.id === normalizedProfileId);
-    const session = await api.ai.createStandardSession(normalizedWorkspaceId, {
+    const session = await ai.createStandardSession(normalizedWorkspaceId, {
       agent_profile_id: normalizedProfileId,
       ...(agent?.name ? { title: agent.name } : {}),
     });
@@ -182,7 +191,7 @@ async function archiveCurrentSession() {
   conversationLoading = true;
   const archivedID = sessionId;
   try {
-    await api.ai.archiveSession(archivedID);
+    await ai.archiveSession(archivedID);
     sessions = sessions.filter((session) => session.id !== archivedID);
     historyLoaded = false;
     await loadGeneralHistory();
@@ -196,7 +205,7 @@ async function archiveCurrentSession() {
 async function loadConnections() {
   if (connectionsLoaded) return;
   try {
-    const result = await api.llmProviders.getEnabled();
+    const result = await llmProviders.getEnabled();
     connections = Array.isArray(result) ? result : [];
     connectionsLoaded = true;
   } catch (err) {
@@ -242,14 +251,14 @@ async function sendMessage(text, context) {
   try {
     const result =
       sessionType === 'general'
-        ? await api.ai.chat(
+        ? await ai.chat(
             text,
             connectionId || undefined,
             sessionId || undefined,
             context,
             historyAfterMessageId
           )
-        : await api.ai.chat(text, undefined, sessionId || undefined, context);
+        : await ai.chat(text, undefined, sessionId || undefined, context);
     sessionId = result.session_id || sessionId;
     const assistantMsg = {
       id: result.message_id,
@@ -261,6 +270,8 @@ async function sendMessage(text, context) {
       stopReason: result.stop_reason || '',
       needsReview: result.needs_review || false,
       reviewReasons: result.review_reasons || [],
+      model: result.model || '',
+      usage: result.usage || null,
     };
     messages = [...messages, assistantMsg];
     extractItemKeys(assistantMsg.toolCalls);
@@ -271,6 +282,9 @@ async function sendMessage(text, context) {
       role: 'assistant',
       content: '',
       error: error,
+      // The server attaches the provider's message only for system admins; it
+      // is the actionable part of a rejected request.
+      errorDetail: err?.details?.provider_error || '',
     };
     messages = [...messages, errorMsg];
   } finally {
@@ -332,6 +346,17 @@ function clearHistory() {
   messages = [];
   error = '';
   itemKeyMap = {};
+}
+
+// Rewrite bare item keys (ACME-123) into markdown links when a prior item
+// search resolved the key, so read-only chat rendering links them.
+export function preprocessItemKeys(text) {
+  if (!text) return '';
+  return text.replace(/\b([A-Z]{2,10}-\d+)\b/g, (_match, key) => {
+    const item = itemKeyMap?.[key];
+    const href = item ? `/workspaces/${item.workspaceId}/items/${item.id}` : '#';
+    return `[${key}](${href})`;
+  });
 }
 
 export const chatStore = {

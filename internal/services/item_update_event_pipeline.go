@@ -65,11 +65,13 @@ func newStatusTransitionActionEvent(original, updated *models.Item, actorUserID 
 		WorkspaceID: updated.WorkspaceID,
 		ItemID:      updated.ID,
 		ActorUserID: actorUserID,
+		ItemTypeID:  updated.ItemTypeID,
 		OldValues:   map[string]any{"status_id": original.StatusID},
 		NewValues: map[string]any{
 			"status_id":   updated.StatusID,
 			"title":       updated.Title,
 			"assignee_id": updated.AssigneeID,
+			"team_id":     updated.TeamID,
 			"creator_id":  updated.CreatorID,
 		},
 	}

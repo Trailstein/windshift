@@ -1,30 +1,30 @@
 <script>
-  import { Menu } from '@lucide/svelte';
+  import { setContext } from 'svelte';
+  import Menu from '@lucide/svelte/icons/menu';
   import { useEventListener } from 'runed';
-  import { api } from '../api.js';
+  import { auth } from '../api/auth.js';
   import Button from '../components/Button.svelte';
   import Spinner from '../components/Spinner.svelte';
   import EmailVerificationBanner from '../features/notifications/EmailVerificationBanner.svelte';
   import CollectionNavigation from '../features/collections/CollectionNavigation.svelte';
-  import Footer from '../layout/Footer.svelte';
   import MainSidebar from '../layout/MainSidebar.svelte';
+  import { isCollectionContentView, VIEW_BACKGROUND_CONTEXT } from '../layout/viewBackgroundContext.js';
+  import '../layout/viewBackground.css';
   import {
     GLOBAL_COLLECTION_VIEWS,
     currentRoute,
     isWorkspaceRoute,
+    matchRoute,
     navigate,
   } from '../router.js';
-  import { hydrateCurrentWorkspaceFromSharedData } from '../services/authenticatedShellUI.js';
-  import {
-    authStore,
-    currentWorkspace,
-    uiStore,
-    workspaceDataStore,
-    workspacesStore,
-  } from '../stores';
+  import { toLogical } from '../runtime/contextPath.js';
+  import { authStore } from '../stores/auth.svelte.js';
+  import { currentWorkspace, workspacesStore } from '../stores/workspaces.svelte.js';
+  import { uiStore } from '../stores/ui.svelte.js';
+  import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
   import { aiStore } from '../stores/aiStore.svelte.js';
   import { terminalStore } from '../stores/terminalStore.svelte.js';
-  import { clearWorkspaceGradient } from '../stores/workspaceGradient.svelte.js';
+  import { useGradientStyles } from '../stores/workspaceGradient.svelte.js';
   import { toHotkeyString } from '../utils/keyboardShortcuts.js';
   import { LazyComponentLoader } from '../utils/lazyComponentLoader.svelte.js';
   import { hasSessionExpired, reloadIfBuildChanged } from '../utils/lazyLoadRecovery.js';
@@ -33,16 +33,27 @@
   import MainAppOverlays from './MainAppOverlays.svelte';
   import MainRouteContent from './MainRouteContent.svelte';
   import { useMainAppLifecycle } from './useMainAppLifecycle.js';
+  import { useMainAppWorkspaceContext } from './useMainAppWorkspaceContext.svelte.js';
   import {
     CREATE_MODAL_WORKSPACE_VIEWS,
     MAIN_APP_COMPONENT_LOADERS,
     MAIN_APP_TEST_VIEWS,
+    prefetchIdleMainAppComponents,
+    prefetchMainAppForView,
     resolveEffectiveMainAppView,
   } from './mainAppRoutes.js';
-  import {
-    getMainAppWorkspaceRedirect,
-    resolveMainAppWorkspaceContext,
-  } from './mainAppWorkspaceContext.js';
+  import { getMainAppWorkspaceRedirect } from './mainAppWorkspaceContext.js';
+  import { getDisabledViewRedirect } from './mainAppViewGuard.js';
+  import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
+  import { VIRTUAL_SCROLL_CONTEXT } from '../virtualization/types';
+
+  const backgroundStyles = useGradientStyles();
+  const sharedBackgroundActive = $derived(isCollectionContentView($currentRoute.view));
+  setContext(VIEW_BACKGROUND_CONTEXT, {
+    get active() {
+      return sharedBackgroundActive;
+    },
+  });
 
   let showCommandPalette = $state(false);
   let showCreateModal = $state(false);
@@ -54,6 +65,13 @@
   let createModalParentContext = $state(null);
   let showEmailVerificationBanner = $state(false);
   let mobileWorkspaceNavOpen = $state(false);
+  let mainScrollElement = $state(null);
+  setContext(VIRTUAL_SCROLL_CONTEXT, {
+    get element() { return mainScrollElement; },
+    get revision() {
+      return `${showEmailVerificationBanner}|${mobileWorkspaceNavOpen}|${$uiStore.reviewFullscreen}|${$currentRoute.view}`;
+    },
+  });
 
   let terminalState = $derived($terminalStore);
   let TerminalPanelComponent = $state(null);
@@ -70,6 +88,23 @@
       void recoverFromLazyLoadFailure();
     },
   });
+
+  // Warm the likely next routes once the browser is idle (WI-1761).
+  prefetchIdleMainAppComponents();
+
+  /** Hover/focus prefetch: load the route chunk behind a link before the
+   * click, so warm navigations resolve without ever showing a spinner. */
+  function prefetchRouteChunkFromLink(target) {
+    const anchor = target?.closest?.('a[href]');
+    if (!anchor) return;
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      const { view } = matchRoute(toLogical(url.pathname)) ?? {};
+      if (view) prefetchMainAppForView(view);
+    } catch {
+      // Unparseable href — navigation itself will surface the problem.
+    }
+  }
 
   async function loadTerminalPanel() {
     if (TerminalPanelComponent || terminalLoading) return;
@@ -112,6 +147,15 @@
   useEventListener(() => (isResizingTerminal ? document : null), 'mousemove', onTerminalMouseMove);
   useEventListener(() => (isResizingTerminal ? document : null), 'mouseup', onTerminalMouseUp);
 
+  let lastDisplayCacheUserID = null;
+  $effect(() => {
+    const userID = $authStore.user?.id ?? null;
+    if (lastDisplayCacheUserID !== null && userID !== lastDisplayCacheUserID) {
+      workspaceDataStore.resetUserDisplayCache();
+    }
+    lastDisplayCacheUserID = userID;
+  });
+
   $effect(() => {
     if (!isResizingTerminal) return;
     document.body.style.cursor = 'col-resize';
@@ -125,7 +169,7 @@
   async function recoverFromLazyLoadFailure() {
     if (!authStore.isAuthenticated) return;
 
-    sessionRevalidationPromise ??= hasSessionExpired(api.auth.getCurrentUser);
+    sessionRevalidationPromise ??= hasSessionExpired(auth.getCurrentUser);
     const sessionExpired = await sessionRevalidationPromise;
     sessionRevalidationPromise = null;
 
@@ -253,30 +297,35 @@
     previousRoutePath = routePath;
   });
 
-  $effect(() => {
-    const route = $currentRoute;
-    const context = resolveMainAppWorkspaceContext(
-      route,
-      $workspacesStore.personalWorkspace?.id
-    );
-
-    if (context.kind === 'workspace') {
-      void hydrateCurrentWorkspaceFromSharedData(context.workspaceId);
-    } else if (context.kind === 'personal-pending') {
-      void workspacesStore.loadPersonalWorkspace();
-    } else if (context.kind === 'global-collection') {
-      if ($currentWorkspace) currentWorkspace.clear();
-      workspaceDataStore.initializeGlobal();
-      clearWorkspaceGradient();
-    } else {
-      currentWorkspace.clear();
-      workspaceDataStore.reset();
-      clearWorkspaceGradient();
-    }
-  });
+  const navigationLifetime = useMainAppWorkspaceContext(
+    () => $currentRoute,
+    () => $workspacesStore.personalWorkspace?.id
+  );
 
   $effect(() => {
     const redirect = getMainAppWorkspaceRedirect($currentRoute, $currentWorkspace);
+    if (redirect) navigate(redirect, { replace: true });
+  });
+
+  // Redirect direct navigation to a collection view the scope has disabled.
+  // The load is awaited through the reactive entry so the decision uses real
+  // settings, and waits for the workspace record so the default view is
+  // known. Workspace-only tools entries are visibility toggles and stay
+  // reachable, so they are not part of this guard.
+  $effect(() => {
+    const route = $currentRoute;
+    const viewId = route.view?.startsWith('workspace-') ? route.view.slice('workspace-'.length) : route.view;
+    if (!viewId || !viewSettingsStore.allViewIds.includes(viewId)) return;
+    const workspaceId = route.params?.id;
+    if (!workspaceId) return;
+    if (!$currentWorkspace?.id) return; // hydration re-runs this effect
+    const collectionId = route.params?.collectionId ?? null;
+
+    void viewSettingsStore.load(workspaceId, collectionId);
+    const entry = viewSettingsStore.entryFor(workspaceId, collectionId);
+    if (!entry?.loaded) return;
+
+    const redirect = getDisabledViewRedirect(route, $currentWorkspace);
     if (redirect) navigate(redirect, { replace: true });
   });
 
@@ -285,7 +334,13 @@
   });
 </script>
 
-<div class="desktop-app-shell h-dvh min-h-0 overflow-hidden flex flex-col" style="background-color: var(--ds-surface);">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="desktop-app-shell h-dvh min-h-0 overflow-hidden flex flex-col"
+  style="background-color: var(--ds-surface);"
+  onpointerover={(event) => prefetchRouteChunkFromLink(event.target)}
+  onfocusin={(event) => prefetchRouteChunkFromLink(event.target)}
+>
   <EmailVerificationBanner
     show={showEmailVerificationBanner}
     ondismiss={() => showEmailVerificationBanner = false}
@@ -321,7 +376,8 @@
       />
     {/if}
     <div class="authenticated-body flex flex-1 min-h-0 overflow-hidden">
-      {#if showWorkspaceNav}
+      {#if showWorkspaceNav && navigationLifetime.ready}
+        {#key navigationLifetime.generation}
         <Button
           class="mobile-workspace-nav-trigger"
           variant="default"
@@ -352,10 +408,13 @@
               : $currentRoute.params.id}
           />
         </div>
-      {:else if showCollectionNav}
+        {/key}
+      {:else if showCollectionNav && navigationLifetime.ready}
+        {#key navigationLifetime.generation}
         <div class="h-full min-h-0">
           <CollectionNavigation collectionId={$currentRoute.params.id} />
         </div>
+        {/key}
       {/if}
 
       <div class="flex-1 flex min-w-0 min-h-0 overflow-hidden main-split-container">
@@ -365,8 +424,20 @@
             ? `width: ${terminalState.splitPercent}%; flex-shrink: 0;`
             : 'flex: 1;'}
         >
-          <main data-testid="main-content-scroll" class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-            <MainRouteContent view={effectiveView} route={$currentRoute} {lazyComponents} />
+          <main
+            bind:this={mainScrollElement}
+            data-testid="main-content-scroll"
+            class="flex-1 min-h-0 overflow-y-auto overscroll-contain"
+            class:view-dot-grid={sharedBackgroundActive && !backgroundStyles.hasCustomBackground}
+            style={sharedBackgroundActive
+              ? `${backgroundStyles.backgroundStyle} ${backgroundStyles.contextVars}`
+              : ''}
+          >
+            {#if navigationLifetime.ready}
+              {#key navigationLifetime.generation}
+                <MainRouteContent view={effectiveView} route={$currentRoute} {lazyComponents} />
+              {/key}
+            {/if}
           </main>
         </div>
 
@@ -394,14 +465,6 @@
     </div>
   </div>
 
-  <footer
-    class="authenticated-footer flex-shrink-0 transition-[margin] duration-200 ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none"
-    style={!$uiStore.reviewFullscreen
-      ? `margin-left: ${$uiStore.navExpanded ? '200px' : '64px'}`
-      : ''}
-  >
-    <Footer />
-  </footer>
 </div>
 
 <MainAppOverlays
@@ -468,11 +531,6 @@
       inset: 3rem 0 0 4rem;
       border: 0;
       background: color-mix(in srgb, var(--ds-blanket, #091e42) 54%, transparent);
-    }
-
-    .authenticated-footer {
-      margin-left: 4rem !important;
-      transform: none !important;
     }
   }
 

@@ -1,20 +1,18 @@
 <script>
-  import {
-    ArrowLeft,
-    Edit,
-    Play,
-    CheckCircle,
-    XCircle,
-    AlertCircle,
-    Clock,
-    ListOrdered,
-    ClipboardList,
-    History,
-    Copy,
-    FileText
-  } from '@lucide/svelte';
+  import Edit from '@lucide/svelte/icons/edit';
+  import Play from '@lucide/svelte/icons/play';
+  import CheckCircle from '@lucide/svelte/icons/check-circle';
+  import XCircle from '@lucide/svelte/icons/x-circle';
+  import AlertCircle from '@lucide/svelte/icons/alert-circle';
+  import Clock from '@lucide/svelte/icons/clock';
+  import ListOrdered from '@lucide/svelte/icons/list-ordered';
+  import ClipboardList from '@lucide/svelte/icons/clipboard-list';
+  import History from '@lucide/svelte/icons/history';
+  import Copy from '@lucide/svelte/icons/copy';
+  import FileText from '@lucide/svelte/icons/file-text';
   import Modal from './Modal.svelte';
   import Button from '../components/Button.svelte';
+  import BackButton from '../components/BackButton.svelte';
   import Card from '../components/Card.svelte';
   import Panel from '../components/Panel.svelte';
   import EmptyState from '../components/EmptyState.svelte';
@@ -22,11 +20,13 @@
   import AlertBox from '../components/AlertBox.svelte';
   import Lozenge from '../components/Lozenge.svelte';
   import PageHeader from '../layout/PageHeader.svelte';
-  import { api } from '../api.js';
+  import { tests } from '../api/tests/index.js';
   import BDDScenarioView from '../features/testing/BDDScenarioView.svelte';
   import { parseScenarioSpec } from '../features/testing/bddSpec.js';
   import { formatAuthenticatedDateTime as formatDateTimeLocale } from '../utils/authenticatedDateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { surfaceError } from '../stores/toasts.svelte.js';
+  import { links } from '../api/configuration.js';
   import { buildRequirementKeyByPageId, pageHref } from '../features/requirements/requirementKeyMap.js';
 
   let {
@@ -77,14 +77,14 @@
     requirementKeyByPageId = new Map();
 
     try {
-      const caseData = await api.tests.testCases.get(workspaceId, numericId);
+      const caseData = await tests.testCases.get(workspaceId, numericId);
       const stepsData = caseData?.format === 'bdd'
         ? []
-        : await api.tests.testCases.steps.getAll(workspaceId, numericId);
+        : await tests.testCases.steps.getAll(workspaceId, numericId);
 
       let connections = null;
       try {
-        connections = await api.tests.testCases.connections(workspaceId, numericId);
+        connections = await tests.testCases.connections(workspaceId, numericId);
       } catch (connErr) {
         if (!(connErr?.status === 404)) {
           throw connErr;
@@ -100,8 +100,8 @@
       if (workspaceId) {
         const [keys, linksResp] = await Promise.all([
           buildRequirementKeyByPageId(workspaceId),
-          api.links.getForItem('test-cases', numericId).catch((linkErr) => {
-            console.warn('Failed to load test case page links:', linkErr);
+          links.getForItem('test-cases', numericId).catch((linkErr) => {
+            surfaceError(linkErr, { context: 'load test case page links', silent: true });
             return null;
           }),
         ]);
@@ -164,7 +164,7 @@
   async function copyFeatureFile() {
     if (!workspaceId || !testCase?.id) return;
     try {
-      const feature = await api.tests.testCases.feature(workspaceId, testCase.id);
+      const feature = await tests.testCases.feature(workspaceId, testCase.id);
       await navigator.clipboard.writeText(feature);
       copyState = 'copied';
     } catch (err) {
@@ -256,7 +256,7 @@
 {/if}
 
 {#snippet previewContent()}
-  <div class="p-6 space-y-6">
+  <div class="p-6 space-y-6" data-testid="test-case-preview">
     <PageHeader
       title={testCase ? testCase.title : t('common.loading')}
       subtitle={testCase?.folder_name ? `${t('testCase.folder')}: ${testCase.folder_name}` : t('testCase.preview')}
@@ -264,9 +264,11 @@
     >
       {#snippet actions()}
         {#if embedded}
-          <Button variant="ghost" icon={ArrowLeft} onclick={handleClose} dataTestid="test-case-detail-back">
-            {backLabel || t('testCase.backToItem')}
-          </Button>
+          <BackButton
+            onclick={handleClose}
+            testid="test-case-detail-back"
+            label={backLabel || t('testCase.backToItem')}
+          />
         {/if}
       {/snippet}
     </PageHeader>
@@ -283,7 +285,7 @@
     {#if loading}
       <StateDisplay type="loading" message={t('common.loading')} />
     {:else if error}
-      <StateDisplay type="error" title={t('common.error')} message={error} />
+      <StateDisplay type="error" title={t('common.error')} message={error} dataTestid="test-case-preview-error" />
     {:else if testCase}
       <div class="space-y-6">
         <!-- Action Buttons -->

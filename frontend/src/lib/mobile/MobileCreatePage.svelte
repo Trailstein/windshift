@@ -1,25 +1,39 @@
 <script>
-  import { api } from '../api.js';
-  import { currentRoute, navigate, setNavigationInterceptor } from '../router.js';
-  import { workspacesStore } from '../stores';
-  import { FileText } from '@lucide/svelte';
+  import { customFields, itemTemplates, itemTypes as itemTypesApi, priorities as prioritiesApi, screens } from '../api/configuration.js';
+  import { labels } from '../api/misc.js';
+  import { getAssignableUsers } from '../api/users.js';
+  import { iterations as iterationsApi, milestones as milestonesApi } from '../api/planning.js';
+  import { time } from '../api/time.js';
+  import { items } from '../api/items.js';
+  import { currentRoute, navigate } from '../router.js';
+  import { useMobileDraft } from './useMobileDraft.svelte.js';
+  import './mobileHeroFields.css';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
+  import FileText from '@lucide/svelte/icons/file-text';
   import NativeSelect from '../components/NativeSelect.svelte';
+  import DatePicker from '../pickers/DatePicker.svelte';
   import CustomFieldRenderer from '../features/items/CustomFieldRenderer.svelte';
   import { loadMobileItemDetailSummary } from './mobileItemDetailData.js';
   import MobileEditorPage from './MobileEditorPage.svelte';
   import MobileConfirmSheet from './MobileConfirmSheet.svelte';
   import MobileOptionSheet from './MobileOptionSheet.svelte';
-  import { autoGrow, enterMovesFocus } from './autoGrowTextarea.js';
+  import { autoGrow, enterMovesFocus } from '../utils/autoGrowTextarea.js';
   import Avatar from '../components/Avatar.svelte';
   import {
     isCreateSystemFieldAutoManaged,
     isCreateSystemFieldRenderable,
-    resolveEffectiveScreenIds,
     systemFieldIdentifiers,
   } from '../utils/screenFields.js';
+  import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
   import { dateInputToISOString } from '../utils/dateFormatter.js';
   import { parseDuration } from '../utils/timeUtils.js';
-  import { isBooleanCustomFieldType } from '../utils/customFieldTypes.js';
+  import {
+    defaultCustomFieldValue,
+    isBooleanCustomFieldType,
+    isCreateRenderableCustomFieldType,
+  } from '../utils/customFieldTypes.js';
+  import { t, translateError } from '../stores/i18n.svelte.js';
 
   /**
    * Full-page create flow for the phone surface (replaces the old modal
@@ -57,12 +71,11 @@
   // resolution as desktop, rendered as one vertical page. Required fields are
   // always visible; optional fields live in a collapsible section.
   let allCustomFields = $state([]);
-  let customFieldsLoaded = $state(false);
-  let currentConfigSet = $state(null);
   let configSetLoadedForWorkspace = $state(null);
   let screenFields = $state([]);
-  let screenFieldsLoadedForKey = $state(null);
-  let screenFieldsLoadingForKey = $state(null);
+  // Non-reactive sync guards — see templatesInFlightKey above.
+  let screenFieldsLoadedForKey = null;
+  let screenFieldsLoadingForKey = null;
   let fieldsLoading = $state(false);
   let customFieldValues = $state({});
   let milestones = $state([]);
@@ -104,77 +117,43 @@
   let mandatoryTemplate = $state(null);
   let selectedTemplateId = $state(null);
   let templatesLoading = $state(false);
-  let templatesInFlightKey = $state(null);
+  // Non-reactive sync guards: read (and written) inside the template-loading
+  // effect's call path, so $state here would make the effect a dependency of
+  // itself and loop forever.
+  let templatesInFlightKey = null;
 
   const templateLocked = $derived(!!mandatoryTemplate);
   const isChild = $derived(!!parent);
-  const workspaces = $derived($workspacesStore.regularWorkspaces ?? []);
+  // Only workspaces where the user holds item.create are valid creation
+  // targets — same gate as the desktop create modal (WI-1438/1440).
+  const workspaces = $derived(
+    ($workspacesStore.regularWorkspaces ?? []).filter((ws) =>
+      workspacePermissions.canCreate(ws.id)
+    )
+  );
   // Personal workspace is loaded on-demand; the store keeps it once fetched.
   const personalWorkspace = $derived($workspacesStore.personalWorkspace ?? null);
 
-  // Unsaved-input guard: leaving with a draft title asks for confirmation —
-  // via the header Cancel and via the back gesture (router interceptor).
-  let confirmDiscardOpen = $state(false);
+  // Unsaved-input guard and draft persistence: a draft title asks for
+  // confirmation before leaving, and title/description survive a reload or app
+  // kill until the item is created or the draft is discarded.
   const isDirty = $derived(title.trim() !== '');
-
-  $effect(() => {
-    setNavigationInterceptor(() => {
-      if (!isDirty) return false;
-      confirmDiscardOpen = true;
-      return true;
-    });
-    return () => setNavigationInterceptor(null);
+  const draft = useMobileDraft({
+    draftKey: () =>
+      isPersonal
+        ? 'ws-draft:m-create:personal'
+        : parentId != null
+          ? `ws-draft:m-create:child-${parentId}`
+          : 'ws-draft:m-create:work',
+    isDirty: () => isDirty,
+    isSaving: () => saving,
+    values: () => ({ title, description }),
+    applyDraft: (saved) => {
+      if (!title && typeof saved?.title === 'string') title = saved.title;
+      if (!description && typeof saved?.description === 'string') description = saved.description;
+    },
+    shouldWrite: () => Boolean(title || description),
   });
-
-  // Draft persistence (sessionStorage): title/description survive a reload
-  // or app kill; cleared on successful create and on explicit discard.
-  const draftKey = $derived(
-    isPersonal
-      ? 'ws-draft:m-create:personal'
-      : parentId != null
-        ? `ws-draft:m-create:child-${parentId}`
-        : 'ws-draft:m-create:work'
-  );
-  let hydratedDraftKey = $state(null);
-  let draftRetired = false;
-  $effect(() => {
-    const key = draftKey;
-    if (hydratedDraftKey === key) return;
-    hydratedDraftKey = key;
-    try {
-      const raw = sessionStorage.getItem(key);
-      if (!raw) return;
-      const draft = JSON.parse(raw);
-      if (!title && typeof draft?.title === 'string') title = draft.title;
-      if (!description && typeof draft?.description === 'string') description = draft.description;
-    } catch {
-      /* corrupt draft — start clean */
-    }
-  });
-  $effect(() => {
-    if (!hydratedDraftKey || saving || draftRetired) return;
-    try {
-      if (title || description) {
-        sessionStorage.setItem(draftKey, JSON.stringify({ title, description }));
-      } else {
-        sessionStorage.removeItem(draftKey);
-      }
-    } catch {
-      /* storage unavailable — drafts are best-effort */
-    }
-  });
-
-  function clearDraft() {
-    // Retire the write-back effect first: when `saving` flips to false in
-    // submit's finally, the effect must not resurrect the draft before the
-    // page unmounts.
-    draftRetired = true;
-    try {
-      sessionStorage.removeItem(draftKey);
-    } catch {
-      /* ignore */
-    }
-  }
 
   const customFieldsById = $derived.by(() => {
     const map = new Map();
@@ -190,6 +169,8 @@
         fieldDef: customFieldsById.get(parseInt(screenField.field_identifier, 10)),
       }))
       .filter((entry) => !!entry.fieldDef)
+      // Linking fields need an existing item; a create form cannot satisfy them.
+      .filter((entry) => isCreateRenderableCustomFieldType(entry.fieldDef.field_type))
   );
 
   const configuredSystemFields = $derived.by(() =>
@@ -210,7 +191,7 @@
   );
 
   const pageTitle = $derived(
-    isPersonal ? 'New personal task' : isChild ? 'New sub-item' : 'New item'
+    isPersonal ? t('mobile.create.personal') : isChild ? t('mobile.create.child') : t('mobile.create.item')
   );
 
   const canSubmit = $derived(
@@ -302,7 +283,7 @@
 
   // Load the effective create screen whenever workspace/type are known.
   $effect(() => {
-    if (isPersonal || !workspaceId || !itemTypeId || !customFieldsLoaded) return;
+    if (isPersonal || !workspaceId || !itemTypeId) return;
     if (configSetLoadedForWorkspace !== workspaceId) return;
     loadScreenFields(workspaceId, itemTypeId);
   });
@@ -321,7 +302,7 @@
   async function loadTypes(wsId) {
     typesLoading = true;
     try {
-      const res = await api.itemTypes.getAll({ workspace_id: wsId });
+      const res = await itemTypesApi.getAll({ workspace_id: wsId });
       itemTypes = Array.isArray(res) ? res : (res?.items ?? []);
       // Keep the current type if still valid, else default to the first.
       if (!itemTypes.some((t) => t.id === itemTypeId)) {
@@ -338,7 +319,6 @@
 
   async function loadWorkspaceFieldData(wsId) {
     await Promise.all([
-      loadCustomFields(),
       loadConfigSetForWorkspace(wsId),
       loadPriorities(wsId),
       loadLabels(wsId),
@@ -348,19 +328,14 @@
     ]);
   }
 
-  // Same resolution the desktop PriorityPicker uses: the workspace's
-  // configured priority set when one exists, otherwise the global list.
+  // The workspace's configured priority set when one exists, otherwise the
+  // global list — resolved through the shared effective-config cache.
   async function loadPriorities(wsId) {
     try {
       let list = [];
-      const workspace = await api.workspaces.get(wsId);
-      if (workspace?.configuration_set_id) {
-        const configSet = await api.configurationSets.get(workspace.configuration_set_id);
-        const configured = configSet?.priorities_detailed || [];
-        list = configured.length > 0 ? configured : await api.priorities.getAll();
-      } else {
-        list = await api.priorities.getAll();
-      }
+      const config = await workspaceDataStore.screenConfig(null);
+      const configured = config?.priorities || [];
+      list = configured.length > 0 ? configured : await prioritiesApi.getAll();
       priorities = [...list].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
     } catch (err) {
       console.error('Failed to load priorities:', err);
@@ -370,7 +345,7 @@
 
   async function loadLabels(wsId) {
     try {
-      labelOptions = (await api.labels.getAll(wsId)) || [];
+      labelOptions = (await labels.getAll(wsId)) || [];
     } catch (err) {
       console.error('Failed to load labels:', err);
       labelOptions = [];
@@ -387,7 +362,7 @@
     if (assigneeOptions) return;
     assigneeLoading = true;
     try {
-      assigneeOptions = (await api.getAssignableUsers(workspaceId)) ?? [];
+      assigneeOptions = (await getAssignableUsers(workspaceId)) ?? [];
     } catch (err) {
       console.error('Failed to load assignable users:', err);
       assigneeOptions = [];
@@ -403,42 +378,16 @@
   );
   const labelNames = $derived(selectedLabels.map((l) => l?.name).filter(Boolean));
 
-  async function loadCustomFields() {
-    if (customFieldsLoaded) return;
-    try {
-      allCustomFields = await api.customFields.getAll();
-    } catch (err) {
-      console.error('Failed to load custom fields:', err);
-      allCustomFields = [];
-    } finally {
-      customFieldsLoaded = true;
-    }
-  }
-
   async function loadConfigSetForWorkspace(wsId) {
     if (configSetLoadedForWorkspace === wsId) return;
     try {
-      const response = await api.configurationSets.getAll();
-      const configSets = response?.configuration_sets || [];
-      let nextConfigSet = null;
-      let defaultConfigSet = null;
-
-      for (const configSet of configSets) {
-        if (configSet.is_default) defaultConfigSet = configSet;
-        if (configSet.workspace_ids?.includes(wsId)) {
-          nextConfigSet = await api.configurationSets.get(configSet.id);
-          break;
-        }
+      if (Number(workspaceDataStore.workspaceId) !== Number(wsId)) {
+        await workspaceDataStore.initialize(wsId);
       }
-
-      if (!nextConfigSet && defaultConfigSet) {
-        nextConfigSet = await api.configurationSets.get(defaultConfigSet.id);
-      }
-
-      currentConfigSet = nextConfigSet;
+      // Warm the shared cache; screen and priority loads resolve through it.
+      await workspaceDataStore.screenConfig(null);
     } catch (err) {
       console.error('Failed to load configuration set:', err);
-      currentConfigSet = null;
     } finally {
       configSetLoadedForWorkspace = wsId;
     }
@@ -451,34 +400,42 @@
     fieldsLoading = true;
     screenFieldsLoadingForKey = key;
     try {
-      const screenId = resolveEffectiveScreenIds(currentConfigSet, typeId, 1).create;
-      const fields = (await api.screens.getFields(screenId)) || [];
+      const config = await workspaceDataStore.screenConfig(typeId);
+      const screenId = config?.screens?.create ?? 1;
+      const [fields, definitions] = await Promise.all([
+        screens.getFields(screenId),
+        customFields.getAll(),
+      ]);
       // Ignore an out-of-order response after a workspace/type change.
       if (`${workspaceId}-${itemTypeId}` !== key) return;
 
-      screenFields = fields;
-      const customIds = fields
-        .filter((field) => field.field_type === 'custom')
-        .map((field) => parseInt(field.field_identifier, 10));
+      screenFields = fields || [];
+      // Definitions load with the screen so the rendered fields and their
+      // required flags cannot disagree.
+      const customIds = new Set(
+        screenFields
+          .filter((field) => field.field_type === 'custom')
+          .map((field) => parseInt(field.field_identifier, 10))
+      );
+      allCustomFields = (definitions || []).filter((field) => customIds.has(field.id));
+
       // Preserve entered values for fields that remain configured across the
       // workspace/type change; only fields new to the screen get defaults.
       const previousValues = customFieldValues;
       customFieldValues = {};
       for (const field of allCustomFields) {
-        if (customIds.includes(field.id)) {
-          const previous = previousValues[field.id];
-          customFieldValues[field.id] =
-            previous !== undefined && previous !== null && previous !== ''
-              ? previous
-              : isBooleanCustomFieldType(field.field_type)
-                ? false
-                : '';
-        }
+        if (!isCreateRenderableCustomFieldType(field.field_type)) continue;
+        const previous = previousValues[field.id];
+        customFieldValues[field.id] =
+          previous !== undefined && previous !== null && previous !== ''
+            ? previous
+            : defaultCustomFieldValue(field.field_type);
       }
       screenFieldsLoadedForKey = key;
     } catch (err) {
       console.error('Failed to load screen fields:', err);
       screenFields = [];
+      allCustomFields = [];
       customFieldValues = {};
       screenFieldsLoadedForKey = key;
     } finally {
@@ -491,7 +448,7 @@
 
   async function loadMilestones(wsId) {
     try {
-      milestones = (await api.milestones.getAll({ workspace_id: wsId, include_global: true })) || [];
+      milestones = (await milestonesApi.getAll({ workspace_id: wsId, include_global: true })) || [];
     } catch (err) {
       console.error('Failed to load milestones:', err);
       milestones = [];
@@ -500,7 +457,7 @@
 
   async function loadIterations(wsId) {
     try {
-      iterations = (await api.iterations.getAll({ workspace_id: wsId, include_global: true })) || [];
+      iterations = (await iterationsApi.getAll({ workspace_id: wsId, include_global: true })) || [];
     } catch (err) {
       console.error('Failed to load iterations:', err);
       iterations = [];
@@ -509,7 +466,7 @@
 
   async function loadTimeProjects(wsId) {
     try {
-      timeProjects = (await api.time.projects.getByWorkspace(wsId)) || [];
+      timeProjects = (await time.projects.getByWorkspace(wsId)) || [];
     } catch (err) {
       console.error('Failed to load time projects:', err);
       timeProjects = [];
@@ -539,7 +496,7 @@
     templatesLoading = true;
     try {
       const list =
-        (await api.itemTemplates.getAll(wsId, { item_type_id: typeId })) ?? [];
+        (await itemTemplates.getAll(wsId, { item_type_id: typeId })) ?? [];
       // Guard against an out-of-order response after another type change.
       if (`${workspaceId}:${itemTypeId}` !== key) return;
 
@@ -577,18 +534,18 @@
 
   function labelForSystemField(field) {
     switch (field.field_identifier) {
-      case 'priority': return 'Priority';
-      case 'assignee': return 'Assignee';
-      case 'milestone': return 'Milestone';
-      case 'iteration': return 'Iteration';
-      case 'project': return 'Project';
-      case 'labels': return 'Labels';
-      case 'due_date': return 'Due date';
-      case 'start_date': return 'Start date';
-      case 'end_date': return 'End date';
-      case 'story_points': return 'Story points';
+      case 'priority': return t('common.priority');
+      case 'assignee': return t('common.assignee');
+      case 'milestone': return t('common.milestone');
+      case 'iteration': return t('common.iteration');
+      case 'project': return t('common.project');
+      case 'labels': return t('common.labels');
+      case 'due_date': return t('common.dueDate');
+      case 'start_date': return t('common.startDate');
+      case 'end_date': return t('common.endDate');
+      case 'story_points': return t('items.storyPoints');
       case 'estimate':
-      case 'estimate_minutes': return 'Estimate';
+      case 'estimate_minutes': return t('items.estimate');
       default: return field.field_identifier;
     }
   }
@@ -648,27 +605,30 @@
         }
         const value = systemFieldValue(field);
         if (isEmptyValue(value)) {
-          error = `${labelForSystemField(field)} is required.`;
+          error = t('mobile.create.requiredField', { field: labelForSystemField(field) });
           return false;
         }
         if (field.field_identifier === 'story_points' && parsedStoryPoints() === null) {
-          error = 'Story points must be a valid number.';
+          error = t('mobile.create.invalidStoryPoints');
           return false;
         }
         if (
           systemFieldIdentifiers('estimate').includes(field.field_identifier) &&
           parsedEstimateMinutes() === null
         ) {
-          error = 'Estimate must be a valid duration.';
+          error = t('mobile.create.invalidEstimate');
           return false;
         }
       } else if (field.field_type === 'custom') {
         const fieldId = parseInt(field.field_identifier, 10);
         const value = customFieldValues[fieldId];
         const fieldDef = customFieldsById.get(fieldId);
+        // A linking field or a definition that did not load cannot be filled on
+        // create; a legacy required flag must not block submission forever.
+        if (!fieldDef || !isCreateRenderableCustomFieldType(fieldDef.field_type)) continue;
         if (isBooleanCustomFieldType(fieldDef?.field_type)) continue;
         if (isEmptyValue(value)) {
-          error = `${fieldDef?.name || 'Custom field'} is required.`;
+          error = t('mobile.create.requiredField', { field: fieldDef?.name || t('mobile.create.customField') });
           return false;
         }
       }
@@ -709,8 +669,8 @@
     try {
       if (!isPersonal && !validateConfiguredFields()) return;
 
-      const result = await api.items.create(createPayload());
-      clearDraft();
+      const result = await items.create(createPayload());
+      draft.clearDraft();
       if (isPersonal) {
         // Back to the Personal checklist; the tab remounts and loads the new
         // task, matching the desktop PersonalTasksPanel behavior of staying
@@ -727,7 +687,7 @@
       }
     } catch (err) {
       console.error('Failed to create item:', err);
-      error = err?.message || 'Could not create the item.';
+      error = (err?.code || err?.errorCode || err?.message) ? translateError(err) : t('mobile.create.failed');
     } finally {
       saving = false;
     }
@@ -736,7 +696,7 @@
   // Cancel / back: a draft title asks for confirmation before being discarded.
   function requestCancel() {
     if (isDirty) {
-      confirmDiscardOpen = true;
+      draft.confirmDiscardOpen = true;
       return;
     }
     leave();
@@ -746,9 +706,8 @@
   // this page (the navigation interceptor owns the back gesture), so the
   // deterministic replace from leave() is safe — including via deep link.
   function discardAndLeave() {
-    clearDraft();
-    setNavigationInterceptor(null);
-    confirmDiscardOpen = false;
+    draft.clearDraft();
+    draft.confirmDiscardOpen = false;
     leave();
   }
 
@@ -763,7 +722,7 @@
 
 <MobileEditorPage
   title={pageTitle}
-  saveLabel={isPersonal ? 'Add' : 'Create'}
+  saveLabel={isPersonal ? t('common.add') : t('common.create')}
   canSave={canSubmit}
   saving={saving}
   {error}
@@ -772,14 +731,14 @@
   dataTestid="mobile-create-page"
 >
   {#if parentLoading}
-    <p class="loading" data-testid="create-parent-loading">Loading parent…</p>
+    <p class="loading" data-testid="create-parent-loading">{t('mobile.create.loadingParent')}</p>
   {:else if parentErrored}
-    <p class="error" data-testid="create-parent-error">Couldn't load the parent item.</p>
+    <p class="error" data-testid="create-parent-error">{t('mobile.create.parentFailed')}</p>
   {:else}
     <div class="create" data-testid="create-form">
       {#if isChild}
         <p class="parent" data-testid="create-parent">
-          Under <strong>{parent?.title}</strong>
+          {t('mobile.create.under')} <strong>{parent?.title}</strong>
         </p>
       {/if}
 
@@ -789,7 +748,7 @@
       <textarea
         class="hero-title"
         bind:value={title}
-        placeholder={isPersonal ? 'Task title' : 'Issue title'}
+        placeholder={isPersonal ? t('mobile.create.taskTitle') : t('createModal.issueTitle')}
         autocomplete="off"
         rows={1}
         enterkeyhint="next"
@@ -802,7 +761,8 @@
         bind:value={description}
         bind:this={descriptionField}
         rows={4}
-        placeholder="Description…"
+        placeholder={t('mobile.item.descriptionPlaceholder')}
+        use:autoGrow={description}
         data-testid="create-description"
         readonly={templateLocked}
       ></textarea>
@@ -815,15 +775,15 @@
         {#if templateLocked}
           <span
             class="template-chip template-locked"
-            title={`This item type enforces the "${mandatoryTemplate?.name}" template`}
+            title={t('mobile.create.enforcedTemplateHelp', { name: mandatoryTemplate?.name ?? '' })}
             data-testid="template-picker-locked"
           >
             <FileText size={14} style="flex-shrink: 0;" />
-            <span>{mandatoryTemplate?.name} (enforced)</span>
+            <span>{t('mobile.create.enforcedTemplate', { name: mandatoryTemplate?.name ?? '' })}</span>
           </span>
         {:else if templateOptions.length >= 1}
           <label class="inline-field">
-            <span>Template</span>
+            <span>{t('workspaces.template')}</span>
             <NativeSelect
               value={selectedTemplateId ?? ''}
               onchange={(value) => {
@@ -837,7 +797,7 @@
               disabled={templatesLoading}
               dataTestid="template-picker"
               options={[
-                { value: '', label: 'No template' },
+                { value: '', label: t('mobile.create.noTemplate') },
                 ...templateOptions.map((template) => ({ value: template.id, label: template.name })),
               ]}
             />
@@ -845,14 +805,14 @@
         {/if}
 
         {#if fieldsLoading}
-          <p class="loading">Loading configured fields…</p>
+          <p class="loading">{t('mobile.create.loadingFields')}</p>
         {/if}
 
         <!-- Screen-configured custom fields stay in the flow (arbitrary
              widget types); system properties are chips in the footer bar. -->
         {#if requiredCustomFields.length > 0}
           <section class="field-section" data-testid="configured-required-fields">
-            <h3>Required fields</h3>
+            <h3>{t('mobile.create.requiredFields')}</h3>
             {#each requiredCustomFields as entry (entry.screenField.field_identifier)}
               {@render customField(entry, true)}
             {/each}
@@ -867,7 +827,7 @@
               data-testid="create-optional-toggle"
               onclick={() => showOptionalFields = !showOptionalFields}
             >
-              <span>Optional fields ({optionalCustomFields.length})</span>
+              <span>{t('mobile.create.optionalFields', { count: optionalCustomFields.length })}</span>
               <span aria-hidden="true">{showOptionalFields ? '−' : '+'}</span>
             </button>
             {#if showOptionalFields}
@@ -894,7 +854,7 @@
               bind:value={workspaceId}
               disabled={isChild}
               dataTestid="create-workspace"
-              ariaLabel="Workspace"
+              ariaLabel={t('common.workspace')}
               options={workspaces.map((ws) => ({ value: ws.id, label: ws.name }))}
             />
           </div>
@@ -903,7 +863,7 @@
               bind:value={itemTypeId}
               disabled={typesLoading || itemTypes.length === 0}
               dataTestid="create-type"
-              ariaLabel="Type"
+              ariaLabel={t('common.type')}
               options={itemTypes.map((itemType) => ({ value: itemType.id, label: itemType.name }))}
             />
           </div>
@@ -920,11 +880,11 @@
      title. The sheet pushes no history sentinel: the navigation interceptor
      owns the back gesture on this page. -->
 <MobileConfirmSheet
-  bind:isOpen={confirmDiscardOpen}
-  title="Discard this item?"
-  message="What you typed will be lost."
-  confirmLabel="Discard"
-  cancelLabel="Keep editing"
+  bind:isOpen={draft.confirmDiscardOpen}
+  title={t('mobile.create.discardTitle')}
+  message={t('mobile.create.discardMessage')}
+  confirmLabel={t('common.discard')}
+  cancelLabel={t('mobile.item.keepEditing')}
   destructive
   pushHistory={false}
   onconfirm={discardAndLeave}
@@ -936,16 +896,16 @@
 {#if !isPersonal}
   <MobileOptionSheet
     bind:isOpen={prioritySheetOpen}
-    title="Priority"
+    title={t('common.priority')}
     options={priorities}
     getValue={(p) => p.id}
     getLabel={(p) => p.name}
     selectedValue={priorityId}
     allowClear={true}
-    clearLabel="No priority"
+    clearLabel={t('pickers.noPriority')}
     onSelect={(p) => (priorityId = p?.id ?? null)}
     onClear={() => (priorityId = null)}
-    emptyText="No priorities"
+    emptyText={t('mobile.create.noPriorities')}
     dataTestid="priority-sheet"
   >
     {#snippet row(p)}
@@ -958,30 +918,33 @@
 
   <MobileOptionSheet
     bind:isOpen={assigneeSheetOpen}
-    title="Assignee"
+    title={t('common.assignee')}
     options={assigneeOptions ?? []}
     loading={assigneeLoading}
     getValue={(u) => u.id}
     getLabel={userLabel}
     selectedValue={assigneeId}
     allowClear={true}
-    clearLabel="Unassigned"
+    clearLabel={t('common.unassigned')}
     onSelect={(u) => (assigneeId = u?.id ?? null)}
     onClear={() => (assigneeId = null)}
-    emptyText="No assignable users"
+    emptyText={t('mobile.item.noAssignees')}
     dataTestid="create-assignee-sheet"
   >
     {#snippet row(u)}
       <span class="opt">
         <Avatar src={u.avatar_url} name={userLabel(u)} size="xs" variant="teal" />
-        <span>{userLabel(u)}</span>
+        <span class="assignee-option-label">{userLabel(u)}</span>
+        {#if u.username}
+          <span class="assignee-option-handle">@{u.username}</span>
+        {/if}
       </span>
     {/snippet}
   </MobileOptionSheet>
 
   <MobileOptionSheet
     bind:isOpen={milestoneSheetOpen}
-    title="Milestone"
+    title={t('common.milestone')}
     options={milestones}
     getValue={(m) => m.id}
     getLabel={(m) => m.name}
@@ -992,13 +955,13 @@
         ? milestoneIds.filter((id) => id !== m.id)
         : [...milestoneIds, m.id];
     }}
-    emptyText="No milestones"
+    emptyText={t('mobile.create.noMilestones')}
     dataTestid="milestone-sheet"
   />
 
   <MobileOptionSheet
     bind:isOpen={labelsSheetOpen}
-    title="Labels"
+    title={t('common.labels')}
     options={labelOptions}
     getValue={(l) => l.id}
     getLabel={(l) => l.name}
@@ -1009,7 +972,7 @@
         ? selectedLabels.filter((l) => l.id !== label.id)
         : [...selectedLabels, label];
     }}
-    emptyText="No labels yet"
+    emptyText={t('pages.labelsEmpty')}
     dataTestid="labels-sheet"
   />
 {/if}
@@ -1019,27 +982,27 @@
     {#if field.field_identifier === 'priority'}
       <button class="chip" class:filled={!!priorityName} onclick={() => (prioritySheetOpen = true)} data-testid="create-field-priority" type="button">
         {#if priorityName}<span class="chip-dot" style={`background-color: ${priorities.find((p) => p.id === priorityId)?.color || 'var(--ds-text-subtle)'};`}></span>{/if}
-        <span class="chip-value" class:unset={!priorityName}>{priorityName ?? 'Priority'}{#if required}<span class="req">*</span>{/if}</span>
+        <span class="chip-value" class:unset={!priorityName}>{priorityName ?? t('common.priority')}{#if required}<span class="req">*</span>{/if}</span>
       </button>
     {:else if field.field_identifier === 'assignee'}
       <button class="chip" class:filled={!!assigneeName} onclick={openAssigneeSheet} data-testid="create-field-assignee" type="button">
-        <span class="chip-value" class:unset={!assigneeName}>{assigneeName ?? 'Assignee'}{#if required}<span class="req">*</span>{/if}</span>
+        <span class="chip-value" class:unset={!assigneeName}>{assigneeName ?? t('common.assignee')}{#if required}<span class="req">*</span>{/if}</span>
       </button>
     {:else if field.field_identifier === 'milestone'}
       <button class="chip" class:filled={milestoneNames.length > 0} onclick={() => (milestoneSheetOpen = true)} data-testid="create-field-milestone" type="button">
-        <span class="chip-value" class:unset={milestoneNames.length === 0}>{milestoneNames.length > 0 ? milestoneNames.join(', ') : 'Milestone'}{#if required}<span class="req">*</span>{/if}</span>
+        <span class="chip-value" class:unset={milestoneNames.length === 0}>{milestoneNames.length > 0 ? milestoneNames.join(', ') : t('common.milestone')}{#if required}<span class="req">*</span>{/if}</span>
       </button>
     {:else if field.field_identifier === 'labels'}
       <button class="chip" class:filled={labelNames.length > 0} onclick={() => (labelsSheetOpen = true)} data-testid="create-field-labels" type="button">
-        <span class="chip-value" class:unset={labelNames.length === 0}>{labelNames.length > 0 ? labelNames.join(', ') : 'Labels'}{#if required}<span class="req">*</span>{/if}</span>
+        <span class="chip-value" class:unset={labelNames.length === 0}>{labelNames.length > 0 ? labelNames.join(', ') : t('common.labels')}{#if required}<span class="req">*</span>{/if}</span>
       </button>
     {:else if field.field_identifier === 'iteration'}
       <div class="chip chip-control">
         <NativeSelect
           bind:value={iterationId}
-          ariaLabel="Iteration"
+          ariaLabel={t('common.iteration')}
           options={[
-            { value: null, label: 'Iteration' },
+            { value: null, label: t('common.iteration') },
             ...iterations.map((iteration) => ({ value: iteration.id, label: iteration.name })),
           ]}
         />
@@ -1048,32 +1011,32 @@
       <div class="chip chip-control">
         <NativeSelect
           bind:value={projectId}
-          ariaLabel="Project"
+          ariaLabel={t('common.project')}
           options={[
-            { value: null, label: 'Project' },
+            { value: null, label: t('common.project') },
             ...timeProjects.map((project) => ({ value: project.id, label: project.name })),
           ]}
         />
       </div>
     {:else if field.field_identifier === 'due_date'}
       <label class="chip chip-control">
-        <input class="chip-input" type="date" bind:value={dueDate} aria-label="Due date" />
+        <DatePicker inline bind:value={dueDate} class="chip-input" ariaLabel={t('common.dueDate')} dataTestid="mobile-due-date" />
       </label>
     {:else if field.field_identifier === 'start_date'}
       <label class="chip chip-control">
-        <input class="chip-input" type="date" bind:value={startDate} aria-label="Start date" />
+        <DatePicker inline bind:value={startDate} class="chip-input" ariaLabel={t('common.startDate')} dataTestid="mobile-start-date" />
       </label>
     {:else if field.field_identifier === 'end_date'}
       <label class="chip chip-control">
-        <input class="chip-input" type="date" bind:value={endDate} aria-label="End date" />
+        <DatePicker inline bind:value={endDate} class="chip-input" ariaLabel={t('common.endDate')} dataTestid="mobile-end-date" />
       </label>
     {:else if field.field_identifier === 'story_points'}
       <label class="chip chip-control">
-        <input class="chip-input" type="number" min="0" step="0.5" bind:value={storyPoints} placeholder="Points" aria-label="Story points" />
+        <input class="chip-input" type="number" min="0" step="0.5" bind:value={storyPoints} placeholder={t('items.storyPoints')} aria-label={t('items.storyPoints')} />
       </label>
     {:else if field.field_identifier === 'estimate' || field.field_identifier === 'estimate_minutes'}
       <label class="chip chip-control">
-        <input class="chip-input" type="text" bind:value={estimate} placeholder="Estimate" aria-label="Estimate" />
+        <input class="chip-input" type="text" bind:value={estimate} placeholder={t('items.estimate')} aria-label={t('items.estimate')} />
       </label>
     {/if}
   </div>
@@ -1089,7 +1052,6 @@
       onChange={(val) => customFieldValues[entry.fieldDef.id] = val}
       {milestones}
       {iterations}
-      autoOpenPickers={false}
     />
   </div>
 {/snippet}
@@ -1098,38 +1060,12 @@
   .create { display: flex; flex-direction: column; gap: 0.5rem; }
   .parent { margin: 0 0 0.25rem; font-size: 0.8125rem; color: var(--ds-text-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  /* Linear-style borderless hero fields. The title textarea wraps and grows
-     with its content (autoGrow action) so long titles stay fully visible. */
-  .hero-title {
-    width: 100%;
-    margin: 0.75rem 0 0;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--ds-text);
-    font-family: inherit;
-    font-size: 1.35rem;
-    font-weight: var(--font-semibold, 600);
-    line-height: 1.25;
-    overflow: hidden;
-    resize: none;
-  }
-  .hero-title::placeholder { color: var(--ds-text-subtlest, var(--ds-text-subtle)); font-weight: var(--font-semibold, 600); }
+  /* The borderless hero field styles are shared via mobileHeroFields.css;
+     only the create page's description height differs. */
   .hero-desc {
-    width: 100%;
     min-height: 5.5rem;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--ds-text);
-    font-family: inherit;
-    font-size: max(1rem, 16px);
-    line-height: 1.5;
     resize: none;
   }
-  .hero-desc::placeholder { color: var(--ds-text-subtlest, var(--ds-text-subtle)); }
-  .hero-title:focus,
-  .hero-desc:focus { outline: none; }
 
   /* In-flow secondary controls (template picker, custom fields) — minimal,
      borderless: a small label plus the control, no boxes. */
@@ -1221,6 +1157,8 @@
   .chip-input:focus { outline: none; }
 
   .opt { display: inline-flex; align-items: center; gap: 0.5rem; min-width: 0; }
+  .assignee-option-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .assignee-option-handle { color: var(--ds-text-subtle); font-size: 0.8125rem; flex-shrink: 0; }
   .opt-dot { width: 8px; height: 8px; border-radius: var(--radius-full, 9999px); background-color: var(--ds-icon-subtle, var(--ds-text-subtle)); flex-shrink: 0; }
 
   .field-section { border-top: 1px solid var(--ds-border); padding-top: 0.85rem; display: flex; flex-direction: column; gap: 0.75rem; margin-top: 0.75rem; }

@@ -52,6 +52,7 @@ func newRequirementApplicationFixture(t *testing.T) *requirementApplicationFixtu
 	app := NewRequirementApplicationService(
 		reqs,
 		pages,
+		NewPageApplicationService(pages, pageAuth),
 		pageAuth,
 		repository.NewWorkspaceRepository(db),
 		logger.NewAuditor(db),

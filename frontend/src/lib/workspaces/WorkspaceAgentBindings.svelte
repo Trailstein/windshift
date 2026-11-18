@@ -1,4 +1,5 @@
 <script>
+  import FormField from '../components/FormField.svelte';
   // Workspace agent bindings (WI-88). The page workspace admins use to
   // wire up coding-agent runners: pick an acting identity (an
   // allowlisted centralized service user), point it at a repo via
@@ -9,8 +10,17 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import Spinner from '../components/Spinner.svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { ChevronDown, FlaskConical, Orbit, Pencil, Plus, Trash2 } from '@lucide/svelte';
-  import { agentBindings, agentRuns, agentSkills, api } from '../api.js';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import FlaskConical from '@lucide/svelte/icons/flask-conical';
+  import Orbit from '@lucide/svelte/icons/orbit';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import { workspaceSCM } from '../api/scm.js';
+  import { actionCapabilities, llmProviders } from '../api/ai.js';
+  import { agentBindings } from '../api/agentBindings.js';
+  import { agentRuns } from '../api/agentRuns.js';
+  import { agentSkills } from '../api/agentSkills.js';
   import Panel from '../components/Panel.svelte';
   import Button from '../components/Button.svelte';
   import { BasePicker } from '../pickers';
@@ -219,13 +229,13 @@
       const [list, cands, conns, llmConns, pools, skills] = await Promise.all([
         agentBindings.listForWorkspace(workspaceId),
         agentBindings.getCandidates(workspaceId),
-        api.workspaceSCM.getConnections(workspaceId).catch(() => []),
+        workspaceSCM.getConnections(workspaceId).catch(() => []),
         // Global enabled LLM connections — any authenticated user may list the
         // slim public view. Fall back to an empty list rather than breaking
         // the whole form if it fails.
-        api.llmProviders.getEnabled().catch(() => []),
+        llmProviders.getEnabled().catch(() => []),
         // Runner pools this workspace can target (empty if none / not allowed).
-        api.actionCapabilities.getForWorkspace(workspaceId, 'runner_pool').catch(() => []),
+        actionCapabilities.getForWorkspace(workspaceId, 'runner_pool').catch(() => []),
         // Skills library for the attach pickers (WI-258).
         agentSkills.listForWorkspace(workspaceId).catch(() => []),
       ]);
@@ -319,7 +329,7 @@
     if (!connId || linkedReposByConn[connId] || loadingReposByConn[connId]) return;
     loadingReposByConn = { ...loadingReposByConn, [connId]: true };
     try {
-      const repos = await api.workspaceSCM.getLinkedRepos(workspaceId, connId);
+      const repos = await workspaceSCM.getLinkedRepos(workspaceId, connId);
       linkedReposByConn = { ...linkedReposByConn, [connId]: repos ?? [] };
     } catch (err) {
       console.error('Failed to load repositories for connection:', err);
@@ -1033,6 +1043,7 @@
         </div>
         {#if workspaceSkills.length > 0}
           <div class="mt-3" data-testid="binding-skills">
+            <FormField class="contents">
             <Label class="mb-1">Skills</Label>
             <BasePicker
               bind:value={formSkillIds}
@@ -1044,6 +1055,7 @@
               getLabel={skillLabel}
               itemSnippet={skillOption}
             />
+            </FormField>
           </div>
         {/if}
       {/if}

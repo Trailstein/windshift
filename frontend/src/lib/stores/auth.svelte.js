@@ -1,7 +1,9 @@
 import { derived, writable } from 'svelte/store';
+import { auth } from '../api/auth.js';
 import { setAPIRequestSessionKey } from '../api/core.js';
-import { api } from '../api.js';
+import { resetSLAState } from '../features/sla/slaState.js';
 import { clearStores, getStoreValue } from './storeUtils.js';
+import { workspacesStore } from './workspaces.svelte.js';
 
 function policyValue(error, field) {
   return error?.[field] ?? error?.body?.[field];
@@ -18,6 +20,14 @@ function createAuthStore() {
   const isAuthenticated = writable(false);
   const loading = writable(false);
   const error = writable(null);
+
+  // Identity-scoped stores (workspace list, personal workspace id) must never
+  // survive an un-authentication event — the next login belongs to a
+  // potentially different user.
+  function resetIdentity() {
+    clearStores(user, session, error);
+    workspacesStore.clear();
+  }
 
   // Create a combined derived store for easy subscription
   const combined = derived(
@@ -36,14 +46,25 @@ function createAuthStore() {
   // server does not expose the cookie token, so user id + session creation
   // time is the stable public session marker; tests/legacy responses may
   // provide an explicit id instead.
+  let lastSessionKey = null;
   combined.subscribe((state) => {
     if (!state.isAuthenticated || state.user?.id == null) {
+      if (lastSessionKey !== null) {
+        // Protected SLA data must not survive a session change.
+        resetSLAState();
+        lastSessionKey = null;
+      }
       setAPIRequestSessionKey(null);
       return;
     }
     const marker =
       state.session?.id || state.session?.created_at || state.session?.expires_at || 'active';
-    setAPIRequestSessionKey(`auth:${state.user.id}:${marker}`);
+    const nextKey = `auth:${state.user.id}:${marker}`;
+    if (nextKey !== lastSessionKey) {
+      resetSLAState();
+      lastSessionKey = nextKey;
+    }
+    setAPIRequestSessionKey(nextKey);
   });
 
   return {
@@ -72,7 +93,7 @@ function createAuthStore() {
       loading.set(true);
 
       try {
-        const response = await api.auth.getCurrentUser(options);
+        const response = await auth.getCurrentUser(options);
         if (response.session?.auth_pending_type === 'passkey_verification') {
           // A refreshed password+passkey browser session is still only the
           // first factor. Return to login rather than rendering the app as if
@@ -107,12 +128,13 @@ function createAuthStore() {
     },
 
     // Login with credentials
-    async login(credentials) {
+    async login(credentials, options = {}) {
       loading.set(true);
       error.set(null);
 
       try {
-        const response = await api.auth.login(credentials);
+        const response = await auth.login(credentials, options);
+        options.signal?.throwIfAborted();
 
         // Handle policy-related responses
         if (response.sso_required) {
@@ -143,7 +165,8 @@ function createAuthStore() {
         if (response.success) {
           // Get session details before marking the store authenticated so a
           // follow-up failure cannot leave user/isAuthenticated inconsistent.
-          const sessionResponse = await api.auth.getCurrentUser();
+          const sessionResponse = await auth.getCurrentUser(options);
+          options.signal?.throwIfAborted();
           user.set(sessionResponse.user || response.user);
           session.set(sessionResponse.session);
           isAuthenticated.set(true);
@@ -164,6 +187,10 @@ function createAuthStore() {
           return { success: false, message: response.message || 'Login failed' };
         }
       } catch (err) {
+        if (options.signal?.aborted) {
+          loading.set(false);
+          return { success: false };
+        }
         // Check if error response contains policy info
         if (hasPolicyFlag(err, 'passkey_required')) {
           clearStores(user, session);
@@ -203,12 +230,12 @@ function createAuthStore() {
       loading.set(true);
 
       try {
-        await api.auth.logout();
+        await auth.logout();
       } catch (err) {
         console.warn('Logout API call failed:', err);
       }
 
-      clearStores(user, session, error);
+      resetIdentity();
       isAuthenticated.set(false);
       loading.set(false);
     },
@@ -218,12 +245,12 @@ function createAuthStore() {
       loading.set(true);
 
       try {
-        await api.auth.logoutAll();
+        await auth.logoutAll();
       } catch (err) {
         console.warn('Logout all API call failed:', err);
       }
 
-      clearStores(user, session, error);
+      resetIdentity();
       isAuthenticated.set(false);
       loading.set(false);
     },
@@ -231,10 +258,10 @@ function createAuthStore() {
     // Refresh session
     async refreshSession(rememberMe = false) {
       try {
-        await api.auth.refreshSession({ remember_me: rememberMe });
+        await auth.refreshSession({ remember_me: rememberMe });
 
         // Update session info
-        const response = await api.auth.getCurrentUser();
+        const response = await auth.getCurrentUser();
         session.set(response.session);
 
         return true;
@@ -250,7 +277,7 @@ function createAuthStore() {
       error.set(null);
 
       try {
-        const response = await api.auth.changePassword(passwordData);
+        const response = await auth.changePassword(passwordData);
         loading.set(false);
         error.set(null);
 
@@ -264,7 +291,7 @@ function createAuthStore() {
 
     // Clear authentication (called on 401 errors)
     clearAuth() {
-      clearStores(user, session);
+      resetIdentity();
       isAuthenticated.set(false);
       loading.set(false);
       error.set('Session expired. Please log in again.');
@@ -272,17 +299,25 @@ function createAuthStore() {
 
     // Confirm that a WebAuthn completion created/elevated the browser session,
     // then populate canonical user and session metadata from /auth/me.
-    async completePasskeyLogin(fallbackUser = null) {
+    async completePasskeyLogin(fallbackUser = null, options = {}) {
       loading.set(true);
       error.set(null);
       try {
-        const response = await api.auth.getCurrentUser();
+        const response = await auth.getCurrentUser(options);
+        options.signal?.throwIfAborted();
+        if (response.session?.enrollment_required) {
+          throw new Error('Passkey authentication is still required. Please sign in again.');
+        }
         user.set(response.user || fallbackUser);
         session.set(response.session);
         isAuthenticated.set(true);
         loading.set(false);
         return true;
       } catch (err) {
+        if (options.signal?.aborted) {
+          loading.set(false);
+          throw err;
+        }
         clearStores(user, session);
         isAuthenticated.set(false);
         loading.set(false);

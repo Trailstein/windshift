@@ -1,15 +1,22 @@
 <script>
-  import { Link2, Plus, Paperclip, PenTool, Zap, ChevronDown } from '@lucide/svelte';
+  import Link2 from '@lucide/svelte/icons/link-2';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Paperclip from '@lucide/svelte/icons/paperclip';
+  import IconGraph from '@tabler/icons-svelte-runes/icons/graph';
+  import Zap from '@lucide/svelte/icons/zap';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { tick } from 'svelte';
   import Button from '../../components/Button.svelte';
   import FileInput from '../../components/FileInput.svelte';
-  import SafeMarkdown from '../../components/SafeMarkdown.svelte';
   import MilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
+  import PluginEditorHost from '../../editors/PluginEditorHost.svelte';
   import AttachmentDiagramList from '../assets/AttachmentDiagramList.svelte';
   import AIActionsDropdown from './AIActionsDropdown.svelte';
   import { getShortcut, matchesShortcut, getDisplayString } from '../../utils/keyboardShortcuts.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { attachmentStatus, aiStore } from '../../stores';
+  import { attachmentStatus } from '../../stores/attachmentStatus.svelte.js';
+  import { aiStore } from '../../stores/aiStore.svelte.js';
+  import { isExternalRequest } from '../../utils/requestOrigin.js';
   import { onClickOutside } from 'runed';
 
   // Get shortcut configurations
@@ -29,6 +36,10 @@
     showAIActions = true,
     manualActions = [],
     canCreate = false,
+    // Write affordances (edit description, add link, attach, diagram) are
+    // offered only when the user may edit the item; personal tasks stay
+    // editable via the default.
+    canEdit = true,
     onsavefield = undefined,
     oncanceledit = undefined,
     onstartEditingDescription = undefined,
@@ -38,6 +49,7 @@
     onattachmentUpload = undefined,
     onattachmentUploadFiles = undefined,
     onattachmentDelete = undefined,
+    onattachmentToggleVisibility = undefined,
     onnewDiagram = undefined,
     oneditDiagram = undefined,
     ondeleteDiagram = undefined,
@@ -48,6 +60,10 @@
   let milkdownEditor = $state(null);
   let showActionsMenu = $state(false);
   let actionsMenuRef = $state(null);
+
+  // Portal visibility only applies to customer requests, where the portal can
+  // read the item; direct agent-created items have no portal audience.
+  const canToggleAttachmentVisibility = $derived(canEdit && isExternalRequest(item));
 
   // Local state for editor content (initialized from prop when editing starts)
   let editorContent = $state('');
@@ -79,6 +95,22 @@
 
   function startEditingDescription() {
     onstartEditingDescription?.();
+  }
+
+  // Nested links and editor recovery controls own their interactions. Entering
+  // edit mode here would remove them before their action can complete.
+  function isInteractiveTarget(event) {
+    return !!event.target?.closest?.('a[href], button, input, textarea, select');
+  }
+
+  function handleDescriptionClick(event) {
+    if (isInteractiveTarget(event)) return;
+    startEditingDescription();
+  }
+
+  function handleDescriptionKeydown(event) {
+    if (event.key !== 'Enter' || isInteractiveTarget(event)) return;
+    startEditingDescription();
   }
 
   // Initialize editor content when editing starts
@@ -122,6 +154,10 @@
     onattachmentDelete?.(attachment);
   }
 
+  function handleToggleAttachmentVisibility(attachment) {
+    onattachmentToggleVisibility?.(attachment);
+  }
+
   function handleNewDiagram() {
     onnewDiagram?.();
   }
@@ -150,14 +186,17 @@
   {#if editingDescription}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="space-y-3" onkeydown={handleKeydown} data-testid="item-description-editor">
-      <MilkdownEditor
+      <PluginEditorHost
         bind:this={milkdownEditor}
         bind:content={editorContent}
         placeholder={t('items.enterDescription')}
         showToolbar={true}
         itemId={item.id}
+        entityType="item"
+        entityId={item.id}
         workspaceId={item.workspace_id}
         onImageInsert={handleImageInsert}
+        editorProviders={true}
       />
       <div class="flex items-center gap-2">
         <Button variant="primary" onclick={saveDescription} disabled={saving} keyboardHint={getDisplayString(saveShortcut)} dataTestid="item-description-save">
@@ -169,32 +208,55 @@
       </div>
     </div>
   {:else if item.description}
-    <div
-      onclick={startEditingDescription}
-      onkeydown={(e) => e.key === 'Enter' && startEditingDescription()}
-      role="button"
-      tabindex="0"
-      class="description-hover text-left rounded cursor-pointer transition-colors duration-150"
-      style="color: var(--ds-text);"
-      title={t('items.clickToEditDescription')}
-      data-testid="item-description-display"
-    >
-      <SafeMarkdown html={item.description_html} source={item.description} />
-    </div>
-  {:else}
+    {#if canEdit}
+      <div
+        onclick={handleDescriptionClick}
+        onkeydown={handleDescriptionKeydown}
+        role="button"
+        tabindex="0"
+        class="description-hover text-start rounded cursor-pointer transition-colors duration-150"
+        dir="auto"
+        style="color: var(--ds-text);"
+        title={t('items.clickToEditDescription')}
+        data-testid="item-description-display"
+      >
+        <MilkdownEditor content={item.description} readonly={true} showToolbar={false} workspaceId={item.workspace_id} />
+      </div>
+    {:else}
+      <div
+        class="text-start rounded"
+        dir="auto"
+        style="color: var(--ds-text);"
+        data-testid="item-description-display"
+      >
+        <MilkdownEditor content={item.description} readonly={true} showToolbar={false} workspaceId={item.workspace_id} />
+      </div>
+    {/if}
+  {:else if canEdit}
     <button
       data-testid="item-description-empty"
       onclick={startEditingDescription}
-      class="description-empty text-left w-full py-2 text-sm transition-colors cursor-pointer"
+      class="description-empty text-start text-[0.875rem] transition-colors cursor-pointer"
       title={t('items.clickToAddDescription')}
     >
       {t('items.noDescriptionProvided')}
     </button>
+  {:else}
+    <p
+      data-testid="item-description-empty"
+      class="text-start w-full py-2 text-[0.875rem]"
+      style="color: var(--ds-text-subtle);"
+    >
+      {t('items.noDescriptionProvided')}
+    </p>
   {/if}
   
-  <!-- Action buttons - icon only, label slides in on hover -->
-  <div class="mt-5 flex gap-1">
-    {#if showLinkButton}
+  <!-- Action buttons - icon only, label slides in on hover. The row's -mx-2
+       compensates the buttons' px-2: icons sit on the text column edge and
+       the leftmost button's hover chip lines up with the title/description
+       hover pills (8px outset). Each button keeps its own hover chip. -->
+  <div class="mt-5 flex gap-1 -mx-2">
+    {#if showLinkButton && canEdit}
       <button
         data-testid="add-link-button"
         class="action-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs transition-all"
@@ -218,8 +280,9 @@
         <span class="action-label">{t('items.child')}</span>
       </button>
     {/if}
-    {#if attachmentStatus.enabled}
+    {#if attachmentStatus.enabled && canEdit}
       <label
+        data-testid="item-attachment-upload"
         class="action-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs transition-all cursor-pointer"
         style="color: var(--ds-text-subtle);"
         title={t('items.attachFile')}
@@ -238,14 +301,14 @@
           }}
         />
       </label>
-      {#if showDiagramButton}
+      {#if showDiagramButton && canEdit}
         <button
           class="action-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs transition-all"
           style="color: var(--ds-text-subtle);"
           onclick={handleNewDiagram}
           title={t('items.newDiagram')}
         >
-          <PenTool class="w-4 h-4 flex-shrink-0" />
+          <IconGraph class="w-4 h-4 flex-shrink-0" />
           <span class="action-label">{t('items.diagram')}</span>
         </button>
       {/if}
@@ -293,7 +356,9 @@
     <AttachmentDiagramList
       {attachments}
       {diagrams}
+      canToggleVisibility={canToggleAttachmentVisibility}
       ondelete={handleDeleteAttachment}
+      ontogglevisibility={handleToggleAttachmentVisibility}
       oneditdiagram={handleEditDiagram}
       ondeletediagram={handleDeleteDiagram}
     />
@@ -308,16 +373,26 @@
     width: calc(100% + 1rem);
     padding: 0.5rem;
     margin: -0.5rem;
+    border-radius: 0.25rem;
   }
-  .description-hover:hover {
-    background-color: var(--ds-background-input-hovered);
+  /* Same pill as the title hover: 8px outset in the neutral hover token. */
+  .description-hover:hover,
+  .description-empty:hover {
+    background-color: var(--ds-background-neutral-hovered);
   }
   .action-btn {
     overflow: hidden;
     color: var(--ds-text-subtle);
   }
+  /* Lucide glyphs draw ~0.7px inside their box at 16px (24-unit viewBox with
+     round caps), which reads as a right-shift against the text column at
+     high zoom. Compensate so the icon ink sits on the column edge. */
+  .action-btn > :global(svg) {
+    margin-left: -0.5px;
+  }
   .action-btn:hover {
     color: var(--ds-text-subtle);
+    background-color: var(--ds-background-neutral-hovered);
   }
   .action-label {
     max-width: 0;
@@ -333,6 +408,11 @@
     transform: translateX(0);
   }
   .description-empty {
+    /* Same 8px-outset pill geometry as .description-hover above. */
+    width: calc(100% + 1rem);
+    margin: 0 -0.5rem;
+    padding: 0.5rem;
+    border-radius: 0.25rem;
     color: var(--ds-text-subtle);
   }
 

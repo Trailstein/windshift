@@ -1,5 +1,12 @@
 <script>
-  import { Plus, X, Package, ChevronDown, LoaderCircle } from '@lucide/svelte';
+  import { objectDisplayName } from '../../utils/systemLabels.js';
+  import { createOwnedPopup } from '../../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
+  import Plus from '@lucide/svelte/icons/plus';
+  import X from '@lucide/svelte/icons/x';
+  import Package from '@lucide/svelte/icons/package';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { useEventListener } from 'runed';
   import Button from '../../components/Button.svelte';
   import Textarea from '../../components/Textarea.svelte';
@@ -20,6 +27,7 @@
     parentId,
     formState,
     workspaces = [],
+    directoryLoading = false,
     compact = false,
     cardBgStyle = '',
     onUpdateField = () => {},
@@ -29,6 +37,9 @@
 
   let selectedWorkspace = $derived(workspaces.find(w => w.id === formState.workspaceId));
   let selectedItemType = $derived(formState.availableTypes?.find(it => it.id === formState.itemTypeId));
+  // While the directory settles there is no workspace list to choose from, so
+  // the selector reads as loading instead of an empty menu.
+  let workspacesPending = $derived(directoryLoading && workspaces.length === 0);
 
   // Dropdown management. Both menus are portalled to <body> and positioned
   // against their trigger: the board clips swimlanes with overflow-hidden, so
@@ -39,6 +50,19 @@
   let itemTypeAnchor = $state(null);
   let workspaceMenuStyle = $state('');
   let itemTypeMenuStyle = $state('');
+
+  // Search-to-narrow plus a render cap (WI-1445): at large workspace counts
+  // the dropdown mounts a bounded list instead of every workspace.
+  const MAX_VISIBLE_WORKSPACES = 50;
+  let workspaceFilter = $state('');
+  let filteredWorkspaces = $derived.by(() => {
+    const term = workspaceFilter.trim().toLowerCase();
+    if (!term) return workspaces;
+    return workspaces.filter(ws =>
+      ws.name?.toLowerCase().includes(term) || ws.key?.toLowerCase().includes(term)
+    );
+  });
+  let visibleWorkspaces = $derived(filteredWorkspaces.slice(0, MAX_VISIBLE_WORKSPACES));
 
   const MENU_WIDTH = 192; // w-48
   const MENU_MAX_HEIGHT = 240;
@@ -68,7 +92,10 @@
   function toggleWorkspaceDropdown() {
     showItemTypeDropdown = false;
     showWorkspaceDropdown = !showWorkspaceDropdown;
-    if (showWorkspaceDropdown) workspaceMenuStyle = menuPositionStyle(workspaceAnchor);
+    if (showWorkspaceDropdown) {
+      workspaceMenuStyle = menuPositionStyle(workspaceAnchor);
+      workspaceFilter = '';
+    }
   }
 
   function toggleItemTypeDropdown() {
@@ -149,8 +176,9 @@
 
   <!-- Actions Footer -->
   <div
-    class="flex items-center {compact ? 'p-3 pt-2 gap-2' : 'mt-2.5 pt-2 gap-1.5'}"
+    class="flex items-center {compact ? 'p-3 pt-2 gap-2' : 'mt-2.5 pt-2 gap-1'}"
     class:flex-wrap={compact}
+    data-testid="quick-add-footer"
   >
     <!-- Workspace Selector -->
     <div class="relative" bind:this={workspaceAnchor} data-quick-add-menu-anchor>
@@ -160,9 +188,12 @@
         onclick={toggleWorkspaceDropdown}
         class={compact ? '!size-7 !p-0' : '!size-6 !p-0 !rounded-[3px]'}
         dataTestid="quick-add-workspace"
-        title={selectedWorkspace?.name || 'Select workspace'}
+        disabled={workspacesPending}
+        title={workspacesPending ? t('common.loading') : (selectedWorkspace?.name || 'Select workspace')}
       >
-        {#if selectedWorkspace?.avatar_url}
+        {#if workspacesPending}
+          <LoaderCircle class="{compact ? 'w-4 h-4' : 'w-3.5 h-3.5'} animate-spin" />
+        {:else if selectedWorkspace?.avatar_url}
           <img
             src={selectedWorkspace.avatar_url}
             alt="{selectedWorkspace.name} avatar"
@@ -179,14 +210,28 @@
         {/if}
       </Button>
 
-      {#if showWorkspaceDropdown}
+      {#if showWorkspaceDropdown && !workspacesPending}
         <div
           use:portal
+          use:ownedPopup={{ trigger: () => workspaceAnchor?.querySelector('button'), close: () => { showWorkspaceDropdown = false; } }}
           data-quick-add-menu
           class="fixed z-[1000] overflow-y-auto rounded-md shadow-lg border py-1"
           style="{workspaceMenuStyle} background-color: var(--ds-surface-raised); border-color: var(--ds-border);"
         >
-          {#each workspaces as ws}
+          <div class="px-2 pt-1 pb-1.5 sticky top-0" style="background-color: var(--ds-surface-raised);">
+            <input
+              bind:value={workspaceFilter}
+              type="text"
+              data-testid="quick-add-workspace-search"
+              placeholder={t('nav.searchWorkspaces')}
+              class="w-full px-2 py-1.5 rounded text-sm outline-none"
+              style="background-color: var(--ds-background-input); border: 1px solid var(--ds-border); color: var(--ds-text);"
+            />
+          </div>
+          {#if filteredWorkspaces.length === 0}
+            <div class="px-3 py-2 text-sm" style="color: var(--ds-text-subtle);">{t('nav.noWorkspacesMatch')}</div>
+          {/if}
+          {#each visibleWorkspaces as ws}
             <button
               type="button"
               onclick={() => selectWorkspace(ws.id)}
@@ -207,6 +252,11 @@
               <span class="truncate">{ws.name}</span>
             </button>
           {/each}
+          {#if visibleWorkspaces.length < filteredWorkspaces.length}
+            <div data-testid="quick-add-workspace-more-hint" class="px-3 py-1.5 text-xs text-center" style="color: var(--ds-text-subtle);">
+              {t('pickers.showingOfTotal', { shown: visibleWorkspaces.length, total: filteredWorkspaces.length })}
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -249,15 +299,15 @@
             variant="default"
             size="small"
             onclick={toggleItemTypeDropdown}
-            class="!h-6 !px-1 !gap-0.5 !rounded-[3px]"
+            class="!h-6 !px-0.5 !gap-0.5 !rounded-[3px]"
             dataTestid="quick-add-type"
-            title={selectedItemType?.name || t('collections.selectType')}
+            title={objectDisplayName(selectedItemType, 'item_type') || t('collections.selectType')}
           >
             {#if selectedItemType}
               <ItemTypeIcon
                 icon={selectedItemType.icon}
                 color={selectedItemType.color}
-                title={selectedItemType.name}
+                title={objectDisplayName(selectedItemType, 'item_type')}
               />
             {:else}
               <span class="text-xs" style="color: var(--ds-text-subtle);">{t('collections.selectType')}</span>
@@ -269,6 +319,7 @@
         {#if showItemTypeDropdown}
           <div
             use:portal
+            use:ownedPopup={{ trigger: () => itemTypeAnchor?.querySelector('button'), close: () => { showItemTypeDropdown = false; } }}
             data-quick-add-menu
             class="fixed z-[1000] overflow-y-auto rounded-md shadow-lg border py-1"
             style="{itemTypeMenuStyle} background-color: var(--ds-surface-raised); border-color: var(--ds-border);"
@@ -281,7 +332,7 @@
                 class="quick-add-option w-full px-3 py-2 text-left text-sm flex items-center gap-2 transition-colors"
               >
                 <ItemTypeIcon {itemType} />
-                <span class="truncate">{itemType.name}</span>
+                <span class="truncate">{objectDisplayName(itemType, 'item_type')}</span>
               </button>
             {/each}
           </div>
@@ -312,7 +363,7 @@
         variant="ghost"
         size="small"
         onclick={() => onCancel(parentId)}
-        class="!h-6 !px-2 !text-xs"
+        class="!h-6 !px-1 !text-xs"
         style="color: var(--ds-text);"
         dataTestid="quick-add-cancel"
         title="{t('common.cancel')} ({getDisplayString(cancelShortcut)})"
@@ -332,7 +383,7 @@
         class="!size-7 !p-0"
         dataTestid="quick-add-create"
         title={t('common.create')}
-        disabled={formState.loadingTypes || !formState.itemTypeId}
+        disabled={formState.loadingTypes || !formState.itemTypeId || (workspacesPending && !formState.workspaceId)}
       />
     {:else}
       <Button
@@ -340,9 +391,9 @@
         size="small"
         keyboardHint={getDisplayString(createShortcut)}
         onclick={() => onCreate(parentId)}
-        class="!h-6 !px-2 !text-xs !gap-1.5"
+        class="!h-6 !px-1 !text-xs !gap-1"
         dataTestid="quick-add-create"
-        disabled={formState.loadingTypes || !formState.itemTypeId}
+        disabled={formState.loadingTypes || !formState.itemTypeId || (workspacesPending && !formState.workspaceId)}
       >
         {t('common.create')}
       </Button>

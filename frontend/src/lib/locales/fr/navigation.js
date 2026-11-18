@@ -20,6 +20,9 @@ export default {
     aiChat: 'Discussion IA',
     terminal: 'Terminal',
     admin: 'Admin',
+    delegatedAdmin: 'Administration déléguée',
+    delegatedAdminSubtitle: 'Gérez les domaines qui vous sont attribués',
+    delegatedAdminUnauthorized: "Vous n'avez accès à aucun domaine d'administration déléguée.",
     notifications: 'Notifications',
     profile: 'Profil',
     expand: 'Développer',
@@ -35,6 +38,8 @@ export default {
     loading: 'Chargement…',
     retry: 'Réessayer',
     knowledgeBase: 'Base de connaissances',
+    scrollDownForMore: 'Faites défiler vers le bas pour en voir plus',
+    scrollUpForMore: 'Faites défiler vers le haut pour en voir plus',
   },
 
   commandPalette: {
@@ -195,8 +200,8 @@ export default {
         description: 'Gérer les configurations de notification',
       },
       adminEmailTemplates: {
-        label: 'Modèles de courriels',
-        description: 'Personnaliser le sujet et le corps des courriels transactionnels',
+        label: 'Modèles d’e-mails',
+        description: 'Personnaliser le sujet et le corps des e-mails transactionnels',
       },
 
       // Commandes système
@@ -212,7 +217,7 @@ export default {
       myProfile: { label: 'Mon profil', description: 'Afficher et modifier votre profil' },
       notifications: { label: 'Notifications', description: 'Afficher les notifications' },
       about: { label: 'À propos', description: 'À propos de cette application' },
-      assets: { label: 'Ressources', description: 'Gérer les ensembles de ressources et les articles' },
+      assets: { label: 'Ressources', description: 'Gérer les ensembles de ressources et les éléments' },
       organizations: { label: 'Organisations', description: 'Gérer les organisations clientes' },
 
       // Commandes dynamiques d'espace de travail
@@ -330,6 +335,8 @@ export default {
   },
 
   workspaceDashboard: {
+    loadError: 'Impossible de charger cette vue d’ensemble.',
+    chartError: 'Impossible de charger les valeurs du graphique. Réessayez pour obtenir les données complètes.',
     overview: 'Aperçu', overviewDescription: 'Métriques clés et statistiques', progress: 'Suivi de la progression', progressDescription: 'Graphiques et chronologies', homepage: 'Page d’accueil', loading: 'Chargement des données de l’espace de travail…', noSectionsHint: 'Choisissez Modifier pour ajouter des sections à la page d’accueil de l’espace de travail',
     customize: 'Personnaliser', doneEditing: 'Terminer la modification', editModeHint: 'Mode modification : ajoutez, renommez, réordonnez ou supprimez des sections et des widgets', weekOf: 'Semaine du {date}',
     widgets: {
@@ -344,6 +351,7 @@ export default {
       upcomingDeadlines: { name: 'Échéances à venir', description: 'Éléments dont la date d’échéance approche' },
       iterationTimeline: { name: 'Chronologie des itérations', description: 'Calendrier des itérations actuelles et à venir' },
       testCoverage: { name: 'Couverture des tests', description: 'Exigences couvertes par des cas de test' },
+      supportMetrics: { name: 'Métriques d’assistance', description: 'Backlog, première réponse, résolution et respect des SLA pour les tickets clients' },
     },
     customization: {
       widgets: 'Widgets', builtIn: 'Widgets intégrés', builtInDescription: 'Métriques et graphiques principaux de l’espace de travail',

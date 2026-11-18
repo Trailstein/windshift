@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS integration_oauth_state (
 	provider_id TEXT NOT NULL,
 	state TEXT UNIQUE NOT NULL,
 	user_id TEXT NOT NULL,
+	code_verifier TEXT,                           -- PKCE verifier for public clients (e.g. Docmost)
 	expires_at DATETIME NOT NULL,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	FOREIGN KEY (provider_id) REFERENCES integration_providers(id) ON DELETE CASCADE
@@ -42,12 +43,22 @@ BEGIN
 	AND (ABS(RANDOM()) % 100) = 0;
 END;
 
--- User Integration Tokens (per-user OAuth tokens for integration providers)
+-- User Integration Tokens (per-user OAuth tokens for integration providers).
+-- Long-lived providers (Notion, Todoist) leave the refresh/expiry columns NULL;
+-- public-client providers with rotating refresh tokens (Docmost) populate them
+-- and use refresh_lock_until / refresh_claim_owner to serialize rotation.
 CREATE TABLE IF NOT EXISTS user_integration_tokens (
 	id TEXT PRIMARY KEY,
 	user_id TEXT NOT NULL,
 	integration_provider_id TEXT NOT NULL,
 	oauth_access_token_encrypted TEXT NOT NULL,
+	encrypted_refresh_token TEXT,
+	expires_at DATETIME,
+	scopes TEXT,
+	refresh_lock_until DATETIME,
+	refresh_claim_owner TEXT,
+	auth_method TEXT NOT NULL DEFAULT 'oauth',
+	invalidated_at DATETIME,
 	provider_metadata TEXT DEFAULT '{}',          -- JSON: provider-specific data (e.g., workspace_id, workspace_name for Notion)
 	connected_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -148,11 +159,16 @@ CREATE TABLE IF NOT EXISTS zammad_connections (
 	base_url TEXT NOT NULL,
 	default_group_id INTEGER,
 	default_group_name TEXT DEFAULT '',
+	-- Legacy per-connection group-ID list; runtime reads allowed_groups.
+	-- migration: 20260829_zammad_integration
+	allowed_group_ids TEXT NOT NULL DEFAULT '[]',
 	allowed_groups TEXT NOT NULL DEFAULT '[]',
 	default_customer TEXT NOT NULL,
 	correlation_field TEXT NOT NULL DEFAULT 'windshift_item_key',
 	closed_state_ids TEXT NOT NULL DEFAULT '[]',
 	completion_status_id INTEGER,
+	-- migration: 20260829_zammad_integration
+	applies_to_all_workspaces BOOLEAN NOT NULL DEFAULT false,
 	last_tested_at DATETIME,
 	last_test_error TEXT DEFAULT '',
 	created_by INTEGER,
@@ -166,11 +182,24 @@ CREATE TABLE IF NOT EXISTS zammad_connections (
 
 CREATE INDEX IF NOT EXISTS idx_zammad_connections_credential ON zammad_connections(credential_id);
 
+-- Workspace membership scope for connection-scoped credentials.
+-- migration: 20260829_zammad_integration
+CREATE TABLE IF NOT EXISTS zammad_connection_workspaces (
+	provider_id TEXT NOT NULL,
+	workspace_id INTEGER NOT NULL,
+	PRIMARY KEY (provider_id, workspace_id),
+	FOREIGN KEY (provider_id) REFERENCES zammad_connections(provider_id) ON DELETE CASCADE,
+	FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_zammad_connection_workspaces_workspace ON zammad_connection_workspaces(workspace_id);
+
 -- Connection-scoped OAuth material. Zammad is a system/workspace integration,
 -- so these tokens intentionally never use user_integration_tokens.
 CREATE TABLE IF NOT EXISTS zammad_oauth_tokens (
 	provider_id TEXT PRIMARY KEY,
-	oauth_generation INTEGER NOT NULL,
+	-- migration: 20260830_zammad_oauth_generation
+	oauth_generation INTEGER NOT NULL DEFAULT 1,
 	expires_at DATETIME NOT NULL,
 	reauthorization_required BOOLEAN NOT NULL DEFAULT false,
 	refresh_lock_until DATETIME,
@@ -183,7 +212,8 @@ CREATE TABLE IF NOT EXISTS zammad_oauth_state (
 	state TEXT PRIMARY KEY,
 	provider_id TEXT NOT NULL,
 	initiated_by INTEGER NOT NULL,
-	oauth_generation INTEGER NOT NULL,
+	-- migration: 20260830_zammad_oauth_generation
+	oauth_generation INTEGER NOT NULL DEFAULT 1,
 	expires_at DATETIME NOT NULL,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	FOREIGN KEY (provider_id) REFERENCES zammad_connections(provider_id) ON DELETE CASCADE,
@@ -231,6 +261,19 @@ CREATE TABLE IF NOT EXISTS zammad_ticket_links (
 
 CREATE INDEX IF NOT EXISTS idx_zammad_ticket_links_item ON zammad_ticket_links(item_id);
 CREATE INDEX IF NOT EXISTS idx_zammad_ticket_links_sync ON zammad_ticket_links(sync_state, last_synced_at);
+
+CREATE TABLE IF NOT EXISTS zammad_ticket_changes (
+	id TEXT PRIMARY KEY,
+	ticket_link_id TEXT NOT NULL,
+	field_name TEXT NOT NULL CHECK (field_name IN ('status', 'owner', 'group')),
+	old_value_id INTEGER,
+	old_value_name TEXT NOT NULL DEFAULT '',
+	new_value_id INTEGER,
+	new_value_name TEXT NOT NULL DEFAULT '',
+	observed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	FOREIGN KEY (ticket_link_id) REFERENCES zammad_ticket_links(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_zammad_ticket_changes_link_observed ON zammad_ticket_changes(ticket_link_id, observed_at DESC);
 
 -- migration: 20260615_todoist_sync_tables
 -- migration: 20260829_zammad_integration

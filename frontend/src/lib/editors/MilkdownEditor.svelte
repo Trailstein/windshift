@@ -12,14 +12,26 @@
   import { nord } from '@milkdown/theme-nord';
   import '@milkdown/theme-nord/style.css';
   import { imageBlockComponent } from '@milkdown/kit/component/image-block';
-  import { Bold, Italic, Code, List, ListOrdered, Strikethrough, Image as ImageIcon, Workflow } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import Bold from '@lucide/svelte/icons/bold';
+  import Italic from '@lucide/svelte/icons/italic';
+  import Code from '@lucide/svelte/icons/code';
+  import List from '@lucide/svelte/icons/list';
+  import ListOrdered from '@lucide/svelte/icons/list-ordered';
+  import Strikethrough from '@lucide/svelte/icons/strikethrough';
+  import ImageIcon from '@lucide/svelte/icons/image';
+  import IconGraph from '@tabler/icons-svelte-runes/icons/graph';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import { getAssignableUsers, getUsers } from '../api/users.js';
+  import { attachments as attachmentsApi } from '../api/misc.js';
+  import { pages } from '../api/pages.js';
   import { confirm } from '../composables/useConfirm.js';
   import Tooltip from '../components/Tooltip.svelte';
   import FileInput from '../components/FileInput.svelte';
   import MentionPicker from '../pickers/MentionPicker.svelte';
   import { mentionDecorationPlugin } from './milkdown-mention-mark.js';
+  import { mentionTextFor, resolveMentionUser } from './mentionResolver.js';
   import { linkSanitizerPlugin } from './milkdown-link-sanitizer.js';
+  import { imageBlockerPlugin } from './milkdown-image-blocker.js';
   import { rewriteBreakHTML } from './milkdown-hardbreak.js';
   import { excalidrawBlock } from './milkdown-excalidraw-block.svelte.js';
   import PageDiagramModal from '../features/pages/PageDiagramModal.svelte';
@@ -27,6 +39,7 @@
   import { t } from '../stores/i18n.svelte.js';
   import { attachmentStatus } from '../stores/attachmentStatus.svelte.js';
   import { navigate } from '../router.js';
+  import { runWithConcurrency } from '../utils/concurrency.js';
 
   let {
     content = $bindable(''), placeholder = '', readonly = false,
@@ -34,8 +47,10 @@
     entityId = null, onImageInsert = null, onContentChange = null, isPersonalWorkspace = false, compact = false,
     customUploadFn = null, downloadUrlBase = '/api/attachments', deferImageUploads = false,
     onDeferredImageUpload = null,
+    allowImageUpload = true,
     enableDiagrams = false,
     workspaceId = null,
+    enablePageLinks = false,
     expectedContentHash = '',
     onBeforeDiagramOpen = async () => {},
     onDiagramPersisted = (_payload) => {},
@@ -45,13 +60,22 @@
   // Diagram modal state — only meaningful when enableDiagrams=true.
   let diagramModal = $state({ open: false, mode: 'create', attachmentId: null, name: '', getPos: null });
 
+  // Page-link picker state — only meaningful when enablePageLinks=true.
+  let pageLinkPickerOpen = $state(false);
+  let pageLinkQuery = $state('');
+  let pageLinkResults = $state([]);
+  let pageLinkSearching = $state(false);
+  let pageLinkTimer = null;
+  let pageLinkSearchVersion = 0;
+
   const effectivePlaceholder = $derived(placeholder || t('editors.enterText'));
 
   // Derive attachments enabled from store (falls back to true if not yet loaded to avoid flash)
   const attachmentsEnabled = $derived(attachmentStatus.loaded ? attachmentStatus.enabled : true);
 
-  // Allow uploads when either the main attachment system is enabled OR a custom upload function is provided
-  const canUploadImages = $derived(attachmentsEnabled || !!customUploadFn);
+  // Allow uploads when either the main attachment system is enabled OR a custom upload function is provided.
+  // `allowImageUpload={false}` turns uploads off for content that has no attachment support (e.g. milestones).
+  const canUploadImages = $derived(allowImageUpload && (attachmentsEnabled || !!customUploadFn));
 
   // Compute effective entity info (supports both old itemId and new entityType/entityId)
   const effectiveEntityType = $derived(entityType || (itemId ? 'item' : null));
@@ -60,10 +84,41 @@
   let isFocused = $state(false);
   const toolbarVisible = $derived(showToolbar && !readonly && (!hideToolbarUntilFocus || isFocused));
 
+  // Blur collapses the focus-revealed toolbar, which reflows everything below
+  // the editor. Hide it on a short delay instead so a click that started on a
+  // control under the editor (e.g. the comment submit button) lands before the
+  // shift; refocusing cancels the pending hide (WI-1349).
+  let toolbarHideTimer = null;
+
+  function handleEditorFocusIn() {
+    clearTimeout(toolbarHideTimer);
+    toolbarHideTimer = null;
+    isFocused = true;
+  }
+
+  function handleEditorFocusOut(e) {
+    if (e.currentTarget.contains(/** @type {Node | null} */ (e.relatedTarget))) return;
+    clearTimeout(toolbarHideTimer);
+    toolbarHideTimer = setTimeout(() => {
+      toolbarHideTimer = null;
+      isFocused = false;
+    }, 250);
+  }
+
   let editorElement = $state(null);
   let fileInput = $state(null);
   let editor = $state(null);
+  let disposed = false;
   let initialContent = content;
+
+  async function destroyEditor(target) {
+    if (!target) return;
+    try {
+      await target.destroy();
+    } catch (e) {
+      console.error('Error destroying editor:', e);
+    }
+  }
 
   // Mention picker state
   let mentionPickerOpen = $state(false);
@@ -75,10 +130,14 @@
   let hoverCardVisible = $state(false);
   let hoverCardPosition = $state({ x: 0, y: 0 });
   let hoverCardUser = $state(null);
+  let hoverCardMatches = $state([]);
   let hoverCardLoading = $state(false);
   let hoverCardTimeout = $state(null);
   let hideCardTimeout = $state(null);
-  let userCache = new Map();
+  let hoverCardRequest = 0;
+  // Workspace roster used to resolve mention identifiers, loaded once per editor.
+  let mentionRoster = null;
+  let mentionRosterPromise = null;
 
   // Toolbar actions
   function toggleBold() {
@@ -150,11 +209,9 @@
     if (!editor || !mentionRange) return;
     const range = mentionRange;
 
-    // Format the mention text based on whether display name has spaces
-    const displayName = `${user.first_name || ''} ${user.last_name || ''}`.trim();
-    const mentionText = displayName.includes(' ')
-      ? `@"${displayName}"`
-      : `@${user.username}`;
+    // The picker supplies the token, which embeds the user id so the mention
+    // resolves without depending on a display name being unique.
+    const mentionText = user.mentionText || mentionTextFor(user);
 
     // Get the editor view and replace the mention range with the formatted mention
     editor.action((ctx) => {
@@ -187,33 +244,51 @@
   }
 
   // User hover card functions
-  async function loadUserForHoverCard(identifier) {
-    if (hoverCardLoading) return;
-
-    // Check cache first
-    if (userCache.has(identifier)) {
-      hoverCardUser = userCache.get(identifier);
-      return;
+  function ensureMentionRoster() {
+    if (mentionRoster) return Promise.resolve(mentionRoster);
+    if (!mentionRosterPromise) {
+      mentionRosterPromise = (workspaceId
+        ? getAssignableUsers(workspaceId)
+        : getUsers())
+        .then((roster) => {
+          mentionRoster = roster || [];
+          return mentionRoster;
+        })
+        .catch((error) => {
+          mentionRosterPromise = null;
+          throw error;
+        });
     }
-
-    hoverCardLoading = true;
-    try {
-      const users = await api.getUsers();
-      const user = users.find(u =>
-        u.username === identifier ||
-        `${u.first_name || ''} ${u.last_name || ''}`.trim() === identifier
-      );
-      if (user) {
-        userCache.set(identifier, user);
-        hoverCardUser = user;
-      }
-    } catch (e) {
-      console.error('Failed to load user for hover card:', e);
-    }
-    hoverCardLoading = false;
+    return mentionRosterPromise;
   }
 
-  function showHoverCard(element, identifier) {
+  // Resolve the hovered mention to a single user. Id-embedded mentions resolve
+  // by id; legacy mentions resolve against the same roster the picker offers, so
+  // a display name that matches several people shows every candidate instead of
+  // guessing.
+  async function loadUserForHoverCard(target) {
+    const request = ++hoverCardRequest;
+    hoverCardLoading = true;
+    hoverCardUser = null;
+    hoverCardMatches = [];
+    try {
+      const roster = await ensureMentionRoster();
+      if (request !== hoverCardRequest) return;
+      if (target.userId) {
+        hoverCardUser = (roster || []).find((user) => user.id === target.userId) || null;
+      } else {
+        const resolved = resolveMentionUser(roster, target.identifier);
+        hoverCardUser = resolved.user;
+        hoverCardMatches = resolved.user ? [] : resolved.matches;
+      }
+    } catch (e) {
+      if (request !== hoverCardRequest) return;
+      console.error('Failed to load users for hover card:', e);
+    }
+    if (request === hoverCardRequest) hoverCardLoading = false;
+  }
+
+  function showHoverCard(element, target) {
     if (hideCardTimeout) {
       clearTimeout(hideCardTimeout);
       hideCardTimeout = null;
@@ -227,7 +302,8 @@
       };
       hoverCardVisible = true;
       hoverCardUser = null;
-      loadUserForHoverCard(identifier);
+      hoverCardMatches = [];
+      loadUserForHoverCard(target);
     }, 300);
   }
 
@@ -263,11 +339,15 @@
   // Event delegation handlers for mention hover (more efficient than MutationObserver)
   function handleMentionMouseOver(e) {
     const chip = e.target.closest('.mention-chip');
-    if (chip) {
-      const identifier = chip.dataset.mention;
-      if (identifier) {
-        showHoverCard(chip, identifier);
-      }
+    if (!chip) return;
+    const userId = Number(chip.dataset.mentionUserId);
+    if (Number.isInteger(userId) && userId > 0) {
+      showHoverCard(chip, { userId });
+      return;
+    }
+    const identifier = chip.dataset.mention;
+    if (identifier) {
+      showHoverCard(chip, { identifier });
     }
   }
 
@@ -303,63 +383,63 @@
       return { nodes: [], attachments: [] };
     }
 
-    const results = await Promise.all(
-      images.map(async (image) => {
-        try {
-          if (deferImageUploads && !effectiveEntityId && !customUploadFn) {
-            const src = URL.createObjectURL(image);
-            onDeferredImageUpload?.({ file: image, url: src });
-            const node = schema?.nodes?.image?.createAndFill({
-              src,
-              alt: image.name,
-            }) || null;
+    const settled = await runWithConcurrency(images, async (image) => {
+      try {
+        if (deferImageUploads && !effectiveEntityId && !customUploadFn) {
+          const src = URL.createObjectURL(image);
+          onDeferredImageUpload?.({ file: image, url: src });
+          const node = schema?.nodes?.image?.createAndFill({
+            src,
+            alt: image.name,
+          }) || null;
 
-            return {
-              node,
-              attachment: null,
-              src,
-              alt: image.name,
-            };
-          }
-
-          let result;
-          if (!customUploadFn && effectiveEntityType === 'item' && effectiveEntityId) {
-            const attachment = await api.attachments.uploadToItem(effectiveEntityId, image);
-            result = { success: true, attachment };
-          } else {
-            const formData = new FormData();
-            formData.append('file', image);
-            if (effectiveEntityId && effectiveEntityType) {
-              formData.append('entity_id', effectiveEntityId.toString());
-              formData.append('entity_type', effectiveEntityType);
-            }
-            result = customUploadFn
-              ? await customUploadFn(formData)
-              : await api.attachments.upload(formData);
-          }
-          if (result.success && result.attachment) {
-            const src = downloadUrlBase === '/api/attachments'
-              ? api.attachments.getDownloadUrl(result.attachment.id)
-              : `${downloadUrlBase}/${result.attachment.id}/download`;
-            const node = schema?.nodes?.image?.createAndFill({
-              src,
-              alt: image.name,
-            }) || null;
-
-            return {
-              node,
-              attachment: result.attachment,
-              src,
-              alt: image.name,
-            };
-          }
-          return null;
-        } catch (error) {
-          console.error('[MilkdownEditor] Image upload error:', error);
-          return null;
+          return {
+            node,
+            attachment: null,
+            src,
+            alt: image.name,
+          };
         }
-      })
-    );
+
+        let result;
+        if (!customUploadFn && effectiveEntityType === 'item' && effectiveEntityId) {
+          const attachment = await attachmentsApi.uploadToItem(effectiveEntityId, image);
+          result = { success: true, attachment };
+        } else {
+          const formData = new FormData();
+          formData.append('file', image);
+          if (effectiveEntityId && effectiveEntityType) {
+            formData.append('entity_id', effectiveEntityId.toString());
+            formData.append('entity_type', effectiveEntityType);
+          }
+          result = customUploadFn
+            ? await customUploadFn(formData)
+            : await attachmentsApi.upload(formData);
+        }
+        if (result.success && result.attachment) {
+          const src = downloadUrlBase === '/api/attachments'
+            ? attachmentsApi.getContentUrl(result.attachment.id)
+            : `${downloadUrlBase}/${result.attachment.id}/download`;
+          const node = schema?.nodes?.image?.createAndFill({
+            src,
+            alt: image.name,
+          }) || null;
+
+          return {
+            node,
+            attachment: result.attachment,
+            src,
+            alt: image.name,
+          };
+        }
+        return null;
+      } catch (error) {
+        console.error('[MilkdownEditor] Image upload error:', error);
+        return null;
+      }
+    });
+
+    const results = settled.map((entry) => (entry.ok ? entry.value : null));
 
     const nodes = [];
     const attachments = [];
@@ -468,6 +548,7 @@
             { plugin: rewriteBreakHTML, options: {} },
           ]);
           ctx.get(listenerCtx).markdownUpdated((ctx, markdown) => {
+            if (disposed) return;
             // Listener notifications can be delivered after a newer editor
             // transaction (for example, selecting an @ mention). Always
             // serialize the current document so a delayed callback cannot
@@ -485,7 +566,7 @@
           // Detect mentions on all changes: mobile keyboards may omit keyup.
           // Overlap with desktop keyup is safe because the check only reads state.
           ctx.get(listenerCtx).updated((updateCtx) => {
-            if (readonly) return;
+            if (readonly || disposed) return;
             try {
               const view = updateCtx.get(editorViewCtx);
               if (view) checkForMentionTrigger(view);
@@ -536,6 +617,16 @@
               uploader,
             }));
           }
+          // With uploads explicitly off, swallow pasted/dropped files instead of
+          // letting the plugin's default uploader embed them as base64 images.
+          // (imageBlockerPlugin would reject the insert anyway, but it would also
+          // drop the upload plugin's placeholder cleanup in the same transaction.)
+          if (!readonly && !allowImageUpload) {
+            ctx.update(uploadConfig.key, (prev) => ({
+              ...prev,
+              uploader: async () => [],
+            }));
+          }
         })
         .config(nord)
         .use(commonmark)
@@ -550,11 +641,22 @@
       if (enableDiagrams) {
         builder.use(excalidrawBlock);
       }
+      if (!readonly && !allowImageUpload) {
+        builder.use(imageBlockerPlugin);
+      }
 
-      editor = await builder.create();
-
+      const created = await builder.create();
+      if (disposed) {
+        // The component unmounted while the async builder was still running;
+        // destroy the late editor here so teardown owns it exactly once.
+        await destroyEditor(created);
+        return;
+      }
+      editor = created;
     } catch (error) {
-      console.error('Failed to initialize Milkdown editor:', error);
+      if (!disposed) {
+        console.error('Failed to initialize Milkdown editor:', error);
+      }
     }
   });
 
@@ -581,18 +683,22 @@
   });
 
   onDestroy(async () => {
+    disposed = true;
     if (hoverCardTimeout) {
       clearTimeout(hoverCardTimeout);
     }
     if (hideCardTimeout) {
       clearTimeout(hideCardTimeout);
     }
+    if (toolbarHideTimer) {
+      clearTimeout(toolbarHideTimer);
+      toolbarHideTimer = null;
+    }
+    clearTimeout(pageLinkTimer);
     if (editor) {
-      try {
-        await editor.destroy();
-      } catch (e) {
-        console.error('Error destroying editor:', e);
-      }
+      const target = editor;
+      editor = null;
+      await destroyEditor(target);
     }
   });
 
@@ -668,6 +774,74 @@
     }
   }
 
+  // Insert markdown at the cursor (canned responses, WI-1138). The listener
+  // plugin mirrors the document change back into the bindable content value.
+  export function insertMarkdown(markdown) {
+    if (!editor || readonly) {
+      console.warn('Cannot insert markdown: editor not ready or readonly');
+      return;
+    }
+    try {
+      editor.action(insert(markdown));
+    } catch (error) {
+      console.error('Failed to insert markdown:', error);
+    }
+  }
+
+  function togglePageLinkPicker() {
+    pageLinkPickerOpen = !pageLinkPickerOpen;
+    if (pageLinkPickerOpen) {
+      pageLinkQuery = '';
+      pageLinkResults = [];
+      pageLinkSearchVersion += 1;
+    }
+  }
+
+  function closePageLinkPicker() {
+    clearTimeout(pageLinkTimer);
+    pageLinkSearchVersion += 1;
+    pageLinkPickerOpen = false;
+  }
+
+  function handlePageLinkQuery(event) {
+    pageLinkQuery = event.currentTarget.value;
+    clearTimeout(pageLinkTimer);
+    const trimmed = pageLinkQuery.trim();
+    if (!trimmed || !workspaceId) {
+      pageLinkSearchVersion += 1;
+      pageLinkResults = [];
+      pageLinkSearching = false;
+      return;
+    }
+    pageLinkSearching = true;
+    const version = ++pageLinkSearchVersion;
+    pageLinkTimer = setTimeout(async () => {
+      try {
+        const result = await pages.searchPages(workspaceId, trimmed, { limit: 8 });
+        if (version !== pageLinkSearchVersion) return;
+        pageLinkResults = result?.results ?? (Array.isArray(result) ? result : []);
+      } catch (error) {
+        if (version !== pageLinkSearchVersion) return;
+        console.error('Page search failed:', error);
+        pageLinkResults = [];
+      } finally {
+        if (version === pageLinkSearchVersion) pageLinkSearching = false;
+      }
+    }, 250);
+  }
+
+  function insertPageLink(page) {
+    if (!editor || readonly || !page?.id) return;
+    const title = String(page.title || `Page ${page.id}`).replace(/[/\\]/g, ' ');
+    try {
+      editor.action(insert(`[${title}](page:${page.id})`));
+      closePageLinkPicker();
+      focus();
+    } catch (error) {
+      console.error('Failed to insert page link:', error);
+    }
+  }
+
   function handleClick() {
     if (!readonly) {
       focus();
@@ -711,21 +885,25 @@
   // the current permission state.
   $effect(() => {
     readonly;
-    if (!editor) return;
-    editor.action((ctx) => {
-      const view = ctx.get(editorViewCtx);
-      view.setProps({ nodeViews: { ...(view.props.nodeViews || {}) } });
-    });
+    if (!editor || disposed) return;
+    try {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        view.setProps({ nodeViews: { ...(view.props.nodeViews || {}) } });
+      });
+    } catch {
+      // The editor can be torn down between the effect and the action.
+    }
   });
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="milkdown-wrapper" class:has-toolbar={toolbarVisible}
-  onfocusin={() => isFocused = true}
-  onfocusout={(e) => { if (!e.currentTarget.contains(/** @type {Node | null} */ (e.relatedTarget))) isFocused = false; }}
+  onfocusin={handleEditorFocusIn}
+  onfocusout={handleEditorFocusOut}
 >
   {#if toolbarVisible}
-    <div class="milkdown-toolbar" tabindex="-1">
+    <div class="milkdown-toolbar" tabindex="-1" data-testid="milkdown-toolbar">
       <Tooltip content={t('editors.bold')} placement="bottom">
         {#snippet children()}
           <button type="button" class="toolbar-btn" tabindex="-1" onclick={toggleBold} aria-label={t('editors.bold')}>
@@ -782,7 +960,16 @@
         <Tooltip content={t('editors.insertDiagram')} placement="bottom">
           {#snippet children()}
             <button type="button" class="toolbar-btn" tabindex="-1" onclick={openDiagramCreate} aria-label={t('editors.insertDiagram')} data-testid="milkdown-insert-diagram">
-              <Workflow size={14} />
+              <IconGraph size={14} />
+            </button>
+          {/snippet}
+        </Tooltip>
+      {/if}
+      {#if enablePageLinks && workspaceId}
+        <Tooltip content={t('editors.insertPageLink')} placement="bottom">
+          {#snippet children()}
+            <button type="button" class="toolbar-btn" tabindex="-1" onclick={togglePageLinkPicker} aria-label={t('editors.insertPageLink')} data-testid="milkdown-insert-page-link">
+              <BookOpen size={14} />
             </button>
           {/snippet}
         </Tooltip>
@@ -794,6 +981,7 @@
     bind:this={editorElement}
     data-testid={testId}
     data-ready={editor ? 'true' : 'false'}
+    dir="auto"
     class="milkdown-editor"
     class:readonly
     class:compact
@@ -822,6 +1010,47 @@
     onSaved={handleDiagramSaved}
   />
 {/if}
+<!-- Page-link picker for inserting knowledge-page links -->
+{#if pageLinkPickerOpen}
+  <!-- Container only: the click handler stops propagation to the editor.
+       role="presentation" keeps it out of the accessibility tree. -->
+  <div
+    class="page-link-picker"
+    role="presentation"
+    data-testid="page-link-picker"
+    onclick={(e) => e.stopPropagation()}
+  >
+    <input
+      type="text"
+      class="page-link-input"
+      placeholder={t('editors.searchPagesToLink')}
+      value={pageLinkQuery}
+      oninput={handlePageLinkQuery}
+      data-testid="page-link-search"
+    />
+    {#if pageLinkSearching}
+      <div class="page-link-empty">{t('common.searching')}</div>
+    {:else if pageLinkResults.length === 0}
+      <div class="page-link-empty">{t('common.noResults')}</div>
+    {:else}
+      <ul class="page-link-results">
+        {#each pageLinkResults as page (page.id)}
+          <li>
+            <button
+              type="button"
+              class="page-link-option"
+              data-testid="page-link-option"
+              onclick={() => insertPageLink(page)}
+            >
+              <BookOpen size={13} />
+              <span class="page-link-title">{page.title}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
+{/if}
 <!-- Mention Picker for @ mentions -->
 <MentionPicker
   bind:open={mentionPickerOpen}
@@ -833,10 +1062,35 @@
   onCancel={handleMentionCancel}
 />
 <!-- User Hover Card for mentions -->
+{#snippet hoverUserCard(user, candidate = false)}
+  <div
+    class="hc-user-card"
+    data-testid={candidate ? `mention-hover-card-candidate-${user.id}` : 'mention-hover-card-user'}
+  >
+    <div class="hc-avatar">
+      {#if user.avatar_url}
+        <img src={user.avatar_url} alt="" />
+      {:else}
+        <span class="hc-initials">{getInitials(user)}</span>
+      {/if}
+    </div>
+    <div class="hc-info">
+      <div class="hc-name">{user.first_name || ''} {user.last_name || ''}</div>
+      {#if user.email}
+        <div class="hc-email">{user.email}</div>
+      {/if}
+      {#if user.username}
+        <div class="hc-username">@{user.username}</div>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 {#if hoverCardVisible}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="user-hover-card"
+    data-testid="mention-hover-card"
     style="left: {hoverCardPosition.x}px; top: {hoverCardPosition.y}px;"
     onmouseenter={hoverCardMouseEnter}
     onmouseleave={hoverCardMouseLeave}
@@ -845,23 +1099,13 @@
     {#if hoverCardLoading}
       <div class="hc-loading">{t('common.loading')}</div>
     {:else if hoverCardUser}
-      <div class="hc-user-card">
-        <div class="hc-avatar">
-          {#if hoverCardUser.avatar_url}
-            <img src={hoverCardUser.avatar_url} alt="" />
-          {:else}
-            <span class="hc-initials">{getInitials(hoverCardUser)}</span>
-          {/if}
-        </div>
-        <div class="hc-info">
-          <div class="hc-name">{hoverCardUser.first_name || ''} {hoverCardUser.last_name || ''}</div>
-          {#if hoverCardUser.email}
-            <div class="hc-email">{hoverCardUser.email}</div>
-          {/if}
-          {#if hoverCardUser.username}
-            <div class="hc-username">@{hoverCardUser.username}</div>
-          {/if}
-        </div>
+      {@render hoverUserCard(hoverCardUser)}
+    {:else if hoverCardMatches.length > 1}
+      <div class="hc-candidates" data-testid="mention-hover-card-candidates">
+        <div class="hc-candidates-title">{t('editors.multipleUsersMatch')}</div>
+        {#each hoverCardMatches as candidate (candidate.id)}
+          {@render hoverUserCard(candidate, true)}
+        {/each}
       </div>
     {:else}
       <div class="hc-not-found">{t('editors.userNotFound')}</div>
@@ -966,8 +1210,11 @@
     outline: none;
   }
 
+  /* Show the placeholder only for a truly empty document. `:only-child` ignores
+     text nodes, so match the empty-paragraph trailing break by class — a hard
+     break (`<br data-type="hardbreak">`) must not re-trigger the placeholder. */
   :global(.milkdown-editor:not(.readonly) .ProseMirror[data-placeholder]:has(> p:first-child:last-child:empty)::before),
-  :global(.milkdown-editor:not(.readonly) .ProseMirror[data-placeholder]:has(> p:first-child:last-child > br:only-child)::before) {
+  :global(.milkdown-editor:not(.readonly) .ProseMirror[data-placeholder]:has(> p:first-child:last-child > br.ProseMirror-trailingBreak:only-child)::before) {
     content: attr(data-placeholder);
     float: left;
     color: var(--ds-text-subtlest, #9ca3af);
@@ -1382,6 +1629,75 @@
     content: '@';
   }
 
+  /* ===== Page-link picker styles ===== */
+  .page-link-picker {
+    background: var(--ds-surface-raised, white);
+    border: 1px solid var(--ds-border, #dfe1e6);
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    width: 280px;
+    max-width: 100%;
+    padding: 6px;
+    margin-top: 4px;
+    z-index: 1000;
+  }
+
+  .page-link-input {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 13px;
+    padding: 6px 8px;
+    border: 1px solid var(--ds-border, #dfe1e6);
+    border-radius: 6px;
+    background: var(--ds-bg, white);
+    color: var(--ds-text, #172b4d);
+    margin-bottom: 4px;
+  }
+
+  .page-link-input:focus {
+    outline: none;
+    border-color: var(--ds-interactive, #2563eb);
+  }
+
+  .page-link-empty {
+    font-size: 12px;
+    color: var(--ds-text-subtle, #6b778c);
+    padding: 6px 4px;
+  }
+
+  .page-link-results {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 200px;
+    overflow-y: auto;
+  }
+
+  .page-link-option {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    padding: 6px;
+    font-size: 13px;
+    color: var(--ds-text, #172b4d);
+    cursor: pointer;
+  }
+
+  .page-link-option:hover {
+    background: var(--ds-bg-subtle, #f4f5f7);
+  }
+
+  .page-link-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* ===== User Hover Card Styles ===== */
   .user-hover-card {
     position: fixed;
@@ -1451,5 +1767,20 @@
   .hc-username {
     font-size: 12px;
     color: var(--ds-accent-blue, #0052cc);
+  }
+
+  .hc-candidates {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 220px;
+  }
+
+  .hc-candidates-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ds-text-subtle, #6b778c);
   }
 </style>

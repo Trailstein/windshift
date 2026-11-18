@@ -29,14 +29,29 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { useEventListener } from 'runed';
+  import { statuses as statusesApi } from '../../api/workflows.js';
+  import HelpCircle from '@lucide/svelte/icons/help-circle';
+  import Plus from '@lucide/svelte/icons/plus';
+  import SearchInput from '../../components/SearchInput.svelte';
+  import StatusModal from '../../dialogs/StatusModal.svelte';
+  import TransitionInspector from './TransitionInspector.svelte';
+  import { transitions as transitionsApi } from '../../api/transitions.js';
 
-  let { workflow, statuses = [], onSave, onCancel } = $props();
+  let { workflow, statuses = [], statusCategories = [], onSave, onSaved = null, onCancel } = $props();
 
   // Local state
   let nodes = $state([]);
   let edges = $state([]);
   let workflowStatuses = $state([]);
   let workingTransitions = $state([]);
+  // Selected transition (edge) for the right-hand inspector and the screen
+  // binding map that drives the edge badges (WI-1835).
+  let selectedTransition = $state(null);
+  let screenByTransition = $state({});
+  // Screens chosen for edges drawn in this session. They have no transition id
+  // until the graph is saved, so the binding is staged here and applied after
+  // the transitions commit.
+  let pendingScreens = $state({});
   let savingTransitions = $state(false);
   let initialStatusId = $state(null);
 
@@ -134,6 +149,65 @@
       initialStatusId = nodes[0].data.statusId;
       nodes = markInitialNode(nodes, initialStatusId);
     }
+
+    void loadTransitionScreens();
+  }
+
+  // The graph payload deliberately omits screen_id, so the designer resolves
+  // the binding per transition through governance and badges the edges.
+  async function loadTransitionScreens() {
+    const ids = edges.map((edge) => edge.data?.transitionId).filter(Boolean);
+    if (ids.length === 0) {
+      screenByTransition = {};
+      return;
+    }
+    const entries = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const governance = await transitionsApi.governance(id);
+          return [id, governance?.screen || null];
+        } catch {
+          return [id, null];
+        }
+      })
+    );
+    screenByTransition = Object.fromEntries(entries);
+    applyScreenBadges();
+  }
+
+  // Mirror the resolved bindings onto the edge data so ReconnectableEdge can
+  // render a badge without another lookup. Edges without a transition id read
+  // their staged binding instead.
+  function applyScreenBadges() {
+    edges = edges.map((edge) => ({
+      ...edge,
+      data: {
+        ...edge.data,
+        screen: edge.data?.transitionId
+          ? screenByTransition[edge.data.transitionId] || null
+          : pendingScreens[edge.id] || null,
+      },
+    }));
+  }
+
+  function handleScreenChanged({ edgeId, transitionId, screen }) {
+    if (transitionId) {
+      screenByTransition = { ...screenByTransition, [transitionId]: screen };
+    } else if (edgeId) {
+      pendingScreens = { ...pendingScreens, [edgeId]: screen };
+      if (selectedTransition?.edgeId === edgeId) {
+        selectedTransition = { ...selectedTransition, screen };
+      }
+    }
+    applyScreenBadges();
+  }
+
+  // @xyflow/svelte invokes onedgeclick with `{ event, edge }`, not a
+  // CustomEvent, so read `edge` directly. The from-all loop is edited through
+  // its status checkbox, not the inspector.
+  function handleEdgeClick({ edge }) {
+    if (!edge || isAllIncomingEdge(edge)) return;
+    selectedTransition = { ...edge.data, edgeId: edge.id };
   }
 
   function onConnect(params) {
@@ -394,7 +468,9 @@
         workflow.id
       );
 
-      await onSave(allTransitions);
+      const persisted = await onSave(allTransitions);
+      await applyPendingScreens(persisted);
+      onSaved?.();
     } catch (error) {
       console.error('Failed to save workflow design:', error);
       errorToast(t('workflows.failedToSaveDesign') + ': ' + (error.message || error));
@@ -403,10 +479,97 @@
     }
   }
 
-  // Filter statuses not already in workflow
-  let availableStatuses = $derived(statuses.filter(status =>
-    !nodes.some(node => node.data.statusId === status.id)
-  ));
+  // Screens staged on edges drawn in this session are bound to the transition
+  // rows the save just created, matched by the from/to status pair.
+  async function applyPendingScreens(persisted) {
+    const edgeIds = Object.keys(pendingScreens).filter((id) => pendingScreens[id]?.id);
+    if (edgeIds.length === 0 || !Array.isArray(persisted)) return;
+
+    const byKey = new Map(
+      persisted.map((transition) => [
+        `${transition.from?.id ?? 'null'}:${transition.to?.id}`,
+        transition,
+      ])
+    );
+    const bindings = edgeIds
+      .map((edgeId) => {
+        const edge = edges.find((candidate) => candidate.id === edgeId);
+        const transition = byKey.get(
+          `${edge?.data?.from_status_id ?? 'null'}:${edge?.data?.to_status_id}`
+        );
+        return transition ? { id: transition.id, screenId: pendingScreens[edgeId].id } : null;
+      })
+      .filter(Boolean);
+
+    try {
+      await Promise.all(
+        bindings.map((binding) => transitionsApi.setScreen(binding.id, binding.screenId))
+      );
+    } catch (error) {
+      errorToast(t('workflows.failedToSaveScreen') + ': ' + (error.message || error));
+    }
+  }
+
+  // Filter statuses not already in workflow. Statuses created inline are kept
+  // in their own list rather than appended to the `statuses` prop, which
+  // would re-run the workflow load effect and reset the canvas.
+  let createdStatuses = $state([]);
+  let lastCreatedStatusId = $state(null);
+  let availableStatuses = $derived.by(() => {
+    const available = [...statuses, ...createdStatuses].filter(status =>
+      !nodes.some(node => node.data.statusId === status.id)
+    );
+    // A freshly created status pins to the top so it cannot get buried in a
+    // long list; once added to the workflow it leaves the palette anyway.
+    if (lastCreatedStatusId == null) return available;
+    const created = available.filter(status => status.id === lastCreatedStatusId);
+    const rest = available.filter(status => status.id !== lastCreatedStatusId);
+    return [...created, ...rest];
+  });
+
+  // Palette filtering — large catalogs need a quick way to find a status.
+  let statusFilter = $state('');
+  let filteredAvailableStatuses = $derived.by(() => {
+    const query = statusFilter.trim().toLowerCase();
+    if (!query) return availableStatuses;
+    return availableStatuses.filter(status =>
+      status.name?.toLowerCase().includes(query) ||
+      status.display_name?.toLowerCase().includes(query)
+    );
+  });
+
+  // Inline status creation reuses the shared status dialog.
+  let showStatusModal = $state(false);
+  let creatingStatus = $state(false);
+  let statusFormData = $state({ name: '', description: '', category_id: null, is_default: false });
+  let showTransitionHints = $state(false);
+
+  function openStatusModal() {
+    statusFormData = {
+      name: '',
+      description: '',
+      category_id: statusCategories[0]?.id ?? null,
+      is_default: false
+    };
+    showStatusModal = true;
+  }
+
+  async function createStatusFromDesigner() {
+    if (creatingStatus || !statusFormData.name.trim() || statusFormData.category_id == null) return;
+    creatingStatus = true;
+    try {
+      const created = await statusesApi.create(statusFormData);
+      createdStatuses = [...createdStatuses, created];
+      lastCreatedStatusId = created.id;
+      showStatusModal = false;
+      statusFilter = '';
+    } catch (error) {
+      console.error('Failed to create status:', error);
+      errorToast(t('dialogs.alerts.failedToCreate', { error: error.message || error }));
+    } finally {
+      creatingStatus = false;
+    }
+  }
 
   // Watch for node count changes and save positions to localStorage
   $effect(() => {
@@ -461,18 +624,57 @@
 <div class="flex h-full">
   <!-- Status Palette -->
   <div class="w-80 workflow-sidebar border-r p-6 overflow-y-auto flex-shrink-0">
-    <h3 class="text-lg font-medium sidebar-title mb-2">{t('workflows.availableStatuses')}</h3>
-    <div class="mb-4 p-3 sidebar-hint border rounded-md">
-      <div class="text-xs font-medium hint-heading">{t('workflows.transitionHintTitle')}</div>
-      <div class="text-xs hint-body">
-        {t('workflows.transitionHint1')}<br/>
-        {t('workflows.transitionHint2')}<br/>
-        {t('workflows.transitionHint3')}<br/>
-        {t('workflows.transitionHint4')}
+    <div class="flex items-center justify-between gap-2 mb-3">
+      <h3 class="text-lg font-medium sidebar-title">{t('workflows.availableStatuses')}</h3>
+      <div class="flex items-center gap-1">
+        <button
+          type="button"
+          data-testid="workflow-status-help"
+          class="p-1.5 rounded border workflow-icon-button cursor-pointer transition-colors"
+          aria-expanded={showTransitionHints}
+          title={t('workflows.transitionHelp')}
+          aria-label={t('workflows.transitionHelp')}
+          onclick={() => (showTransitionHints = !showTransitionHints)}
+        >
+          <HelpCircle class="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          data-testid="workflow-status-add"
+          class="p-1.5 rounded border workflow-icon-button cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={statusCategories.length === 0}
+          title={statusCategories.length === 0 ? t('categories.noCategories') : t('statuses.createStatus')}
+          aria-label={t('statuses.createStatus')}
+          onclick={openStatusModal}
+        >
+          <Plus class="w-4 h-4" />
+        </button>
       </div>
     </div>
+
+    {#if showTransitionHints}
+      <div class="mb-4 p-3 sidebar-hint border rounded-md" data-testid="workflow-transition-hints">
+        <div class="text-xs font-medium hint-heading">{t('workflows.transitionHintTitle')}</div>
+        <div class="text-xs hint-body">
+          {t('workflows.transitionHint1')}<br/>
+          {t('workflows.transitionHint2')}<br/>
+          {t('workflows.transitionHint3')}<br/>
+          {t('workflows.transitionHint4')}
+        </div>
+      </div>
+    {/if}
+
+    <div class="mb-3">
+      <SearchInput
+        bind:value={statusFilter}
+        placeholder={t('workflows.filterStatuses')}
+        size="small"
+        dataTestid="workflow-status-filter"
+      />
+    </div>
+
     <div class="space-y-3">
-      {#each availableStatuses as status}
+      {#each filteredAvailableStatuses as status (status.id)}
         <button
           type="button"
           data-testid={`workflow-status-option-${status.id}`}
@@ -492,9 +694,11 @@
         </button>
       {/each}
       
-      {#if availableStatuses.length === 0}
-        <div class="text-center py-8 status-empty">
-          <p class="text-sm">{t('workflows.allStatusesAdded')}</p>
+      {#if filteredAvailableStatuses.length === 0}
+        <div class="text-center py-8 status-empty" data-testid="workflow-status-empty">
+          <p class="text-sm">
+            {availableStatuses.length === 0 ? t('workflows.allStatusesAdded') : t('workflows.noStatusesMatchFilter')}
+          </p>
         </div>
       {/if}
     </div>
@@ -509,7 +713,7 @@
   </div>
 
   <!-- Svelte Flow Canvas -->
-  <div class="flex-1 relative" data-testid="workflow-canvas">
+  <div class="flex-1 min-w-0 relative" data-testid="workflow-canvas">
     <SvelteFlow
       bind:nodes
       bind:edges
@@ -517,6 +721,7 @@
       {edgeTypes}
       onconnect={onConnect}
       onnodedragstop={onNodeDragStop}
+      onedgeclick={handleEdgeClick}
       {...legacyChangeHandlers}
       {...flowOptions}
       fitView
@@ -577,7 +782,7 @@
     <!-- Save/Cancel buttons overlay -->
     <div class="absolute top-4 right-4 flex gap-2 z-10">
       <button
-        class="px-4 py-2 text-sm font-medium border rounded-md workflow-button-secondary focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+        class="px-4 py-2 text-sm font-medium border rounded-md workflow-button-secondary focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ds-border-focused"
         onclick={onCancel}
         disabled={savingTransitions}
       >
@@ -593,6 +798,25 @@
       </button>
     </div>
   </div>
+
+  <!-- Shared create-status dialog -->
+  {#if selectedTransition}
+    <TransitionInspector
+      transition={selectedTransition}
+      {statuses}
+      onClose={() => (selectedTransition = null)}
+      onChanged={handleScreenChanged}
+    />
+  {/if}
+
+  <StatusModal
+    isOpen={showStatusModal}
+    bind:formData={statusFormData}
+    categories={statusCategories}
+    saving={creatingStatus}
+    onsave={createStatusFromDesigner}
+    oncancel={() => (showStatusModal = false)}
+  />
 </div>
 
 <style>
@@ -666,6 +890,18 @@
 
   .sidebar-counts {
     color: var(--workflow-text-subtle);
+  }
+
+  .workflow-icon-button {
+    color: var(--workflow-text-subtle);
+    background-color: var(--workflow-panel);
+    border-color: var(--workflow-border);
+  }
+
+  .workflow-icon-button:hover:enabled {
+    color: var(--workflow-text);
+    background-color: var(--workflow-panel-hover);
+    border-color: var(--workflow-accent);
   }
 
   .workflow-hint {

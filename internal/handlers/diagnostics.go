@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"windshift/internal/llm"
 	"windshift/internal/logger"
 	"windshift/internal/models"
+	"windshift/internal/operatorcontrols"
 	"windshift/internal/repository"
 	"windshift/internal/scheduler"
 	"windshift/internal/services"
@@ -31,6 +33,7 @@ import (
 // webhook_deliveries, scheduler_runs) and is read-only except for the manual
 // purge endpoints, which delete old rows on demand.
 type DiagnosticsHandler struct {
+	controls            *operatorcontrols.Controls
 	sessionManager      *auth.SessionManager
 	databaseDiagRepo    *repository.DatabaseDiagnosticsRepository
 	actionRepo          *repository.ActionRepository
@@ -52,6 +55,7 @@ type DiagnosticsHandler struct {
 	memoryBudget        config.MemoryBudget
 	eventStore          *domainevents.Store
 	scmHealthRepo       *repository.SCMHealthRepository
+	channelRepo         *repository.ChannelRepository
 }
 
 // NewDiagnosticsHandler creates a new diagnostics handler.
@@ -77,8 +81,10 @@ func NewDiagnosticsHandler(
 	memoryBudget config.MemoryBudget,
 	eventStore *domainevents.Store,
 	scmHealthRepo *repository.SCMHealthRepository,
+	channelRepo *repository.ChannelRepository,
 ) *DiagnosticsHandler {
 	return &DiagnosticsHandler{
+		controls:            operatorcontrols.From(settingsRepo),
 		sessionManager:      sessionManager,
 		databaseDiagRepo:    databaseDiagRepo,
 		actionRepo:          actionRepo,
@@ -100,6 +106,7 @@ func NewDiagnosticsHandler(
 		memoryBudget:        memoryBudget,
 		eventStore:          eventStore,
 		scmHealthRepo:       scmHealthRepo,
+		channelRepo:         channelRepo,
 	}
 }
 
@@ -118,11 +125,64 @@ func (h *DiagnosticsHandler) GetSCMConnections(w http.ResponseWriter, r *http.Re
 	respondJSONOK(w, connections)
 }
 
-// GetCacheMemory returns the configured process budget and live BigCache
-// allocation/traffic counters for this replica.
+// GetEmailIntakeDiagnostics returns machine-generated inbound mail that intake
+// deliberately did not turn into a ticket (bounces and auto-replies), plus
+// per-category counts for the window. These messages are intentionally absent
+// from the work item list; this view is the audit trail that keeps them
+// observable.
+//
+// Query parameters:
+//   - since: duration string (default "24h")
+//   - limit: max rows (default 25, capped at 200)
+//
+// GET /api/admin/diagnostics/email-intake
+func (h *DiagnosticsHandler) GetEmailIntakeDiagnostics(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+
+	since, err := parseSinceDuration(q.Get("since"), 24*time.Hour)
+	if err != nil {
+		respondValidationError(w, r, err.Error())
+		return
+	}
+
+	limit := 25
+	if v := q.Get("limit"); v != "" {
+		if parsed, convErr := strconv.Atoi(v); convErr == nil && parsed > 0 {
+			limit = parsed
+			if limit > 200 {
+				limit = 200
+			}
+		}
+	}
+
+	windowStart := time.Now().Add(-since)
+	counts, err := h.channelRepo.CountSystemMailByCategory(r.Context(), windowStart)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	messages, err := h.channelRepo.ListSystemMail(r.Context(), windowStart, limit)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+
+	respondJSONOK(w, map[string]any{
+		"since":    windowStart,
+		"counts":   counts,
+		"messages": messages,
+	})
+}
+
+// GetCacheMemory returns the configured process budget and live process-local
+// cache allocation/traffic counters for this replica.
 //
 // GET /api/admin/diagnostics/cache-memory
-func (h *DiagnosticsHandler) GetCacheMemory(w http.ResponseWriter, _ *http.Request) {
+func (h *DiagnosticsHandler) GetCacheMemory(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	caches := cacheutil.Snapshots()
@@ -403,7 +463,11 @@ func (h *DiagnosticsHandler) UpdateRecurrenceVolumeSettings(w http.ResponseWrite
 // cardinality, SQL, latency, pool, failure, and side-effect counters.
 //
 // GET /api/admin/diagnostics/bulk-operations
-func (h *DiagnosticsHandler) GetBulkOperations(w http.ResponseWriter, _ *http.Request) {
+func (h *DiagnosticsHandler) GetBulkOperations(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	if h.bulkOperations == nil {
 		respondJSONOK(w, services.BulkOperationStats{Operations: map[string]services.BulkOperationKindStats{}})
 		return
@@ -415,7 +479,11 @@ func (h *DiagnosticsHandler) GetBulkOperations(w http.ResponseWriter, _ *http.Re
 // lifetime counters. Delivery history remains on the persisted endpoints.
 //
 // GET /api/admin/diagnostics/webhook-dispatch
-func (h *DiagnosticsHandler) GetWebhookDispatch(w http.ResponseWriter, _ *http.Request) {
+func (h *DiagnosticsHandler) GetWebhookDispatch(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	if h.webhookSender == nil {
 		respondJSONOK(w, webhook.DispatchStats{})
 		return
@@ -427,7 +495,11 @@ func (h *DiagnosticsHandler) GetWebhookDispatch(w http.ResponseWriter, _ *http.R
 // coalescing, latency, and response-size counters.
 //
 // GET /api/admin/diagnostics/transition-matrix
-func (h *DiagnosticsHandler) GetTransitionMatrix(w http.ResponseWriter, _ *http.Request) {
+func (h *DiagnosticsHandler) GetTransitionMatrix(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	if h.transitionMatrix == nil {
 		respondJSONOK(w, services.TransitionMatrixStats{})
 		return
@@ -439,7 +511,11 @@ func (h *DiagnosticsHandler) GetTransitionMatrix(w http.ResponseWriter, _ *http.
 // counters. In a multi-instance deployment each replica reports its own view.
 //
 // GET /api/admin/diagnostics/session-validation-cache
-func (h *DiagnosticsHandler) GetSessionValidationCache(w http.ResponseWriter, _ *http.Request) {
+func (h *DiagnosticsHandler) GetSessionValidationCache(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	stats := h.sessionManager.SessionValidationCacheStats()
 	respondJSONOK(w, map[string]any{
 		"enabled":               stats.Enabled,
@@ -500,7 +576,11 @@ const databasePoolSaturationThresholdPercent = 90
 // distinguish connection starvation from query execution latency.
 //
 // GET /api/admin/diagnostics/database-pool
-func (h *DiagnosticsHandler) GetDatabasePool(w http.ResponseWriter, _ *http.Request) {
+func (h *DiagnosticsHandler) GetDatabasePool(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	stats := h.databaseDiagRepo.PoolStats()
 	pools := make([]DatabasePoolSnapshot, 0, len(stats))
 	healthy := true
@@ -587,6 +667,10 @@ func (h *DiagnosticsHandler) GetDatabasePool(w http.ResponseWriter, _ *http.Requ
 //
 // GET /api/admin/diagnostics/frac-index
 func (h *DiagnosticsHandler) GetFracIndexState(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	dbState, err := h.fracIndexRepo.GetDBStats()
 	if err != nil {
 		respondInternalError(w, r, err)
@@ -645,6 +729,10 @@ type GlobalRankMigrationControlRequest struct {
 //
 // POST /api/admin/diagnostics/frac-index/migration
 func (h *DiagnosticsHandler) ControlGlobalRankMigration(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.Maintenance); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	req, ok := decodeJSON[GlobalRankMigrationControlRequest](w, r)
 	if !ok {
 		return
@@ -854,6 +942,10 @@ type PurgeWebhookDeliveriesRequest struct {
 //
 // POST /api/admin/diagnostics/webhook-deliveries/purge
 func (h *DiagnosticsHandler) PurgeWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.Maintenance); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	req, ok := decodeJSON[PurgeWebhookDeliveriesRequest](w, r)
 	if !ok {
 		return
@@ -881,13 +973,17 @@ func (h *DiagnosticsHandler) PurgeWebhookDeliveries(w http.ResponseWriter, r *ht
 // GetSchedulerRuns returns recent in-process scheduler tick history.
 //
 // Query params:
-//   - scheduler: "" (any), "briefing", "email", "recurrence", "notification"
+//   - scheduler: "" (any), "briefing", "email", "email_outbox", "recurrence", "notification"
 //   - status:    "" (any), "success", or "failed"
 //   - since:     duration string (default "24h")
 //   - limit:     max rows (default 25, capped at 200)
 //
 // GET /api/admin/diagnostics/scheduler-runs
 func (h *DiagnosticsHandler) GetSchedulerRuns(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	q := r.URL.Query()
 
 	since, err := parseSinceDuration(q.Get("since"), 24*time.Hour)
@@ -932,6 +1028,10 @@ func (h *DiagnosticsHandler) GetSchedulerRuns(w http.ResponseWriter, r *http.Req
 //
 // GET /api/admin/diagnostics/scheduler-stats
 func (h *DiagnosticsHandler) GetSchedulerStats(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.RuntimeDiagnostics); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	since, err := parseSinceDuration(r.URL.Query().Get("since"), 24*time.Hour)
 	if err != nil {
 		respondValidationError(w, r, err.Error())
@@ -954,6 +1054,10 @@ func (h *DiagnosticsHandler) GetSchedulerStats(w http.ResponseWriter, r *http.Re
 //
 // POST /api/admin/diagnostics/scheduler-runs/purge
 func (h *DiagnosticsHandler) PurgeSchedulerRuns(w http.ResponseWriter, r *http.Request) {
+	if err := h.controls.Check(operatorcontrols.Maintenance); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
 	req, ok := decodeJSON[PurgeWebhookDeliveriesRequest](w, r)
 	if !ok {
 		return
@@ -1172,6 +1276,191 @@ func (h *DiagnosticsHandler) GetBriefingFailures(w http.ResponseWriter, r *http.
 		"buckets": bucketList,
 		"recent":  recent,
 	})
+}
+
+// BriefingFeatureStatus describes how the daily_briefing AI feature resolves.
+// A disabled feature or a pinned connection that no longer exists makes the
+// scheduler skip every user without writing a row, so the failure-only view
+// cannot see it.
+type BriefingFeatureStatus struct {
+	Mode         string `json:"mode"`
+	Schedule     string `json:"schedule"`
+	ConnectionID int    `json:"connection_id"`
+	Resolved     bool   `json:"resolved"`
+	Available    bool   `json:"available"`
+	Provider     string `json:"provider,omitempty"`
+	Model        string `json:"model,omitempty"`
+	UsedFallback bool   `json:"used_fallback"`
+	Error        string `json:"error,omitempty"`
+}
+
+// BriefingCoverage counts the latest briefing state per active user inside the
+// diagnostic window. Missing is active users with no row at all.
+type BriefingCoverage struct {
+	UsersTotal        int `json:"users_total"`
+	Generated         int `json:"generated"`
+	Empty             int `json:"empty"`
+	Failed            int `json:"failed"`
+	Stuck             int `json:"stuck"`
+	WithoutProvenance int `json:"without_provenance"`
+	Missing           int `json:"missing"`
+}
+
+// BriefingHealthRow is one user's latest briefing state for the diagnostic UI.
+type BriefingHealthRow struct {
+	ID            int    `json:"id"`
+	UserID        int    `json:"user_id"`
+	Date          string `json:"date"`
+	Status        string `json:"status"`
+	ContentLength int    `json:"content_length"`
+	Error         string `json:"error,omitempty"`
+	HasProvenance bool   `json:"has_provenance"`
+	LockHeld      bool   `json:"lock_held"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+// classifyBriefingStatus reduces a stored briefing row to the state an admin
+// cares about. Order matters: an explicit error wins, then real content, then
+// an in-flight lease, and an empty released row is the "no context" case.
+func classifyBriefingStatus(contentLength int, errMsg string, lockHeld bool) string {
+	switch {
+	case errMsg != "":
+		return "failed"
+	case contentLength > 0:
+		return "generated"
+	case lockHeld:
+		return "stuck"
+	default:
+		return "empty"
+	}
+}
+
+// GetBriefingHealth returns the daily-briefing generation state: feature
+// resolution, the last scheduler tick, per-user coverage, and the latest row
+// per user. The failure-only view answers "which LLM errors happened"; this
+// answers "is the scheduler producing briefings at all, and why not".
+//
+// Query params:
+//   - since: duration string (default "24h")
+//   - limit: max per-user rows (default 100, capped at 500)
+//
+// GET /api/admin/diagnostics/briefing-health
+func (h *DiagnosticsHandler) GetBriefingHealth(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	since, err := parseSinceDuration(q.Get("since"), 24*time.Hour)
+	if err != nil {
+		respondValidationError(w, r, err.Error())
+		return
+	}
+	limit := 100
+	if v := q.Get("limit"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	// Coverage is computed over every user with a row, so a large instance is
+	// not undercounted by the display limit; only the recent table is capped.
+	rows, err := h.aiRepo.ListLatestBriefingHealthRows(time.Now().Add(-since), time.Now(), 5000)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	usersTotal, err := h.aiRepo.CountActiveUsers()
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+
+	coverage := BriefingCoverage{UsersTotal: usersTotal}
+	recent := make([]BriefingHealthRow, 0, len(rows))
+	for _, row := range rows {
+		status := classifyBriefingStatus(row.ContentLength, row.Error, row.LockHeld)
+		switch status {
+		case "generated":
+			coverage.Generated++
+			if !row.HasProvenance {
+				coverage.WithoutProvenance++
+			}
+		case "failed":
+			coverage.Failed++
+		case "stuck":
+			coverage.Stuck++
+		default:
+			coverage.Empty++
+		}
+		recent = append(recent, BriefingHealthRow{
+			ID:            row.ID,
+			UserID:        row.UserID,
+			Date:          row.Date,
+			Status:        status,
+			ContentLength: row.ContentLength,
+			Error:         row.Error,
+			HasProvenance: row.HasProvenance,
+			LockHeld:      row.LockHeld,
+			UpdatedAt:     row.UpdatedAt,
+		})
+	}
+	coverage.Missing = usersTotal - len(rows)
+	if coverage.Missing < 0 {
+		coverage.Missing = 0
+	}
+	if len(recent) > limit {
+		recent = recent[:limit]
+	}
+
+	respondJSONOK(w, map[string]any{
+		"since":    since.String(),
+		"feature":  h.briefingFeatureStatus(),
+		"last_run": h.lastBriefingRun(),
+		"coverage": coverage,
+		"recent":   recent,
+	})
+}
+
+// briefingFeatureStatus reports the configured daily_briefing policy and the
+// connection the scheduler would actually use.
+func (h *DiagnosticsHandler) briefingFeatureStatus() BriefingFeatureStatus {
+	status := BriefingFeatureStatus{Mode: string(models.AIFeatureModeDefault), Schedule: "daily"}
+	if h.settingsRepo != nil {
+		if raw, ok, err := h.settingsRepo.GetValue("ai_feature_config"); err == nil && ok {
+			var cfg models.AIFeaturesConfig
+			if json.Unmarshal([]byte(raw), &cfg) == nil {
+				fc := cfg["daily_briefing"]
+				if fc.Mode != "" {
+					status.Mode = string(fc.Mode)
+				}
+				if fc.Schedule != "" {
+					status.Schedule = fc.Schedule
+				}
+				status.ConnectionID = fc.ConnectionID
+			}
+		}
+	}
+	client, descriptor, err := h.llmManager.ResolveForFeatureWithIdentity("daily_briefing", 0)
+	if err != nil {
+		status.Error = err.Error()
+		return status
+	}
+	status.Resolved = true
+	status.Available = client != nil && client.Available()
+	status.Provider = string(descriptor.ProviderType)
+	status.Model = descriptor.Model
+	status.UsedFallback = descriptor.UsedFallback
+	return status
+}
+
+// lastBriefingRun returns the most recent briefing scheduler tick, or nil when
+// the scheduler has not recorded one in the retained window.
+func (h *DiagnosticsHandler) lastBriefingRun() *models.SchedulerRun {
+	runs, err := h.schedulerRunRepo.GetRecent(repository.RecentSchedulerRunsOpts{Scheduler: "briefing", Limit: 1})
+	if err != nil || len(runs) == 0 {
+		return nil
+	}
+	return runs[0]
 }
 
 // parseSinceDuration parses a duration string with a default fallback.

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"windshift/internal/models"
@@ -14,6 +16,9 @@ import (
 func registerPageRoutes(builder *routeBuilder, deps Deps) {
 	pages := deps.PageApplication
 	builder.Read("/workspaces/{workspace_id}/pages", AuthAuthenticated, []string{"pages:read"}, listPages(pages))
+	builder.Read("/pages/titles", AuthAuthenticated, []string{"pages:read"}, listPageTitlesAcrossWorkspaces(pages))
+	builder.Read("/pages/summaries", AuthAuthenticated, []string{"pages:read"}, listPageSummariesAcrossWorkspaces(pages))
+	builder.Read("/workspaces/{workspace_id}/pages/effective-levels", AuthAuthenticated, []string{"pages:read"}, listPageEffectiveLevels(pages))
 	builder.Read("/workspaces/{workspace_id}/pages/archived", AuthAuthenticated, []string{"pages:read"}, listArchivedPages(pages))
 	builder.Read("/workspaces/{workspace_id}/pages/search", AuthAuthenticated, []string{"pages:read"}, searchPages(pages))
 	builder.JSON(http.MethodPost, "/workspaces/{workspace_id}/pages", http.StatusCreated, false, AuthAuthenticated, []string{"pages:write"}, createPage(pages))
@@ -84,6 +89,70 @@ func listPages(pages pageApplication) readOperation[[]models.Page] {
 		result, err := pages.List(user.ID, workspaceID)
 		return result, pageError(err)
 	}
+}
+
+// maxTitleWorkspaces bounds one titles request; consumers needing more
+// workspace sources must batch their lookups.
+const maxTitleWorkspaces = 50
+
+// listPageTitlesAcrossWorkspaces serves the portal customize panel's
+// id+title lookups for several KB source workspaces in one request (WI-1447)
+// instead of one full-page-list fetch per workspace.
+func listPageTitlesAcrossWorkspaces(pages pageApplication) readOperation[[]services.PageTitleRow] {
+	return func(r *http.Request) ([]services.PageTitleRow, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		workspaceIDs := parseWorkspaceIDList(r.URL.Query().Get("workspace_ids"), maxTitleWorkspaces)
+		if len(workspaceIDs) == 0 {
+			return []services.PageTitleRow{}, nil
+		}
+		return pages.ListTitlesAcrossWorkspaces(user.ID, workspaceIDs)
+	}
+}
+
+// listPageSummariesAcrossWorkspaces serves the mobile pages list and search
+// for several workspaces in one request, so the client batches workspace ids
+// instead of fanning out one request per workspace (WI-1918).
+func listPageSummariesAcrossWorkspaces(pages pageApplication) readOperation[[]services.PageSummaryRow] {
+	return func(r *http.Request) ([]services.PageSummaryRow, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		workspaceIDs := parseWorkspaceIDList(r.URL.Query().Get("workspace_ids"), maxTitleWorkspaces)
+		if len(workspaceIDs) == 0 {
+			return []services.PageSummaryRow{}, nil
+		}
+		limit, err := parsePositiveInt(r, "limit", 12, 100)
+		if err != nil {
+			return nil, err
+		}
+		return pages.ListSummariesAcrossWorkspaces(user.ID, workspaceIDs, r.URL.Query().Get("q"), limit)
+	}
+}
+
+// parseWorkspaceIDList parses a comma-separated id list, deduplicates, and
+// caps the result. Malformed entries are skipped.
+func parseWorkspaceIDList(raw string, limit int) []int {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[int]bool)
+	ids := make([]int, 0, limit)
+	for _, part := range strings.Split(raw, ",") {
+		value, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || value < 1 || seen[value] {
+			continue
+		}
+		seen[value] = true
+		ids = append(ids, value)
+		if len(ids) >= limit {
+			break
+		}
+	}
+	return ids
 }
 
 func listArchivedPages(pages pageApplication) readOperation[[]archivedPageDTO] {
@@ -252,6 +321,28 @@ func restorePageRevision(pages pageApplication) actionOperation[models.Page] {
 		}
 		page, err := pages.Restore(auditActor(r, user), workspaceID, pageID, revisionID)
 		return derefPage(page), pageError(err)
+	}
+}
+
+// listPageEffectiveLevels returns the caller's effective page permission
+// level for every live visible page in the workspace, keyed by page ID
+// ("admin" | "edit" | "view"). The sidebar gates per-row actions from this
+// single payload instead of querying each page.
+func listPageEffectiveLevels(pages pageApplication) readOperation[map[string]string] {
+	return func(r *http.Request) (map[string]string, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return nil, err
+		}
+		levels, err := pages.EffectiveLevels(user.ID, workspaceID)
+		if err != nil {
+			return nil, pageError(err)
+		}
+		out := make(map[string]string, len(levels))
+		for id, level := range levels {
+			out[strconv.Itoa(id)] = level
+		}
+		return out, nil
 	}
 }
 

@@ -22,6 +22,20 @@ type idBatchRequest struct {
 	IDs []int `json:"ids"`
 }
 
+// itemHierarchyRequest scopes an ancestor read to a level-picked base page.
+// workspace_id/collection_id/sub_ql mirror the list endpoint's scope; the
+// server resolves the QL so the caller cannot widen it.
+type itemHierarchyRequest struct {
+	RootIDs       []int  `json:"root_ids"`
+	WorkspaceID   *int   `json:"workspace_id"`
+	CollectionID  *int   `json:"collection_id"`
+	QL            string `json:"ql"`
+	SubQL         string `json:"sub_ql"`
+	MaxDepth      int    `json:"max_depth"`
+	PerRootLimit  int    `json:"per_root_limit"`
+	PerRootOffset int    `json:"per_root_offset"`
+}
+
 type itemListMeta struct {
 	NextCursor     string   `json:"next_cursor,omitempty"`
 	Watermark      int64    `json:"watermark,omitempty"`
@@ -50,6 +64,7 @@ type itemCreateRequest struct {
 	InheritProject    bool           `json:"inherit_project"`
 	TimeProjectID     *int           `json:"time_project_id"`
 	AssigneeID        *int           `json:"assignee_id"`
+	TeamID            *int           `json:"team_id"`
 	ParentID          *int           `json:"parent_id"`
 	RelatedWorkItemID *int           `json:"related_work_item_id"`
 	StoryPoints       *float64       `json:"story_points"`
@@ -64,6 +79,7 @@ type itemPatchRequest struct {
 	Description       Optional[string]         `json:"description"`
 	PriorityID        Optional[int]            `json:"priority_id"`
 	AssigneeID        Optional[int]            `json:"assignee_id"`
+	TeamID            Optional[int]            `json:"team_id"`
 	ParentID          Optional[int]            `json:"parent_id"`
 	IterationID       Optional[int]            `json:"iteration_id"`
 	ProjectID         Optional[int]            `json:"project_id"`
@@ -92,7 +108,8 @@ type itemRankRequest struct {
 }
 
 type itemTransitionRequest struct {
-	ToStatusID int `json:"to_status_id"`
+	ToStatusID int            `json:"to_status_id"`
+	Fields     map[string]any `json:"fields"`
 }
 
 type itemTypeChangeRequest struct {
@@ -112,11 +129,20 @@ type itemBulkPatchRequest struct {
 	} `json:"patches"`
 }
 
+type itemBulkTransitionRequest struct {
+	ItemIDs    []int `json:"item_ids"`
+	ToStatusID int   `json:"to_status_id"`
+}
+
+type itemBulkDeleteRequest struct {
+	ItemIDs []int `json:"item_ids"`
+}
+
 type roadmapHierarchyDatesRequest struct {
 	RootIDs []int `json:"root_ids"`
 }
 
-func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationService, detail *services.ItemDetailApplicationService, rollupAccess resourceAccess, rollup storyPointRollupReader, requestTimeout time.Duration) {
+func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationService, detail *services.ItemDetailApplicationService, lifecycle *services.ItemLifecycleService, rollupAccess resourceAccess, rollup storyPointRollupReader, requestTimeout time.Duration, localizer objectLocalizer) {
 	collection := "/items"
 	builder.Page("/items/search", AuthAuthenticated, []string{"items:read"}, searchItems(app, requestTimeout))
 	builder.PageMetadata(collection, AuthAuthenticated, []string{"items:read"}, func(r *http.Request) ([]models.Item, Pagination, int, itemListMeta, error) {
@@ -144,7 +170,7 @@ func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationServ
 			DueDate: input.DueDate, StartDate: input.StartDate, EndDate: input.EndDate,
 			IsTask: input.IsTask, IterationID: input.IterationID, ProjectID: input.ProjectID,
 			InheritProject: input.InheritProject, TimeProjectID: input.TimeProjectID,
-			AssigneeID: input.AssigneeID, ParentID: input.ParentID,
+			AssigneeID: input.AssigneeID, TeamID: input.TeamID, ParentID: input.ParentID,
 			RelatedWorkItemID: input.RelatedWorkItemID, StoryPoints: input.StoryPoints,
 			EstimateMinutes: input.EstimateMinutes, CustomFieldValues: input.CustomFieldValues,
 			MilestoneIDs: input.MilestoneIDs, LabelIDs: input.LabelIDs,
@@ -160,7 +186,7 @@ func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationServ
 		if err != nil {
 			return nil, err
 		}
-		result, err := app.Batch(r.Context(), user.ID, ids)
+		result, err := app.Batch(r.Context(), user.ID, ids, excludePersonal(r))
 		return result, itemError(err)
 	})
 	builder.JSON(http.MethodPost, collection+"/batch-ancestors", http.StatusOK, false, AuthAuthenticated, []string{"items:read"}, func(r *http.Request, input idBatchRequest) ([]services.ItemAncestorsBatchEntry, error) {
@@ -173,6 +199,48 @@ func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationServ
 			return nil, err
 		}
 		result, err := app.BatchAncestors(r.Context(), user.ID, ids)
+		return result, itemError(err)
+	})
+	builder.JSON(http.MethodPost, collection+"/hierarchy", http.StatusOK, false, AuthAuthenticated, []string{"items:read"}, func(r *http.Request, input itemHierarchyRequest) ([]repository.HierarchyRootGroup, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		rootIDs, err := normalizeBatchIDs(input.RootIDs)
+		if err != nil {
+			return nil, err
+		}
+		if input.MaxDepth < 0 || input.PerRootLimit < 0 || input.PerRootOffset < 0 {
+			return nil, invalidQuery("max_depth")
+		}
+		request := services.ItemHierarchyRequest{
+			UserID:        user.ID,
+			QL:            input.QL,
+			SubQL:         input.SubQL,
+			RootIDs:       rootIDs,
+			MaxDepth:      input.MaxDepth,
+			PerRootLimit:  input.PerRootLimit,
+			PerRootOffset: input.PerRootOffset,
+		}
+		if input.WorkspaceID != nil {
+			request.WorkspaceID = *input.WorkspaceID
+		}
+		if input.CollectionID != nil {
+			request.CollectionID = *input.CollectionID
+		}
+		result, err := app.Hierarchy(r.Context(), request)
+		return result, itemError(err)
+	})
+	builder.Read(collection+"/level-counts", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) ([]repository.HierarchyLevelCount, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		_, request, err := parseItemList(r, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		result, err := app.LevelCounts(r.Context(), request)
 		return result, itemError(err)
 	})
 	builder.Read("/workspaces/{workspace_key}/items/{item_number}", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) (*models.Item, error) {
@@ -196,16 +264,16 @@ func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationServ
 		if err != nil {
 			return services.ItemDetailSummary{}, err
 		}
-		result, err := detail.GetByKey(r.Context(), user.ID, strings.TrimSpace(r.PathValue("workspace_key")), number, r.URL.Query().Get("surface"))
-		return result, itemError(err)
+		result, err := detail.GetByKey(r.Context(), user.ID, strings.TrimSpace(r.PathValue("workspace_key")), number, r.URL.Query().Get("surface"), excludePersonal(r))
+		return localizeItemDetail(r, localizer, result, err)
 	})
 	builder.Read(collection+"/{item_id}/detail-summary", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) (services.ItemDetailSummary, error) {
 		user, id, err := itemTarget(r)
 		if err != nil {
 			return services.ItemDetailSummary{}, err
 		}
-		result, err := detail.Get(r.Context(), user.ID, id, r.URL.Query().Get("surface"))
-		return result, itemError(err)
+		result, err := detail.Get(r.Context(), user.ID, id, r.URL.Query().Get("surface"), excludePersonal(r))
+		return localizeItemDetail(r, localizer, result, err)
 	})
 	builder.Read(collection+"/story-points/by-assignee", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) ([]repository.StoryPointsByAssigneeRow, error) {
 		user, err := principal(r)
@@ -277,8 +345,73 @@ func registerItemRoutes(builder *routeBuilder, app *services.ItemApplicationServ
 		}
 		return itemError(app.Delete(auditActor(r, user), id))
 	})
+	registerItemLifecycleRoutes(builder, lifecycle)
 	registerItemReadRoutes(builder, app)
 	registerItemSetRoutes(builder, app)
+}
+
+// itemMergeRequest names the duplicates to fold into the canonical item.
+type itemMergeRequest struct {
+	SourceItemIDs []int `json:"source_item_ids"`
+}
+
+// itemSplitRequest carves a subticket out of an item with explicit ownership.
+type itemSplitRequest struct {
+	Title            string `json:"title"`
+	Description      string `json:"description"`
+	ItemTypeID       *int   `json:"item_type_id"`
+	CommentIDs       []int  `json:"comment_ids"`
+	AttachmentIDs    []int  `json:"attachment_ids"`
+	AssigneeID       *int   `json:"assignee_id"`
+	PortalCustomerID *int   `json:"portal_customer_id"`
+}
+
+func registerItemLifecycleRoutes(builder *routeBuilder, lifecycle *services.ItemLifecycleService) {
+	builder.JSON(http.MethodPost, "/items/{item_id}/merge", http.StatusOK, false, AuthAuthenticated, []string{"items:write"}, func(r *http.Request, input itemMergeRequest) (*services.ItemMergeResult, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		id, err := pathID(r, "item_id")
+		if err != nil {
+			return nil, err
+		}
+		result, err := lifecycle.Merge(r.Context(), services.ItemMergeInput{
+			ActorUserID: user.ID, ActorUsername: user.Username,
+			TargetItemID: id, SourceItemIDs: input.SourceItemIDs,
+		})
+		return result, itemError(err)
+	})
+	builder.JSON(http.MethodPost, "/items/{item_id}/split", http.StatusCreated, false, AuthAuthenticated, []string{"items:write"}, func(r *http.Request, input itemSplitRequest) (*services.ItemSplitResult, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		id, err := pathID(r, "item_id")
+		if err != nil {
+			return nil, err
+		}
+		result, err := lifecycle.Split(r.Context(), services.ItemSplitInput{
+			ActorUserID: user.ID, ActorUsername: user.Username,
+			SourceItemID: id, Title: input.Title, Description: input.Description,
+			ItemTypeID: input.ItemTypeID,
+			CommentIDs: input.CommentIDs, AttachmentIDs: input.AttachmentIDs,
+			AssigneeID: input.AssigneeID, PortalCustomerID: input.PortalCustomerID,
+		})
+		return result, itemError(err)
+	})
+	builder.Read("/items/{item_id}/merge-redirect", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) (*services.ItemMergeRedirect, error) {
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		id, err := pathID(r, "item_id")
+		if err != nil {
+			return nil, err
+		}
+		redirect, err := lifecycle.GetMergeRedirect(r.Context(), user.ID, id)
+		return redirect, itemError(err)
+	})
 }
 
 func registerItemSetRoutes(builder *routeBuilder, app *services.ItemApplicationService) {
@@ -307,6 +440,7 @@ func registerItemSetRoutes(builder *routeBuilder, app *services.ItemApplicationS
 			QL: r.URL.Query().Get("ql"), SubQL: r.URL.Query().Get("sub_ql"),
 			Pagination:       services.PaginationParams{Page: page.Page, Limit: page.PageSize, Offset: page.Offset},
 			OmitDescriptions: r.URL.Query().Get("fields") == "summary", IncludeWatermark: r.URL.Query().Get("include_watermark") == "true",
+			ExcludePersonal: excludePersonal(r),
 		})
 		return result.Items, page, result.Total, itemListMeta{Watermark: result.Watermark, SortableFields: result.SortableFields}, itemError(err)
 	})
@@ -350,6 +484,7 @@ func registerItemSetRoutes(builder *routeBuilder, app *services.ItemApplicationS
 			UserID: user.ID, WorkspaceID: workspaceID, CollectionID: collectionID,
 			Through: through, ThroughProvided: throughRaw != "", Limit: limit,
 			Since: since, SinceProvided: sinceRaw != "", SubQL: r.URL.Query().Get("sub_ql"),
+			ExcludePersonal: excludePersonal(r),
 		})
 		return result, itemError(err)
 	})
@@ -371,6 +506,22 @@ func registerItemSetRoutes(builder *routeBuilder, app *services.ItemApplicationS
 			patches[i] = services.BulkItemPatch{ItemID: input.Patches[i].ItemID, Fields: input.Patches[i].Set}
 		}
 		result, err := app.BulkPatch(r.Context(), auditActor(r, user), patches)
+		return result, itemError(err)
+	})
+	builder.JSON(http.MethodPost, "/items/bulk-transition", http.StatusOK, false, AuthAuthenticated, []string{"items:write"}, func(r *http.Request, input itemBulkTransitionRequest) (services.ItemBulkTransitionResult, error) {
+		user, err := principal(r)
+		if err != nil {
+			return services.ItemBulkTransitionResult{}, err
+		}
+		result, err := app.BulkTransition(r.Context(), auditActor(r, user), input.ItemIDs, input.ToStatusID)
+		return result, itemError(err)
+	})
+	builder.JSON(http.MethodPost, "/items/bulk-delete", http.StatusOK, false, AuthAuthenticated, []string{"items:delete"}, func(r *http.Request, input itemBulkDeleteRequest) (services.ItemBulkDeleteResult, error) {
+		user, err := principal(r)
+		if err != nil {
+			return services.ItemBulkDeleteResult{}, err
+		}
+		result, err := app.BulkDelete(auditActor(r, user), input.ItemIDs)
 		return result, itemError(err)
 	})
 	builder.JSON(http.MethodPost, "/items/roadmap-hierarchy-dates", http.StatusOK, false, AuthAuthenticated, []string{"items:read"}, func(r *http.Request, input roadmapHierarchyDatesRequest) (services.RoadmapHierarchyDatesResult, error) {
@@ -465,6 +616,38 @@ func registerItemReadRoutes(builder *routeBuilder, app *services.ItemApplication
 		result, err := app.Unwatch(r.Context(), user.ID, id)
 		return result, itemError(err)
 	})
+	builder.Read(path+"/watchers", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) ([]models.ItemWatcher, error) {
+		user, id, err := itemTarget(r)
+		if err != nil {
+			return nil, err
+		}
+		result, err := app.Watchers(r.Context(), user.ID, id)
+		return result, itemError(err)
+	})
+	builder.Action(http.MethodPut, path+"/watchers/{user_id}", http.StatusOK, AuthAuthenticated, []string{"items:write"}, func(r *http.Request) ([]models.ItemWatcher, error) {
+		user, id, err := itemTarget(r)
+		if err != nil {
+			return nil, err
+		}
+		targetID, err := pathID(r, "user_id")
+		if err != nil {
+			return nil, err
+		}
+		result, err := app.AddWatcher(r.Context(), user.ID, id, targetID)
+		return result, itemError(err)
+	})
+	builder.Action(http.MethodDelete, path+"/watchers/{user_id}", http.StatusOK, AuthAuthenticated, []string{"items:write"}, func(r *http.Request) ([]models.ItemWatcher, error) {
+		user, id, err := itemTarget(r)
+		if err != nil {
+			return nil, err
+		}
+		targetID, err := pathID(r, "user_id")
+		if err != nil {
+			return nil, err
+		}
+		result, err := app.RemoveWatcher(r.Context(), user.ID, id, targetID)
+		return result, itemError(err)
+	})
 	builder.Read(path+"/personal-tasks", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) ([]models.Item, error) {
 		user, id, err := itemTarget(r)
 		if err != nil {
@@ -544,7 +727,7 @@ func registerItemReadRoutes(builder *routeBuilder, app *services.ItemApplication
 		if input.ToStatusID < 1 {
 			return nil, invalidQuery("to_status_id")
 		}
-		result, err := app.Transition(r.Context(), auditActor(r, user), id, input.ToStatusID)
+		result, err := app.Transition(r.Context(), auditActor(r, user), id, input.ToStatusID, input.Fields)
 		return result, itemError(err)
 	})
 	builder.Read(path+"/type-change-analysis", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) (*services.ItemTypeChangeAnalysis, error) {
@@ -633,9 +816,16 @@ func parseItemReference(raw string) (itemLookupReference, error) {
 		return itemLookupReference{ID: id}, nil
 	}
 
-	workspaceKey, itemNumberText, found := strings.Cut(raw, "-")
+	// Right-anchor the split: workspace keys may contain dashes (legacy
+	// personal-workspace keys like JOHN-DOE), so the number is everything
+	// after the last dash.
+	lastDash := strings.LastIndex(raw, "-")
+	if lastDash < 0 {
+		return itemLookupReference{}, invalidItemReference("item_id must be a positive integer or an item key in KEY-NUMBER format")
+	}
+	workspaceKey, itemNumberText := raw[:lastDash], raw[lastDash+1:]
 	itemNumber, err := strconv.Atoi(itemNumberText)
-	if !found || !validWorkspaceKeyReference(workspaceKey) || err != nil || itemNumber < 1 {
+	if !validWorkspaceKeyReference(workspaceKey) || err != nil || itemNumber < 1 {
 		return itemLookupReference{}, invalidItemReference("item_id must be a positive integer or an item key in KEY-NUMBER format")
 	}
 	return itemLookupReference{WorkspaceKey: workspaceKey, ItemNumber: itemNumber}, nil
@@ -661,15 +851,21 @@ func looksLikeInteger(value string) bool {
 }
 
 func validWorkspaceKeyReference(value string) bool {
-	if len(value) < 2 || len(value) > 10 {
+	// Legacy personal-workspace keys contain dashes (JOHN-DOE, or JOHN-DOE-2
+	// with a collision counter, up to 12 chars). Accept that shape alongside
+	// contract keys; whether the key exists is the lookup's job.
+	if len(value) < 2 || len(value) > 12 {
 		return false
 	}
 	for i := range len(value) {
 		char := value[i]
-		isDigit := char >= '0' && char <= '9'
-		isUpper := char >= 'A' && char <= 'Z'
-		isLower := char >= 'a' && char <= 'z'
-		if !isDigit && !isUpper && !isLower {
+		switch {
+		case char >= '0' && char <= '9', char >= 'A' && char <= 'Z', char >= 'a' && char <= 'z':
+		case char == '-':
+			if i == 0 || i == len(value)-1 || value[i-1] == '-' {
+				return false
+			}
+		default:
 			return false
 		}
 	}
@@ -703,10 +899,11 @@ func parseItemListAt(r *http.Request, userID int, now time.Time) (Pagination, se
 	query := r.URL.Query()
 	request := services.ItemListRequest{
 		UserID: userID, QL: query.Get("ql"), SubQL: query.Get("sub_ql"),
-		Pagination:       services.PaginationParams{Limit: page.PageSize, Offset: page.Offset, Cursor: query.Get("cursor"), CursorMode: query.Get("cursor") != ""},
-		OmitDescriptions: query.Get("fields") == "summary",
-		IncludeWatermark: query.Get("include_watermark") == "true",
-		ExcludePersonal:  excludePersonal(r),
+		Pagination:         services.PaginationParams{Limit: page.PageSize, Offset: page.Offset, Cursor: query.Get("cursor"), CursorMode: query.Get("cursor") != ""},
+		OmitDescriptions:   query.Get("fields") == "summary",
+		IncludeWatermark:   query.Get("include_watermark") == "true",
+		IncludeHasChildren: query.Get("include_has_children") == "true",
+		ExcludePersonal:    excludePersonal(r),
 	}
 	for name, target := range map[string]*int{"workspace_id": &request.WorkspaceID, "collection_id": &request.CollectionID} {
 		if query.Get(name) == "" {
@@ -724,10 +921,9 @@ func parseItemListAt(r *http.Request, userID int, now time.Time) (Pagination, se
 	if err := parseItemFilters(r, &request.Filters); err != nil {
 		return Pagination{}, services.ItemListRequest{}, err
 	}
-	request.Filters.TextQuery = strings.TrimSpace(query.Get("search"))
-	if request.Filters.TextQuery == "" {
-		request.Filters.TextQuery = ""
-	}
+	// Smart search matches title/description text and, when the query resolves
+	// to a full KEY-NUMBER reference, the item key too.
+	request.Filters.SearchQuery = strings.TrimSpace(query.Get("search"))
 	request.Filters.StatusIDs, err = itemIDList(query.Get("status_id"))
 	if err != nil {
 		return Pagination{}, services.ItemListRequest{}, invalidQuery("status_id")
@@ -762,7 +958,7 @@ func parseItemFilters(r *http.Request, filters *services.ItemFilters) error {
 	query := r.URL.Query()
 	for name, target := range map[string]**int{
 		"status_id": &filters.StatusID, "priority_id": &filters.PriorityID,
-		"assignee_id": &filters.AssigneeID, "item_type_id": &filters.ItemTypeID,
+		"assignee_id": &filters.AssigneeID, "team_id": &filters.TeamID, "item_type_id": &filters.ItemTypeID,
 		"iteration_id": &filters.IterationID, "milestone_id": &filters.MilestoneID,
 		"id": &filters.ItemID, "level": &filters.Level, "max_level": &filters.MaxLevel,
 	} {
@@ -796,6 +992,7 @@ func itemPatchFields(input itemPatchRequest) map[string]json.RawMessage {
 	putOptional(fields, "description", input.Description)
 	putOptional(fields, "priority_id", input.PriorityID)
 	putOptional(fields, "assignee_id", input.AssigneeID)
+	putOptional(fields, "team_id", input.TeamID)
 	putOptional(fields, "parent_id", input.ParentID)
 	putOptional(fields, "iteration_id", input.IterationID)
 	putOptional(fields, "project_id", input.ProjectID)
@@ -927,8 +1124,20 @@ func itemError(err error) error {
 	if errors.Is(err, services.ErrItemHasProtectedIntegrationLinks) {
 		return newError(http.StatusConflict, "conflict", "Remove all protected integration links from the affected items before deleting them.")
 	}
+	if errors.Is(err, services.ErrItemMergeConflict) {
+		return newError(http.StatusConflict, "merge_conflict", err.Error())
+	}
+	var screenRequired *services.BulkTransitionScreenRequiredError
+	if errors.As(err, &screenRequired) {
+		apiErr := newError(http.StatusConflict, "screen_required", "Some items need a transition screen before they can move. Retry without the listed items.")
+		apiErr.Details = map[string]any{"items": screenRequired.Blocked}
+		return apiErr
+	}
 	if errors.Is(err, services.ErrBulkItemNotFound) {
 		return newError(http.StatusNotFound, "not_found", "Item not found")
+	}
+	if errors.Is(err, services.ErrItemWatcherForbidden) {
+		return newError(http.StatusForbidden, "forbidden", "Managing other watchers requires edit permission")
 	}
 	if errors.Is(err, services.ErrBulkItemForbidden) {
 		return newError(http.StatusForbidden, "forbidden", "Item update is not permitted")
@@ -948,11 +1157,27 @@ func itemError(err error) error {
 		errors.Is(err, services.ErrItemWorkspaceMoveInvalidStatus) || errors.Is(err, services.ErrItemWorkspaceMoveInvalidPriority) {
 		return newError(http.StatusBadRequest, "validation_failed", err.Error())
 	}
-	var creation *services.ItemCreationValidationError
 	var transition *services.TransitionRejection
-	if errors.As(err, &creation) || errors.As(err, &transition) ||
+	if errors.As(err, &transition) {
+		status := http.StatusBadRequest
+		switch transition.Code {
+		case "approval_pending", "approval_must_decide", "approval_rejected":
+			status = http.StatusConflict
+		}
+		apiErr := newError(status, transition.Code, transition.Message)
+		if transition.Details != nil {
+			apiErr.Details = transition.Details
+		}
+		return apiErr
+	}
+	var creation *services.ItemCreationValidationError
+	if errors.As(err, &creation) ||
 		errors.Is(err, services.ErrMissingItemType) || errors.Is(err, services.ErrInvalidItemType) || errors.Is(err, services.ErrProjectNotFound) {
 		return newError(http.StatusBadRequest, "validation_failed", err.Error())
+	}
+	var serviceErr *services.ServiceError
+	if errors.As(err, &serviceErr) {
+		return newError(serviceErr.StatusCode, "conflict", serviceErr.Message)
 	}
 	return internalError(err)
 }

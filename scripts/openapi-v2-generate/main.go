@@ -91,6 +91,11 @@ func generate(data []byte) ([]byte, error) {
 		} else {
 			delete(operation, "x-required-scopes")
 		}
+		if len(route.ScopesAny) > 0 {
+			operation["x-required-any-scopes"] = slices.Clone(route.ScopesAny)
+		} else {
+			delete(operation, "x-required-any-scopes")
+		}
 		operation["parameters"] = parameterDocuments(route.Parameters)
 		delete(pathItem, "parameters")
 		if route.RequestType != nil {
@@ -107,10 +112,23 @@ func generate(data []byte) ([]byte, error) {
 		}
 
 		operationResponses := object(operation, "responses")
-		if route.ResponseShape == v2.ResponseEmpty {
+		switch {
+		case route.ResponseShape == v2.ResponseEmpty:
 			removeSuccessResponses(operationResponses)
 			operationResponses[strconv.Itoa(route.SuccessStatus)] = map[string]any{"description": "Request completed successfully with no response body."}
-		} else if route.ResponseShape != v2.ResponseRaw && route.ResponseType != nil {
+		case route.ResponseShape == v2.ResponseRaw:
+			// Raw handlers write their own body (e.g. CSV streams); the schema
+			// is a plain string under the operation-specific result name.
+			name := exportedName(operationID) + "Result"
+			schemas[name] = map[string]any{"type": "string"}
+			removeSuccessResponses(operationResponses)
+			operationResponses[strconv.Itoa(route.SuccessStatus)] = map[string]any{
+				"description": successDescription(operation),
+				"content": map[string]any{
+					route.ResponseMediaType: map[string]any{"schema": ref(name)},
+				},
+			}
+		case route.ResponseType != nil:
 			name := exportedName(operationID) + "Result"
 			schemas[name] = responseSchema(route)
 			removeSuccessResponses(operationResponses)
@@ -316,7 +334,7 @@ func schemaFor(t reflect.Type, active map[reflect.Type]bool) map[string]any {
 			}
 			propertySchema := schemaFor(field.Type, active)
 			properties[name] = propertySchema
-			applyFieldDescription(name, propertySchema)
+			applyFieldDescription(field, name, propertySchema)
 			if !options["omitempty"] && field.Type.Kind() != reflect.Pointer && !isOptional(field.Type) {
 				required = append(required, name)
 			}
@@ -333,13 +351,21 @@ func schemaFor(t reflect.Type, active map[reflect.Type]bool) map[string]any {
 	return nullableSchema(schema, nullable)
 }
 
-func applyFieldDescription(name string, schema map[string]any) {
+func applyFieldDescription(field reflect.StructField, name string, schema map[string]any) {
 	schema["description"] = "The " + strings.ReplaceAll(name, "_", " ") + " value."
 	switch name {
 	case "is_task":
 		schema["description"] = "Whether the item is a personal task. True is valid only in the authenticated caller's personal workspace and only with the Open or Done system status."
 	case "ids":
 		schema["description"] = "Resource IDs in preferred response order. At most 500 IDs are accepted; duplicates use their first occurrence and missing or invisible resources are omitted."
+	}
+	if raw := field.Tag.Get("maxItems"); raw != "" {
+		if limit, err := strconv.Atoi(raw); err == nil {
+			schema["maxItems"] = limit
+			if name == "ids" {
+				schema["description"] = fmt.Sprintf("Resource IDs in preferred response order. At most %d IDs are accepted; duplicates use their first occurrence and missing or invisible resources are omitted.", limit)
+			}
+		}
 	}
 }
 

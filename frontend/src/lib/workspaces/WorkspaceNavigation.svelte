@@ -1,28 +1,30 @@
 <script>
-  import { onMount } from 'svelte';
-  import {
-    IconPlus as Plus,
-    IconArrowLeft as ArrowLeft,
-    IconSquareCheck as CheckSquare,
-    IconCalendar as Calendar,
-    IconHome as Home,
-    IconSettings as Settings,
-    IconBook as BookOpen,
-    IconChevronDown as ChevronDown,
-    IconChevronRight,
-    IconPalette as Palette,
-    IconSparkles as Sparkles,
-    IconPencil as Pencil,
-  } from '@tabler/icons-svelte-runes';
-  import { workspaceViewItems, workspaceOnlyViews, testNavigationItems, requirementsNavigationItems, workspaceSettingsItems, workspaceSettingsViews, workspaceSettingsRoute } from '../navigation/workspaceNavigation.js';
+  import { onMount, untrack } from 'svelte';
+  import Plus from '@tabler/icons-svelte-runes/icons/plus';
+  import ArrowLeft from '@tabler/icons-svelte-runes/icons/arrow-left';
+  import CheckSquare from '@tabler/icons-svelte-runes/icons/square-check';
+  import Calendar from '@tabler/icons-svelte-runes/icons/calendar';
+  import Home from '@tabler/icons-svelte-runes/icons/home';
+  import Settings from '@tabler/icons-svelte-runes/icons/settings';
+  import BookOpen from '@tabler/icons-svelte-runes/icons/book';
+  import ChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
+  import IconChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
+  import Palette from '@tabler/icons-svelte-runes/icons/palette';
+  import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
+  import Pencil from '@tabler/icons-svelte-runes/icons/pencil';
+  import { workspaceViewItems, workspaceOnlyViews, testNavigationItems, requirementsNavigationItems, visibleWorkspaceSettingsItems, workspaceSettingsViews, workspaceSettingsRoute, collectionSwitchUrl } from '../navigation/workspaceNavigation.js';
+  import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
   import { navigate, currentRoute } from '../router.js';
-  import { currentWorkspace, workspacePermissions } from '../stores';
+  import { authStore } from '../stores/auth.svelte.js';
+  import { currentWorkspace } from '../stores/workspaces.svelte.js';
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { moduleSettings } from '../stores/moduleSettings.js';
-  import { api } from '../api.js';
+  import { workspaceCollectionCatalog } from '../stores/workspaceCollectionCatalog.svelte.js';
   import DropdownMenu from '../layout/DropdownMenu.svelte';
   import ScrollableSidebar from '../layout/ScrollableSidebar.svelte';
   import SidebarResizeHandle from '../layout/SidebarResizeHandle.svelte';
   import Tooltip from '../components/Tooltip.svelte';
+  import BackButton from '../components/BackButton.svelte';
   import PagesNavSidebar from '../features/pages/PagesNavSidebar.svelte';
   import WorkspaceAdminNav from './WorkspaceAdminNav.svelte';
   import { i18n, t } from '../stores/i18n.svelte.js';
@@ -43,7 +45,7 @@
     { icon: CheckSquare, labelKey: 'personal.myTasks', route: '/personal', view: 'personal-workspace' },
     { icon: BookOpen, labelKey: 'personal.reviews', route: '/personal/reviews', view: 'workspace-reviews' },
     { icon: Calendar, labelKey: 'personal.weeklyCalendar', route: '/personal/calendar', view: 'workspace-calendar' },
-    { icon: Sparkles, labelKey: 'settings.aiFeatures.features.plan_my_day.name', route: '/personal/plan', view: 'personal-plan' },
+    { icon: IconMessageChatbot, labelKey: 'settings.aiFeatures.features.plan_my_day.name', route: '/personal/plan', view: 'personal-plan' },
   ];
 
   // Full list of workspace admin route views (registry-driven).
@@ -55,7 +57,6 @@
   let { workspaceId = null } = $props();
 
   let collections = $state([]);
-  let allCollections = $state([]);
   let currentCollectionId = $state(null); // Track by ID instead of name
   let currentCollectionName = $state(''); // For display
   let collectionDisplayName = $derived(currentCollectionId ? currentCollectionName : t('collections.allItems'));
@@ -76,44 +77,72 @@
     'workspace-requirements',
     'workspace-requirement-create',
   ]);
-  const workspaceTestViewIds = new Set([
-    'test-cases',
-    'test-case-detail',
-    'test-steps',
-    'test-sets',
-    'test-set-detail',
-    'test-templates',
-    'test-template-detail',
-    'test-runs',
-    'test-run-detail',
-    'test-execution',
-    'test-reports'
-  ]);
   const activeTestNavId = $derived.by(() => getActiveTestNavId($currentRoute));
   const isSettingsView = $derived(SETTINGS_VIEWS.includes($currentRoute.view));
-  const defaultCollectionView = workspaceViewItems[0]?.id || 'backlog';
+  // Collection-scoped views filtered by the scope's enabled-views setting.
+  const visibleWorkspaceViews = $derived.by(() => {
+    const enabled = new Set(viewSettingsStore.enabledViewIds(workspaceId, currentCollectionId));
+    return workspaceViewItems.filter((view) => enabled.has(view.id));
+  });
+  // First enabled view — workspace-only views cannot be collection-scoped.
+  const defaultCollectionView = $derived(visibleWorkspaceViews[0]?.id || 'backlog');
+
+  // Workspace-scope nav visibility (views plus tools/test entries). Tools
+  // render in collection contexts too, so keep the workspace entry warm.
+  const enabledNavSet = $derived(new Set(viewSettingsStore.enabledNavIds(workspaceId)));
 
   // Permission-based visibility
   const canViewTests = $derived.by(() => workspacePermissions.canViewTests(workspaceId));
   const canManageActions = $derived.by(() => workspacePermissions.canManageActions(workspaceId));
   const canAdmin = $derived.by(() => workspacePermissions.canAdminWorkspace(workspaceId));
+  const visibleSettingsItems = $derived.by(() =>
+    visibleWorkspaceSettingsItems(workspaceId, (wsId, permission) =>
+      workspacePermissions.hasPermission(wsId, permission)
+    )
+  );
+  const canViewPages = $derived.by(() => workspacePermissions.hasPermission(workspaceId, 'page.view'));
 
-  // Filter workspace-only views based on permissions
+  // Filter workspace-only views based on nav visibility and permissions.
   const filteredWorkspaceOnlyViews = $derived.by(() => {
     return workspaceOnlyViews.filter(view => {
+      if (!enabledNavSet.has(view.id)) return false;
       if (view.id === 'agents') return canAdmin;
       if (view.id === 'actions') return canManageActions;
+      if (view.id === 'pages') return canViewPages;
       return true;
     });
   });
+  const visibleTestNavItems = $derived.by(() => {
+    // Test entries are not nav-configurable; module and permission gating
+    // decide their visibility.
+    return testNavigationItems;
+  });
+  // Entry points mirror the backend's write gates: the workspace-default
+  // navigation is workspace-admin territory, while a collection's views
+  // belong to whoever can edit the collection (its creator, with the
+  // collections:write the HTTP layer also requires).
+  const canConfigureWorkspaceNav = $derived.by(() =>
+    workspacePermissions.canAdminWorkspace(workspaceId)
+  );
+  const currentCollectionObject = $derived.by(() =>
+    collections.find((c) => String(c.id) === String(currentCollectionId)) ?? null
+  );
+  const canConfigureCollectionNav = $derived.by(() =>
+    Boolean(
+      currentCollectionObject &&
+        authStore.currentUser?.id != null &&
+        String(currentCollectionObject.created_by) === String(authStore.currentUser.id) &&
+        workspacePermissions.hasPermission(workspaceId, 'collections:write')
+    )
+  );
 
   // Gradient detection
   const gradientStyle = $derived.by(() => ($applyToAllViews && $workspaceGradientIndex > 0) ? getGradientStyle($workspaceGradientIndex) : null);
   const hasGradient = $derived.by(() => gradientStyle !== null);
   const sidebarBgClass = $derived.by(() => hasGradient ? 'backdrop-blur-sm' : '');
   const sidebarBgStyle = $derived.by(() => hasGradient
-    ? 'background-color: color-mix(in srgb, var(--ds-surface) 95%, transparent); border-color: var(--ds-border);'
-    : 'background-color: var(--ds-surface); border-color: var(--ds-border);');
+    ? 'background-color: color-mix(in srgb, var(--ds-surface) 95%, transparent); border-color: var(--ds-border); --scrollable-sidebar-fade-color: var(--ds-surface);'
+    : 'background-color: var(--ds-surface); border-color: var(--ds-border); --scrollable-sidebar-fade-color: var(--ds-surface);');
 
   onMount(async () => {
     if (workspaceId) {
@@ -121,10 +150,25 @@
     }
   });
 
-  // Reactive statement to reload collections when workspaceId changes
+  // Writes invalidate the active catalog; teardown only cancels this consumer.
+  $effect(() => {
+    const targetWorkspace = workspaceId;
+    void workspaceCollectionCatalog.revision;
+    let active = true;
+    untrack(() => {
+      collections = [];
+      syncCollectionWithRoute($currentRoute.params.collectionId);
+      if (targetWorkspace) void loadCollections(targetWorkspace, () => active);
+    });
+    return () => { active = false; };
+  });
+
+  // Keep the enabled-views lookup warm for the current scope, plus the
+  // workspace scope so tools entries filter correctly inside collections.
   $effect(() => {
     if (workspaceId) {
-      loadCollections();
+      viewSettingsStore.load(workspaceId, currentCollectionId);
+      viewSettingsStore.load(workspaceId, null);
     }
   });
 
@@ -161,18 +205,16 @@
     buildCollectionDropdownItems();
   }
 
-  async function loadCollections() {
+  async function loadCollections(targetWorkspace, isActive) {
     try {
-      const result = await api.collections.getAll();
-      allCollections = result || [];
-
-      // Filter collections for this workspace
-      collections = filterCollectionsForWorkspace(allCollections, workspaceId);
+      const result = await workspaceCollectionCatalog.load(targetWorkspace);
+      if (!isActive()) return;
+      collections = filterCollectionsForWorkspace(result, targetWorkspace);
 
       // Sync with current route (reactive statement will handle this, but we need to rebuild dropdown)
       syncCollectionWithRoute($currentRoute.params.collectionId);
     } catch (error) {
-      if (error?.name === 'AbortError') return;
+      if (!isActive() || error?.name === 'AbortError') return;
       console.error('Failed to load collections:', error);
       collections = [];
       currentCollectionId = null;
@@ -212,9 +254,9 @@
     items.push({
       id: 'default',
       type: 'regular',
+      testid: 'workspace-collection-option-default',
       title: `${workspaceName} — ${t('collections.allItems')}`,
       badge: currentCollectionId === null ? '✓' : null,
-      badgeClass: currentCollectionId === null ? '' : '',
       badgeStyle: currentCollectionId === null ? 'color: var(--ds-text-link);' : 'color: var(--ds-text-subtlest);',
       style: currentCollectionId === null ? 'background-color: var(--ds-background-selected); color: var(--ds-text); font-weight: 600;' : '',
       onClick: () => selectCollection(null)
@@ -225,10 +267,10 @@
       const collectionItems = collections.map(collection => ({
         id: `collection-${collection.id}`,
         type: 'regular',
+        testid: `workspace-collection-option-${collection.id}`,
         title: collection.name,
         subtitle: collection.description || undefined,
         badge: currentCollectionId == collection.id ? '✓' : null,
-        badgeClass: currentCollectionId == collection.id ? '' : '',
         badgeStyle: currentCollectionId == collection.id ? 'color: var(--ds-text-link);' : 'color: var(--ds-text-subtlest);',
         style: currentCollectionId == collection.id ? 'background-color: var(--ds-background-selected); color: var(--ds-text); font-weight: 600;' : '',
         onClick: () => selectCollection(collection)
@@ -291,49 +333,11 @@
     }
     buildCollectionDropdownItems();
 
-    // Navigate to the new URL with the selected collection
-    // Determine current view from the route
-    let currentView = $currentRoute.view;
-    if (currentView === 'workspace-detail') {
-      // If on overview, navigate to overview with/without collection
-      const url = currentCollectionId
-        ? `/workspaces/${workspaceId}/collections/${currentCollectionId}`
-        : `/workspaces/${workspaceId}`;
-      navigate(url);
-    } else if (currentView && currentView.startsWith('workspace-')) {
-      // For other workspace views (board, list, etc.), extract the view name
-      let viewName = currentView.replace('workspace-', '');
-
-      // Workspace-only views cannot be scoped by collection, fallback to default collection view
-      if (currentCollectionId !== null && workspaceOnlyViewIds.has(viewName)) {
-        viewName = defaultCollectionView;
-      }
-
-      const url = getNavigationUrl(viewName);
-      navigate(url);
-    } else if (currentView === 'item-detail') {
-      const currentItemId = $currentRoute.params.itemId;
-      if (currentItemId) {
-        const url = currentCollectionId
-          ? `/workspaces/${workspaceId}/collections/${currentCollectionId}/items/${currentItemId}`
-          : `/workspaces/${workspaceId}/items/${currentItemId}`;
-        navigate(url);
-      }
-    } else if (currentView && workspaceTestViewIds.has(currentView)) {
-      // Test views are not collection-sensitive, redirect to default collection view
-      if (currentCollectionId !== null) {
-        navigate(getNavigationUrl(defaultCollectionView));
-      } else {
-        const url = getTestNavigationUrl(getTestNavIdFromView(currentView));
-        navigate(url);
-      }
-    } else if (currentView && requirementsViewIds.has(currentView)) {
-      if (currentCollectionId !== null) {
-        navigate(getNavigationUrl(defaultCollectionView));
-      } else {
-        navigate(`/workspaces/${workspaceId}/requirements`);
-      }
-    }
+    // Re-scope the current view from the route path so compound paths
+    // (board/configure, settings/general, …) and detail params survive the
+    // switch. Views without a collection-scoped route fall back to the
+    // collection's default view; "All items" drops the collection segment.
+    navigate(collectionSwitchUrl($currentRoute, workspaceId, currentCollectionId, defaultCollectionView));
   }
 
   function getNavigationUrl(view) {
@@ -358,15 +362,6 @@
       default:
         return `/workspaces/${workspaceId}/tests`;
     }
-  }
-
-  function getTestNavIdFromView(view) {
-    if (view === 'test-case-detail' || view === 'test-steps') return 'test-cases';
-    if (view === 'test-set-detail') return 'test-sets';
-    if (view === 'test-template-detail') return 'test-templates';
-    if (view === 'test-run-detail' || view === 'test-execution') return 'test-runs';
-    if (view === 'test-reports') return 'test-reports';
-    return 'test-cases';
   }
 
   function getActiveTestNavId(route) {
@@ -414,6 +409,7 @@
     testId="workspace-sidebar-resize"
     onresize={(width) => uiStore.wsSidebarWidth = width}
     oncollapsechange={(collapsed) => uiStore.wsSidebarCollapsed = collapsed}
+    ontoggle={() => uiStore.wsSidebarCollapsed = !isCollapsed}
   />
 {/snippet}
 
@@ -476,10 +472,13 @@
 
 {#snippet drilldownSidebarHeader()}
   <div class="px-4 pb-3">
-    <a class="workspace-header-back-link" href={`/workspaces/${workspaceId}`} data-testid="workspace-back-link">
-      <ArrowLeft size={13} />
-      <span>{t('workspaceSettings.backToWorkspace')}</span>
-    </a>
+    <BackButton
+      href={`/workspaces/${workspaceId}`}
+      label={t('workspaceSettings.backToWorkspace')}
+      size="small"
+      testid="workspace-back-link"
+      class="mt-0.5"
+    />
   </div>
 {/snippet}
 
@@ -489,7 +488,7 @@
     <div class="flex flex-col items-center space-y-1 mt-6">
       {@render collapsedNavIcon({ href: `/workspaces/${workspaceId}`, testId: 'workspace-back-link', label: t('workspaceSettings.backToWorkspace'), icon: ArrowLeft, isActive: false })}
       {@render sectionDivider()}
-      {#each workspaceSettingsItems as item (item.id)}
+      {#each visibleSettingsItems as item (item.id)}
         {@render collapsedNavIcon({ href: workspaceSettingsRoute(workspaceId, item.id), testId: `workspace-admin-nav-${item.id}`, label: t(item.labelKey), icon: item.icon, isActive: $currentRoute.view === item.view })}
       {/each}
     </div>
@@ -503,13 +502,13 @@
     <div class="flex flex-col items-center space-y-1 mt-6">
       {@render collapsedNavIcon({ href: getNavigationUrl('overview'), label: t('workspaceSettings.views.overview'), icon: Home, isActive: $currentRoute.view === 'workspace-overview' })}
 
-      {#each workspaceViewItems as view (view.id)}
+      {#each visibleWorkspaceViews as view (view.id)}
         {@render collapsedNavIcon({ href: getNavigationUrl(view.id), label: viewLabel(view), icon: view.icon, isActive: $currentRoute.view === `workspace-${view.id}` })}
       {/each}
 
       {#if $moduleSettings.test_management_enabled && canViewTests && !currentCollectionId}
         {@render sectionDivider()}
-        {#each testNavigationItems as view (view.id)}
+        {#each visibleTestNavItems as view (view.id)}
           {@render collapsedNavIcon({ href: getTestNavigationUrl(view.id), label: viewLabel(view), icon: view.icon, isActive: activeTestNavId === view.id })}
         {/each}
       {/if}
@@ -527,7 +526,7 @@
       {/each}
 
       {#if canAdmin}
-        {@render collapsedNavIcon({ href: `/workspaces/${workspaceId}/settings/general`, label: t('workspaceSettings.title'), icon: Settings, isActive: isSettingsActive() })}
+        {@render collapsedNavIcon({ href: `/workspaces/${workspaceId}/settings/general`, label: t('workspaceSettings.title'), icon: Settings, testId: 'workspace-nav-settings', isActive: isSettingsActive() })}
       {/if}
     </div>
   {/if}
@@ -617,7 +616,7 @@
     <nav class="px-4 space-y-1 pb-2">
       {@render navLink({ href: getNavigationUrl('overview'), label: t('workspaceSettings.views.overview'), tooltip: t('commandPalette.commands.workspaceOverview.description'), icon: Home, isActive: $currentRoute.view === 'workspace-overview' })}
 
-      {#each workspaceViewItems as view (view.id)}
+      {#each visibleWorkspaceViews as view (view.id)}
         {@render navLink({ href: getNavigationUrl(view.id), label: viewLabel(view), tooltip: viewTooltip(view), icon: view.icon, testId: view.testId, isActive: $currentRoute.view === `workspace-${view.id}` })}
       {/each}
 
@@ -627,6 +626,9 @@
             {t('collections.collection')}
           </div>
           {@render navLink({ href: `/collections/${currentCollectionId}?workspace=${workspaceId}`, label: t('collections.editCollection'), icon: Pencil, isActive: false })}
+          {#if canConfigureCollectionNav}
+            {@render navLink({ href: `/workspaces/${workspaceId}/collections/${currentCollectionId}/nav-config`, label: t('navConfig.configureTitle'), icon: Settings, testId: 'workspace-nav-config-collection', isActive: $currentRoute.view === 'workspace-nav-config' })}
+          {/if}
         </div>
       {/if}
 
@@ -646,7 +648,7 @@
 
           {#if testsExpanded}
             <div id="workspace-tests-navigation" class="space-y-1" data-testid="workspace-tests-navigation">
-              {#each testNavigationItems as view (view.id)}
+              {#each visibleTestNavItems as view (view.id)}
                 {@render navLink({ href: getTestNavigationUrl(view.id), label: viewLabel(view), tooltip: viewTooltip(view), icon: view.icon, isActive: activeTestNavId === view.id })}
               {/each}
             </div>
@@ -679,14 +681,29 @@
       {/if}
 
       <div class="mt-4 pt-4 border-t" style="border-color: var(--ds-border);">
-        <button
-          type="button"
-          class="section-toggle w-full flex items-center justify-between text-xs font-semibold uppercase tracking-wide mb-2 transition-colors"
-          onclick={toggleWorkspaceToolsSection}
-        >
-          <span>{t('actions.config.tools')}</span>
-          <ChevronDown class={`w-4 h-4 transition-transform ${workspaceToolsExpanded ? 'rotate-180' : ''}`} />
-        </button>
+        <div class="flex items-center justify-between gap-1">
+          <button
+            type="button"
+            class="section-toggle flex-1 min-w-0 flex items-center justify-between text-xs font-semibold uppercase tracking-wide mb-2 transition-colors"
+            onclick={toggleWorkspaceToolsSection}
+          >
+            <span>{t('actions.config.tools')}</span>
+            <ChevronDown class={`w-4 h-4 transition-transform ${workspaceToolsExpanded ? 'rotate-180' : ''}`} />
+          </button>
+          {#if canConfigureWorkspaceNav && !currentCollectionId}
+            <Tooltip content={t('navConfig.configureTitle')} placement="right">
+              <a
+                href={`/workspaces/${workspaceId}/nav-config`}
+                data-testid="workspace-nav-config-button"
+                class="shrink-0 inline-flex items-center justify-center w-6 h-6 mb-2 rounded transition-colors hover:bg-[var(--ds-background-neutral)]"
+                style="color: var(--ds-text-subtle);"
+                aria-label={t('navConfig.configureTitle')}
+              >
+                <Settings size={14} />
+              </a>
+            </Tooltip>
+          {/if}
+        </div>
 
         {#if workspaceToolsExpanded}
           <div class="space-y-1" data-testid="workspace-tools-navigation">
@@ -696,7 +713,7 @@
 
             {#if canAdmin}
               {@render navLink({ href: `/workspaces/${workspaceId}/look-and-feel`, label: t('lookAndFeel.title'), tooltip: t('lookAndFeel.subtitle'), icon: Palette, isActive: $currentRoute.view === 'workspace-look-and-feel' })}
-              {@render navLink({ href: `/workspaces/${workspaceId}/settings/general`, label: t('workspaceSettings.title'), tooltip: t('workspaceSettings.subtitle', { name: $currentWorkspace?.name || t('common.workspace') }), icon: Settings, isActive: isSettingsActive() })}
+              {@render navLink({ href: `/workspaces/${workspaceId}/settings/general`, label: t('workspaceSettings.title'), tooltip: t('workspaceSettings.subtitle', { name: $currentWorkspace?.name || t('common.workspace') }), icon: Settings, testId: 'workspace-nav-settings', isActive: isSettingsActive() })}
             {/if}
           </div>
         {/if}
@@ -720,23 +737,6 @@
       opacity: 1;
       transform: translateX(0);
     }
-  }
-
-  .workspace-header-back-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    margin-top: 0.125rem;
-    color: var(--ds-text-subtle);
-    font-size: 0.75rem;
-    line-height: 1rem;
-    text-decoration: none;
-    transition: color 120ms ease;
-  }
-
-  .workspace-header-back-link:hover {
-    color: var(--ds-text);
-    text-decoration: underline;
   }
 
   /* Keep the shared handle's outer half clickable. */

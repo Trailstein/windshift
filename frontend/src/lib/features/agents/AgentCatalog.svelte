@@ -1,16 +1,16 @@
 <script>
-  import { onMount } from 'svelte';
-  import {
-    IconBolt as Bolt,
-    IconCode as Code,
-    IconMessage as Message,
-    IconActivity as Activity,
-    IconPlus as Plus,
-    IconUserStar as AgentIcon,
-  } from '@tabler/icons-svelte-runes';
-  import { agentBindings, agentRuns } from '../../api.js';
-  import { workspacePermissions } from '../../stores';
+  import { onDestroy, onMount } from 'svelte';
+  import Bolt from '@tabler/icons-svelte-runes/icons/bolt';
+  import Code from '@tabler/icons-svelte-runes/icons/code';
+  import Message from '@tabler/icons-svelte-runes/icons/message';
+  import Activity from '@tabler/icons-svelte-runes/icons/activity';
+  import Plus from '@tabler/icons-svelte-runes/icons/plus';
+  import AgentIcon from '@tabler/icons-svelte-runes/icons/user-star';
+  import { agentBindings } from '../../api/agentBindings.js';
+  import { agentRuns } from '../../api/agentRuns.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
+  import { formatDateSimple } from '../../utils/dateFormatter.js';
   import PageHeader from '../../layout/PageHeader.svelte';
   import Avatar from '../../components/Avatar.svelte';
   import Badge from '../../components/Badge.svelte';
@@ -21,6 +21,8 @@
   import { getShortcutDisplay, toHotkeyString } from '../../utils/keyboardShortcuts.js';
 
   let { workspaceId } = $props();
+  const readController = new AbortController();
+  onDestroy(() => readController.abort());
 
   let agents = $state([]);
   let loading = $state(true);
@@ -42,13 +44,15 @@
   onMount(loadAgents);
 
   async function loadAgents() {
+    if (readController.signal.aborted) return;
     loading = true;
     error = '';
     try {
       const [result, recentRuns] = await Promise.all([
-        agentBindings.listCatalog(workspaceId),
-        agentRuns.listForWorkspace(workspaceId, { limit: 100 }).catch(() => []),
+        agentBindings.listCatalog(workspaceId, { signal: readController.signal }),
+        agentRuns.listForWorkspace(workspaceId, { limit: 100 }, { signal: readController.signal }).catch(() => []),
       ]);
+      if (readController.signal.aborted) return;
       agents = Array.isArray(result) ? result : [];
       const nextRecent = {};
       for (const run of recentRuns || []) {
@@ -57,6 +61,7 @@
       }
       recentRunByAgent = nextRecent;
     } catch (err) {
+      if (readController.signal.aborted) return;
       error = err.message || t('workspaceAgents.catalog.loadErrorMessage');
     } finally {
       loading = false;
@@ -271,7 +276,7 @@
                     {t('workspaceAgents.catalog.lastRun', {
                       status: runStatusLabel(latestRun.status),
                     })} ·
-                    {new Date(latestRun.updated_at || latestRun.created_at).toLocaleDateString()}
+                    {formatDateSimple(new Date(latestRun.updated_at || latestRun.created_at))}
                   </span>
                 </div>
               {/if}

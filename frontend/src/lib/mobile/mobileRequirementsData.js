@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { requirements } from '../api/requirements.js';
 
 const LIST_LIMIT = 100;
 
@@ -25,7 +25,7 @@ export function requirementMatchesQuery(req, query) {
  */
 export async function fetchWorkspaceRequirementSections(workspaces) {
   const settled = await Promise.allSettled(
-    (workspaces ?? []).map((ws) => api.requirements.list(ws.id, { limit: LIST_LIMIT }))
+    (workspaces ?? []).map((ws) => requirements.list(ws.id, { limit: LIST_LIMIT }))
   );
   const sections = [];
   for (let i = 0; i < (workspaces ?? []).length; i++) {

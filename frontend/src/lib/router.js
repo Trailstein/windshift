@@ -32,7 +32,10 @@ const routes = {
   '/workspaces/:id/settings/configuration': 'workspace-settings-configuration',
   '/workspaces/:id/settings/source-control': 'workspace-settings-source-control',
   '/workspaces/:id/settings/issue-sync': 'workspace-settings-issue-sync',
+  '/workspaces/:id/settings/action-credentials': 'workspace-settings-action-credentials',
   '/workspaces/:id/settings/templates': 'workspace-settings-templates',
+  '/workspaces/:id/settings/canned-responses': 'workspace-settings-canned-responses',
+  '/workspaces/:id/settings/service-levels': 'workspace-settings-service-levels',
   '/workspaces/:id/settings/danger': 'workspace-settings-danger',
   '/workspaces/:id/actions': 'workspace-actions',
   '/workspaces/:id/actions/:actionId': 'workspace-actions',
@@ -43,6 +46,8 @@ const routes = {
   '/item/:itemKey': 'item-detail',
   '/zammad/:correlationKey': 'zammad-resolve',
   // Routes without collection (show all workspace items)
+  '/workspaces/:id/queue': 'workspace-queue',
+  '/workspaces/:id/nav-config': 'workspace-nav-config',
   '/workspaces/:id/board': 'workspace-board',
   '/workspaces/:id/board/configure': 'workspace-board-config',
   '/workspaces/:id/backlog': 'workspace-backlog',
@@ -69,8 +74,10 @@ const routes = {
   '/workspaces/:id/requirements/new': 'workspace-requirement-create',
   '/workspaces/:id/requirements/:requirementNumber': 'workspace-requirements',
   // Routes with collection ID filtering
+  '/workspaces/:id/collections/:collectionId/queue': 'workspace-queue',
   '/workspaces/:id/collections/:collectionId/board': 'workspace-board',
   '/workspaces/:id/collections/:collectionId/board/configure': 'workspace-board-config',
+  '/workspaces/:id/collections/:collectionId/nav-config': 'workspace-nav-config',
   '/workspaces/:id/collections/:collectionId/backlog': 'workspace-backlog',
   '/workspaces/:id/collections/:collectionId/list': 'workspace-list',
   '/workspaces/:id/collections/:collectionId/tree': 'workspace-tree',
@@ -84,6 +91,7 @@ const routes = {
   // Global collection views (no workspace)
   '/collections/:id/board': 'collection-board',
   '/collections/:id/board/configure': 'collection-board-config',
+  '/collections/:id/nav-config': 'collection-nav-config',
   '/collections/:id/backlog': 'collection-backlog',
   '/collections/:id/list': 'collection-list',
   '/collections/:id/tree': 'collection-tree',
@@ -92,7 +100,8 @@ const routes = {
   '/collections/:id': 'collections-edit',
   '/notifications': 'notifications',
   '/search': 'search',
-  '/manage/channels': 'channel-manager',
+  '/manage': 'delegated-admin',
+  '/manage/:tab': 'delegated-admin',
   '/channels': 'hub',
   '/channels/inbox': 'hub-inbox',
   '/admin/channels': 'admin',
@@ -130,9 +139,6 @@ const routes = {
   '/iterations/type/:typeId': 'iterations',
   '/iterations/:id': 'iteration-detail',
   '/iterations/:id/dependencies': 'iteration-dependencies',
-  '/logbook': 'logbook',
-  '/logbook/bucket/:bucketId': 'logbook',
-  '/logbook/documents/:documentId': 'logbook-document',
   '/assets': 'assets',
   '/assets/settings': 'asset-settings',
   '/assets/:id': 'asset-detail',
@@ -156,6 +162,11 @@ const routes = {
   '/portal/:slug': 'portal',
   '/portal/:slug/verify': 'portal',
   '/portal/:slug/profile': 'portal',
+  '/portal/:slug/kb': 'portal',
+  '/portal/:slug/kb/:pageId': 'portal',
+  '/portal/:slug/request/:requestTypeId': 'portal',
+  '/portal/:slug/boards/:placementId': 'portal',
+  '/portal/:slug/boards/:placementId/items/:itemKey': 'portal',
   '/forms/:slug/:formId': 'public-form',
   '/forms/:slug': 'public-form',
   '/set-password/:token': 'set-password',
@@ -180,6 +191,7 @@ const routes = {
   '/m/new': 'mobile-create',
   '/m/items/:id': 'mobile-item-detail',
   '/m/items/:id/edit': 'mobile-item-edit',
+  '/m/settings': 'mobile-settings',
   '/api-docs': 'api-docs',
   '/cli/authorize': 'cli-authorize',
   '/oauth/authorize': 'oauth-authorize',
@@ -218,7 +230,12 @@ function parseQuery(search) {
 export function navigate(path, { replace = false } = {}) {
   const logicalPath = toLogical(path);
   const externalPath = toExternal(logicalPath);
-  if (externalPath === window.location.pathname + window.location.search) {
+  const currentURL = window.location.pathname + window.location.search;
+  if (externalPath === currentURL) {
+    // The URL already matches, but the route store can drift (for example after
+    // a direct history write). Republish so the view catches up, without
+    // adding a duplicate history entry.
+    if (currentLocationKey !== currentURL) updateRoute();
     return;
   }
   withMobileViewTransition('push', () => {
@@ -278,6 +295,22 @@ export function updateQueryParams(updates, { push = false } = {}) {
 }
 
 // Update current route from URL
+/** Resolves a logical path against the route table. Returns null when no
+ * route matches (callers decide on their own 404 fallback). */
+export function matchRoute(path) {
+  const exact = routes[path];
+  if (exact) return { view: exact, params: {} };
+
+  for (const [route, view] of Object.entries(routes)) {
+    if (!route.includes(':')) continue;
+    const routeRegex = new RegExp(`^${route.replace(/:[^/]+/g, '([^/]+)')}$`);
+    if (routeRegex.test(path)) {
+      return { view, params: parseParams(path, route) };
+    }
+  }
+  return null;
+}
+
 function updateRoute() {
   let path = toLogical(window.location.pathname);
   const search = window.location.search;
@@ -291,22 +324,9 @@ function updateRoute() {
   }
 
   // Find matching route
-  let matchedRoute = routes[path];
-  let params = {};
-
-  if (!matchedRoute) {
-    // Try to find a parameterized route match
-    for (const [route, view] of Object.entries(routes)) {
-      if (route.includes(':')) {
-        const routeRegex = new RegExp(`^${route.replace(/:[^/]+/g, '([^/]+)')}$`);
-        if (routeRegex.test(path)) {
-          matchedRoute = view;
-          params = parseParams(path, route);
-          break;
-        }
-      }
-    }
-  }
+  const match = matchRoute(path);
+  let matchedRoute = match?.view ?? null;
+  let params = match?.params ?? {};
 
   // If no route matches, show 404
   if (!matchedRoute) {
@@ -407,6 +427,7 @@ export function initRouter() {
 export const GLOBAL_COLLECTION_VIEWS = new Set([
   'collection-board',
   'collection-board-config',
+  'collection-nav-config',
   'collection-backlog',
   'collection-list',
   'collection-tree',

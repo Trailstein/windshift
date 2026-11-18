@@ -1,5 +1,9 @@
 <script>
-  import { AlertTriangle, X, Trash2, Users } from '@lucide/svelte';
+  const dialogId = $props.id();
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import X from '@lucide/svelte/icons/x';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Users from '@lucide/svelte/icons/users';
   import StateDisplay from '../components/StateDisplay.svelte';
   import Button from '../components/Button.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
@@ -10,7 +14,7 @@
   import Radio from '../components/Radio.svelte';
   import ItemPicker from '../pickers/ItemPicker.svelte';
   import { t } from '../stores/i18n.svelte.js';
-  import { api } from '../api';
+  import { items as itemsApi } from '../api/items.js';
 
   let {
     show = $bindable(false),
@@ -89,7 +93,7 @@
     loadingInfo = true;
     error = null;
     try {
-      const result = await api.items.getDeleteInfo(itemId);
+      const result = await itemsApi.getDeleteInfo(itemId);
       if (!show || requestedItemId !== itemId) return;
       deleteInfo = result;
       // If item has a parent, default to that as the new parent
@@ -115,7 +119,7 @@
     try {
       // Get items at the same hierarchy level in the same workspace
       // These are valid candidates for reparenting (siblings at the same level)
-      const response = await api.items.getAll({
+      const response = await itemsApi.getAll({
         workspace_id: deleteInfo.workspace_id,
         level: deleteInfo.hierarchy_level,
         limit: 100
@@ -141,11 +145,11 @@
     try {
       if (selectedMode === 'reparent') {
         // Move children before deleting their parent.
-        await api.items.reparentChildren(item.id, selectedNewParentId);
-        await api.items.delete(item.id);
+        await itemsApi.reparentChildren(item.id, selectedNewParentId);
+        await itemsApi.delete(item.id);
         ondeleted?.({ mode: 'reparent', deletedCount: 1, newParentId: selectedNewParentId });
       } else {
-        await api.items.deleteCascade(item.id);
+        await itemsApi.deleteCascade(item.id);
         ondeleted?.({ mode: 'deleteAll' });
       }
       show = false;
@@ -170,7 +174,7 @@
 
 </script>
 
-<ModalBackdrop bind:show closeOnClick={!loading} closeOnEscape={!loading} zIndex={60} onclose={handleCancel} ariaLabelledBy="dialog-title">
+<ModalBackdrop bind:show closeOnClick={!loading} closeOnEscape={!loading} zIndex={60} onclose={handleCancel} ariaLabelledBy="{dialogId}-title">
     <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
     <div
       role="presentation"
@@ -189,7 +193,7 @@
             />
           </div>
           <h3
-            id="dialog-title"
+            id="{dialogId}-title"
             class="text-lg font-medium flex-1"
             style="color: var(--ds-text);"
           >

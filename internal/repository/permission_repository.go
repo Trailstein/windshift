@@ -318,20 +318,6 @@ func (r *PermissionRepository) ListEffectiveUserGlobalGrants() ([]UserEffectiveG
 	return grants, nil
 }
 
-// GetUserBasic returns the basic user fields needed by the permission
-// summary view.
-func (r *PermissionRepository) GetUserBasic(userID int) (*models.User, error) {
-	var user models.User
-	err := r.db.QueryRow(`
-		SELECT id, email, username, first_name, last_name, is_active
-		FROM users WHERE id = ?
-	`, userID).Scan(&user.ID, &user.Email, &user.Username, &user.FirstName, &user.LastName, &user.IsActive)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user info: %w", err)
-	}
-	return &user, nil
-}
-
 // ListUserGlobalGrants returns a user's direct global permission grants
 // with the Permission populated. Rows that fail to scan are skipped.
 func (r *PermissionRepository) ListUserGlobalGrants(userID int) ([]models.UserGlobalPermission, error) {
@@ -409,13 +395,16 @@ func (r *PermissionRepository) ListUserGroupGlobalGrants(userID int) ([]models.U
 
 // ListUserWorkspaceRoleGrants returns the workspace permissions a user
 // holds through explicit workspace role assignments, with Permission and
-// Workspace populated. Rows that fail to scan are skipped.
+// Workspace populated. Aligns with the permission cache by ignoring roles
+// with permissions_enabled = false (label-only custom roles); rows that
+// fail to scan are skipped.
 func (r *PermissionRepository) ListUserWorkspaceRoleGrants(userID int) ([]models.UserWorkspacePermission, error) {
 	rows, err := r.db.Query(`
 		SELECT uwr.workspace_id, uwr.role_id, uwr.granted_by, uwr.granted_at,
 		       p.id, p.permission_key, p.permission_name, p.description, p.scope, p.is_system, p.created_at, p.updated_at,
 		       w.id, w.name, w.description, w.key
 		FROM user_workspace_roles uwr
+		JOIN workspace_roles wr ON wr.id = uwr.role_id AND wr.permissions_enabled = true
 		JOIN role_permissions rp ON uwr.role_id = rp.role_id
 		JOIN permissions p ON rp.permission_id = p.id
 		JOIN workspaces w ON uwr.workspace_id = w.id
@@ -452,45 +441,35 @@ func (r *PermissionRepository) ListUserWorkspaceRoleGrants(userID int) ([]models
 	return grants, nil
 }
 
-// PermissionsByKey returns the full permission catalog keyed by
-// permission_key. Rows that fail to scan are skipped and iteration errors
-// are ignored — callers use this as a best-effort lookup table.
-func (r *PermissionRepository) PermissionsByKey() (map[string]*models.Permission, error) {
-	lookup := make(map[string]*models.Permission)
-	rows, err := r.db.Query("SELECT " + permissionColumns + " FROM permissions")
+// ListUserWorkspacePermissionKeys returns the permission keys granted to a
+// user per workspace through explicit permission-enabled role assignments,
+// deduplicated into map[workspaceID]set-of-keys. It carries no display
+// fields — the compact shape the permission profile serves.
+func (r *PermissionRepository) ListUserWorkspacePermissionKeys(userID int) (map[int]map[string]bool, error) {
+	rows, err := r.db.Query(`
+		SELECT uwr.workspace_id, p.permission_key
+		FROM user_workspace_roles uwr
+		JOIN workspace_roles wr ON wr.id = uwr.role_id AND wr.permissions_enabled = true
+		JOIN role_permissions rp ON uwr.role_id = rp.role_id
+		JOIN permissions p ON rp.permission_id = p.id
+		WHERE uwr.user_id = ?
+	`, userID)
 	if err != nil {
-		return lookup, fmt.Errorf("list permissions by key: %w", err)
+		return nil, fmt.Errorf("failed to get workspace permission keys: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
+	result := make(map[int]map[string]bool)
 	for rows.Next() {
-		var p models.Permission
-		if scanErr := rows.Scan(&p.ID, &p.PermissionKey, &p.PermissionName, &p.Description, &p.Scope, &p.IsSystem, &p.CreatedAt, &p.UpdatedAt); scanErr == nil {
-			cp := p // copy to avoid pointer reuse
-			lookup[p.PermissionKey] = &cp
+		var workspaceID int
+		var key string
+		if scanErr := rows.Scan(&workspaceID, &key); scanErr != nil {
+			continue
 		}
-	}
-	_ = rows.Err()
-	return lookup, nil
-}
-
-// ListWorkspacesBasic returns id/name/description/key for every workspace.
-// Rows that fail to scan are skipped and iteration errors are ignored —
-// callers use this as a best-effort lookup table.
-func (r *PermissionRepository) ListWorkspacesBasic() ([]models.Workspace, error) {
-	rows, err := r.db.Query("SELECT id, name, description, key FROM workspaces")
-	if err != nil {
-		return nil, fmt.Errorf("list workspaces: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var workspaces []models.Workspace
-	for rows.Next() {
-		var w models.Workspace
-		if scanErr := rows.Scan(&w.ID, &w.Name, &w.Description, &w.Key); scanErr == nil {
-			workspaces = append(workspaces, w)
+		if result[workspaceID] == nil {
+			result[workspaceID] = make(map[string]bool)
 		}
+		result[workspaceID][key] = true
 	}
-	_ = rows.Err()
-	return workspaces, nil
+	return result, rows.Err()
 }

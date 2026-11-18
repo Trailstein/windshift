@@ -1,18 +1,28 @@
 <script>
   import { onMount } from 'svelte';
-  import { api } from '../../api.js';
+  import { items } from '../../api/items.js';
   import { navigate } from '../../router.js';
-  import { ChevronDown, ChevronRight, Plus, Check, X, ExternalLink, CheckCircle2 } from '@lucide/svelte';
-  import { workspacesStore } from '../../stores';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Check from '@lucide/svelte/icons/check';
+  import X from '@lucide/svelte/icons/x';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import Tooltip from '../../components/Tooltip.svelte';
   import Text from '../../components/Text.svelte';
   import Input from '../../components/Input.svelte';
+  import Button from '../../components/Button.svelte';
   import { t } from '../../stores/i18n.svelte.js';
+  import { surfaceError } from '../../stores/toasts.svelte.js';
 
   let {
     itemId,
     workspaceId
   } = $props();
+  const instanceId = $props.id();
+  const contentId = `${instanceId}-personal-tasks`;
 
   // Status ID constants (matching backend constants/statuses.go)
   const STATUS_ID_OPEN = 1;    // Default status for new tasks
@@ -117,7 +127,7 @@
     try {
       loading = true;
       error = null;
-      const tasks = await api.items.getPersonalTasks(currentItemId, { signal });
+      const tasks = await items.getPersonalTasks(currentItemId, { signal });
       if (signal.aborted) return;
       personalTasks = tasks || [];
 
@@ -142,13 +152,19 @@
 
   // Create a new personal task linked to this work item
   async function handleAddTask() {
-    if (!newTaskTitle.trim() || !personalWorkspace) return;
+    if (!newTaskTitle.trim()) return;
+    if (!personalWorkspace) {
+      // Reachable only if the store failed to provision a personal workspace;
+      // surface it instead of silently dropping the action (WI-1390).
+      error = t('personal.noPersonalWorkspace');
+      return;
+    }
 
     try {
       adding = true;
       error = null;
 
-      const newTask = await api.items.create({
+      const newTask = await items.create({
         workspace_id: personalWorkspace.id,
         title: newTaskTitle.trim(),
         related_work_item_id: itemId
@@ -161,8 +177,8 @@
       newTaskTitle = '';
       showAddForm = false;
     } catch (err) {
-      console.error('Failed to create personal task:', err);
       error = err.message;
+      surfaceError(err, { context: 'createPersonalTask' });
     } finally {
       adding = false;
     }
@@ -174,36 +190,38 @@
       const isDone = isTaskCompleted(task);
       const newStatusId = isDone ? STATUS_ID_OPEN : STATUS_ID_DONE;
 
-      await api.items.transition(task.id, newStatusId);
+      await items.transition(task.id, newStatusId);
 
       // Update in list with new status_id
       personalTasks = personalTasks.map(t =>
         t.id === task.id ? { ...t, status_id: newStatusId } : t
       );
     } catch (err) {
-      console.error('Failed to update task:', err);
       error = err.message;
+      surfaceError(err, { context: 'togglePersonalTask' });
     }
   }
 
   // Unlink task from work item
   async function handleUnlink(task) {
     try {
-      await api.items.unlinkPersonalTask(task.id);
+      await items.unlinkPersonalTask(task.id);
 
       // Remove from list
       personalTasks = personalTasks.filter(t => t.id !== task.id);
     } catch (err) {
-      console.error('Failed to unlink task:', err);
       error = err.message;
+      surfaceError(err, { context: 'unlinkPersonalTask' });
     }
   }
 
   // Navigate to task detail
   function handleNavigateToTask(task) {
-    if (personalWorkspace) {
-      navigate(`/personal/items/${task.id}`);
+    if (!personalWorkspace) {
+      error = t('personal.noPersonalWorkspace');
+      return;
     }
+    navigate(`/personal/items/${task.id}`);
   }
 
   onMount(() => {
@@ -231,22 +249,22 @@
   <div class="border-t my-4" style="border-color: var(--ds-border);"></div>
 
   <!-- Section Header -->
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="w-full flex items-center justify-between mb-3 group cursor-pointer"
-    onclick={toggleExpanded}
-  >
-    <div class="flex items-center gap-2">
+  <div class="w-full flex items-center gap-2 mb-3 group">
+    <Button variant="ghost" class="flex-1 justify-start p-0" ariaLabel={t('personal.personalTasks')} ariaExpanded={expanded} ariaControls={contentId} dataTestid="personal-tasks-disclosure" onclick={toggleExpanded}>
       <Text variant="subtle" size="xs" weight="semibold" class="uppercase tracking-wider">{t('personal.personalTasks')}</Text>
       {#if openTasks.length > 0}
         <span class="px-1.5 py-0.5 text-xs font-medium rounded-full" style="background-color: var(--ds-accent-blue-subtler); color: var(--ds-accent-blue);">
           {openTasks.length}
         </span>
       {/if}
+      {#if expanded}<ChevronDown size={16} />{:else}<ChevronRight size={16} />{/if}
+    </Button>
       {#if completedTasks.length > 0}
         <button
-          class="px-1.5 py-0.5 text-xs font-medium rounded-full transition-colors"
+          type="button"
+          data-testid="personal-tasks-filter-completed"
+          aria-pressed={showCompleted}
+          class="ds-focus-ring px-1.5 py-0.5 text-xs font-medium rounded-full transition-colors"
           style="background-color: {showCompleted ? 'var(--ds-background-success-subtle)' : 'var(--ds-surface)'}; color: {showCompleted ? 'var(--ds-text-success)' : 'var(--ds-text-subtle)'};"
           onclick={toggleShowCompleted}
           title="{showCompleted ? 'Hide' : 'Show'} {completedTasks.length} completed task{completedTasks.length === 1 ? '' : 's'}"
@@ -255,25 +273,22 @@
           {completedTasks.length}
         </button>
       {/if}
-    </div>
     <div class="flex items-center gap-1">
       <button
-        class="p-1 rounded transition-colors opacity-40 group-hover:opacity-100"
-        class:invisible={showAddForm || !expanded || !personalWorkspace}
+        type="button"
+        data-testid="personal-tasks-add"
+        class="ds-focus-ring p-1 rounded transition-colors opacity-40 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-20 disabled:cursor-not-allowed"
+        disabled={!personalWorkspace || showAddForm || !expanded}
         onclick={(e) => { e.stopPropagation(); showAddForm = true; }}
         title={t('personal.addPersonalTask')}
       >
         <Plus size={14} style="color: var(--ds-text-subtle);" />
       </button>
-      {#if expanded}
-        <ChevronDown size={16} style="color: var(--ds-text-subtle);" />
-      {:else}
-        <ChevronRight size={16} style="color: var(--ds-text-subtle);" />
-      {/if}
     </div>
   </div>
 
   <!-- Expandable Content -->
+  <div id={contentId} data-testid="personal-tasks-content" hidden={!expanded}>
   {#if expanded}
     <div class="mt-1">
       {#if loading}
@@ -295,6 +310,7 @@
             <form onsubmit={(e) => { e.preventDefault(); handleAddTask(); }} class="flex flex-col gap-2">
               <Input
                 type="text"
+                dataTestid="personal-tasks-title"
                 bind:inputRef={addTaskInput}
                 bind:value={newTaskTitle}
                 placeholder={t('personal.taskTitlePlaceholder')}
@@ -363,7 +379,7 @@
                 </button>
 
                 <!-- Actions -->
-                <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
                   <button
                     class="p-0.5 rounded action-btn"
                     onclick={() => handleNavigateToTask(task)}
@@ -386,6 +402,7 @@
       {/if}
     </div>
   {/if}
+  </div>
 </div>
 
 <style>

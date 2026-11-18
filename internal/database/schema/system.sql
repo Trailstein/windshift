@@ -1,5 +1,12 @@
 -- System tables (settings, labels, reviews, plugins, audit, etc.)
 
+CREATE TABLE IF NOT EXISTS operator_usage (
+	resource TEXT NOT NULL,
+	period BIGINT NOT NULL,
+	used BIGINT NOT NULL CHECK (used >= 0),
+	PRIMARY KEY (resource, period)
+);
+
 -- Schema migrations registry. Source of truth for which migrations have
 -- been applied. Paired with internal/database/migrations.go (the Catalog).
 -- The boostrap CREATE in Initialize() makes this table available before
@@ -26,19 +33,6 @@ CREATE TABLE IF NOT EXISTS system_settings (
 
 CREATE INDEX IF NOT EXISTS idx_system_settings_key ON system_settings(key);
 CREATE INDEX IF NOT EXISTS idx_system_settings_category ON system_settings(category);
-
--- Personal labels table
-CREATE TABLE IF NOT EXISTS personal_labels (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	name TEXT NOT NULL UNIQUE,
-	color TEXT DEFAULT '#3B82F6',
-	user_id INTEGER,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_personal_labels_user_id ON personal_labels(user_id);
 
 -- Reviews table
 CREATE TABLE IF NOT EXISTS reviews (
@@ -188,10 +182,21 @@ CREATE TABLE IF NOT EXISTS collections (
 	ql_query TEXT,
 	filter_state TEXT,
 	is_public BOOLEAN DEFAULT false,
+	is_private BOOLEAN NOT NULL DEFAULT false,
+	public_milestone_swimlanes BOOLEAN NOT NULL DEFAULT false,
 	workspace_id INTEGER,
 	category_id INTEGER,
 	created_by INTEGER,
 	public_slug TEXT UNIQUE,
+	board_enabled BOOLEAN NOT NULL DEFAULT false,
+	board_standalone_enabled BOOLEAN NOT NULL DEFAULT true,
+	board_ever_published BOOLEAN NOT NULL DEFAULT false,
+	sharing_revision INTEGER NOT NULL DEFAULT 1,
+	public_revoked_at TEXT,
+	public_revoked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	public_revoke_reason TEXT NOT NULL DEFAULT '',
+	sharing_changed_at TEXT,
+	sharing_changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -206,6 +211,22 @@ CREATE INDEX IF NOT EXISTS idx_collections_is_public ON collections(is_public);
 CREATE INDEX IF NOT EXISTS idx_collections_category_id ON collections(category_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_collections_public_slug ON collections(public_slug);
 
+-- migration: 20261126_board_portal_placements
+CREATE TABLE IF NOT EXISTS board_placements (
+	id TEXT PRIMARY KEY,
+	collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+	channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+	label TEXT NOT NULL,
+	display_order INTEGER NOT NULL DEFAULT 0,
+	enabled BOOLEAN NOT NULL DEFAULT true,
+	access_mode TEXT NOT NULL DEFAULT 'public' CHECK(access_mode IN ('public', 'organisations')),
+	organisation_ids TEXT NOT NULL DEFAULT '[]',
+	revision INTEGER NOT NULL DEFAULT 1,
+	UNIQUE(collection_id, channel_id)
+);
+CREATE INDEX IF NOT EXISTS idx_board_placements_channel ON board_placements(channel_id, display_order);
+
+
 CREATE TRIGGER IF NOT EXISTS trg_collections_change_update AFTER UPDATE OF ql_query, filter_state, workspace_id ON collections
 BEGIN
 	INSERT INTO item_change_log(item_id, workspace_id, change_type) VALUES (0, COALESCE(NEW.workspace_id, OLD.workspace_id, 0), 'upsert');
@@ -216,7 +237,8 @@ CREATE TABLE IF NOT EXISTS active_timers (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	workspace_id INTEGER NOT NULL,
 	item_id INTEGER,
-	project_id INTEGER NOT NULL,
+	-- Nullable: a timer may run before booking information (project) is known.
+	project_id INTEGER,
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	description TEXT NOT NULL,
 	start_time_utc INTEGER NOT NULL,
@@ -247,6 +269,10 @@ CREATE TABLE IF NOT EXISTS themes (
 	nav_background_color_dark TEXT NOT NULL DEFAULT '#1f2937',
 	nav_text_color_dark TEXT NOT NULL DEFAULT '#f3f4f6',
 	logo_url TEXT,
+	logo_url_dark TEXT,
+	logo_full_url TEXT,
+	logo_full_url_dark TEXT,
+	brand_layout TEXT NOT NULL DEFAULT 'mark_text',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -262,6 +288,7 @@ CREATE TABLE IF NOT EXISTS board_configurations (
 	list_columns TEXT, -- JSON array of list column configurations
 	roadmap_config TEXT, -- JSON object with roadmap view settings
 	card_fields TEXT, -- JSON array of card field configurations
+	view_settings TEXT, -- JSON object of view-scoped settings (enabled_views)
 	show_rightmost_column_last_50 BOOLEAN DEFAULT false,
 	completed_item_retention_days INTEGER,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -330,6 +357,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 	details TEXT,
 	success BOOLEAN NOT NULL DEFAULT TRUE,
 	error_message TEXT,
+	source TEXT NOT NULL DEFAULT '',
 	FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 );
 

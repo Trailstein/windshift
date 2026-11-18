@@ -1,10 +1,11 @@
 <script>
-  import { api } from '../../api.js';
+import { requirements } from '../../api/requirements.js';
   import { formatRelativeTime } from '../../utils/dateFormatter.js';
   import { t } from '../../stores/i18n.svelte.js';
   import Spinner from '../../components/Spinner.svelte';
   import EmptyState from '../../components/EmptyState.svelte';
-  import { IconX, IconHistory } from '@tabler/icons-svelte-runes';
+  import IconX from '@tabler/icons-svelte-runes/icons/x';
+import IconHistory from '@tabler/icons-svelte-runes/icons/history';
 
   let {
     workspaceId,
@@ -29,7 +30,7 @@
     loading = true;
     error = '';
     try {
-      history = await api.requirements.getHistory(workspaceId, requirementNumber);
+      history = await requirements.getHistory(workspaceId, requirementNumber);
     } catch (e) {
       error = e?.message || t('requirements.historyLoadError');
       history = [];

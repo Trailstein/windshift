@@ -1,8 +1,11 @@
 <script>
-  import { ChevronLeft, Search, X } from '@lucide/svelte';
-  import { api } from '../api.js';
+  import { onDestroy } from 'svelte';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import Search from '@lucide/svelte/icons/search';
+  import X from '@lucide/svelte/icons/x';
+  import { search } from '../api/misc.js';
   import { navigate } from '../router.js';
-  import { workspacesStore } from '../stores';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { formatItemKey } from '../utils/itemKey.js';
   import MobileItemRow from './MobileItemRow.svelte';
   import Input from '../components/Input.svelte';
@@ -19,6 +22,19 @@
   let inputEl = $state(null);
   let version = 0;
   let debounceTimer = null;
+  let controller = null;
+
+  // Supersede the current generation: drop any queued debounce, abort the
+  // in-flight request and make its late resolution a no-op.
+  function invalidate() {
+    version += 1;
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    controller?.abort();
+    controller = null;
+  }
 
   function back() {
     if (window.history.length > 1) window.history.back();
@@ -42,14 +58,18 @@
 
   async function run(q) {
     const trimmed = q.trim();
+    invalidate();
     if (!trimmed) {
       results = [];
       pageResults = [];
       requirementResults = [];
       searched = false;
+      loading = false;
       return;
     }
-    const v = ++version;
+    const v = version;
+    const ac = new AbortController();
+    controller = ac;
     loading = true;
     try {
       // Items and pages search in parallel; pages fan out per workspace and
@@ -60,8 +80,8 @@
         ...$workspacesStore.regularWorkspaces,
       ];
       const [itemsRes, pagesRes, requirementsRes] = await Promise.allSettled([
-        api.search.items({ query: trimmed, limit: 30 }),
-        searchPagesAcrossWorkspaces(workspaces, trimmed),
+        search.items({ query: trimmed, limit: 30, signal: ac.signal }),
+        searchPagesAcrossWorkspaces(workspaces, trimmed, { signal: ac.signal }),
         searchRequirementsAcrossWorkspaces(workspaces, trimmed),
       ]);
       if (v !== version) return;
@@ -78,23 +98,33 @@
       requirementResults = [];
       searched = true;
     } finally {
-      if (v === version) loading = false;
+      if (v === version) {
+        loading = false;
+        controller = null;
+      }
     }
   }
 
   function onInput() {
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => run(query), 250);
+    invalidate();
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void run(query);
+    }, 250);
   }
 
   function clear() {
+    invalidate();
     query = '';
     results = [];
     pageResults = [];
     requirementResults = [];
     searched = false;
+    loading = false;
     inputEl?.focus();
   }
+
+  onDestroy(invalidate);
 
   $effect(() => {
     inputEl?.focus();
@@ -102,7 +132,7 @@
 </script>
 
 <header class="search-bar" data-testid="mobile-search-bar">
-  <button class="back" onclick={back} aria-label="Back" type="button">
+  <button class="back" onclick={back} aria-label={t('common.back')} type="button">
     <ChevronLeft size={24} />
   </button>
   <div class="field">
@@ -113,24 +143,24 @@
       oninput={onInput}
       type="search"
       enterkeyhint="search"
-      placeholder="Search items and pages…"
+      placeholder={t('mobile.search.placeholder')}
       dataTestid="mobile-search-input"
       autocomplete="off"
       class="mobile-search-input !p-0"
     />
     {#if query}
-      <button class="clear" onclick={clear} aria-label="Clear" type="button"><X size={16} /></button>
+      <button class="clear" onclick={clear} aria-label={t('common.clear')} data-testid="mobile-search-clear" type="button"><X size={16} /></button>
     {/if}
   </div>
 </header>
 
 <div class="results" data-testid="mobile-search-results">
   {#if loading && results.length === 0 && pageResults.length === 0 && requirementResults.length === 0}
-    <p class="msg">Searching…</p>
+    <p class="msg">{t('common.searching')}</p>
   {:else if !query.trim()}
-    <p class="msg" data-testid="search-prompt">Search by title, key, or text across items and pages you can see.</p>
+    <p class="msg" data-testid="search-prompt">{t('mobile.search.help')}</p>
   {:else if searched && results.length === 0 && pageResults.length === 0 && requirementResults.length === 0}
-    <p class="msg" data-testid="search-empty">No items or pages match “{query.trim()}”.</p>
+    <p class="msg" data-testid="search-empty">{t('mobile.search.empty', { query: query.trim() })}</p>
   {:else}
     {#if requirementResults.length > 0}
       <h2 class="section" data-testid="mobile-search-requirements-header">{t('requirements.navTitle')}</h2>
@@ -150,7 +180,7 @@
       </div>
     {/if}
     {#if pageResults.length > 0}
-      <h2 class="section" data-testid="mobile-search-pages-header">Pages</h2>
+      <h2 class="section" data-testid="mobile-search-pages-header">{t('pages.treeHeading')}</h2>
       <div class="page-rows" data-testid="mobile-search-page-results">
         {#each pageResults as page (page.workspace_id + '-' + page.id)}
           <button

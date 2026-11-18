@@ -40,7 +40,9 @@ export const MAIN_APP_COMPONENT_LOADERS = {
   assets: () => import('../features/assets/AssetBrowser.svelte'),
   'asset-detail': () => import('../features/assets/AssetBrowser.svelte'),
   'asset-settings': () => import('../features/assets/AssetManager.svelte'),
-  'channel-manager': () => import('../features/channels/ManagerChannels.svelte'),
+  'delegated-admin': () => import('./DelegatedAdmin.svelte'),
+  'workspace-queue': () => import('../features/support/SupportQueue.svelte'),
+  'workspace-nav-config': () => import('../workspaces/NavigationConfigPage.svelte'),
   'workspace-board': () => import('../features/collections/CollectionBoard.svelte'),
   'workspace-board-config': () => import('../settings/BoardConfigurationPage.svelte'),
   'workspace-backlog': () => import('../features/collections/CollectionBacklog.svelte'),
@@ -55,6 +57,7 @@ export const MAIN_APP_COMPONENT_LOADERS = {
     import('../features/requirements/RequirementCreatePage.svelte'),
   'collection-board': () => import('../features/collections/CollectionBoard.svelte'),
   'collection-board-config': () => import('../settings/BoardConfigurationPage.svelte'),
+  'collection-nav-config': () => import('../workspaces/NavigationConfigPage.svelte'),
   'collection-backlog': () => import('../features/collections/CollectionBacklog.svelte'),
   'collection-list': () => import('../features/collections/CollectionList.svelte'),
   'collection-tree': () => import('../features/collections/CollectionTree.svelte'),
@@ -83,8 +86,6 @@ export const MAIN_APP_COMPONENT_LOADERS = {
   'configuration-set-detail': () => import('../settings/ConfigurationSetDetail.svelte'),
   'workspace-look-and-feel': () => import('../workspaces/WorkspaceLookAndFeel.svelte'),
   'personal-plan': () => import('../features/personal/PlanMyDay.svelte'),
-  logbook: () => import('../features/logbook/Logbook.svelte'),
-  'logbook-document': () => import('../features/logbook/DocumentDetail.svelte'),
   'chat-panel': () => import('../features/chat/ChatPanel.svelte'),
   'terminal-panel': () => import('../features/terminal/TerminalPanel.svelte'),
 };
@@ -129,8 +130,11 @@ export const MAIN_APP_ROUTE_CONFIG = {
         'workspace-settings-source-control',
         'workspace-settings-coding-agents',
         'workspace-settings-issue-sync',
+        'workspace-settings-action-credentials',
         'workspace-settings-recurrence',
         'workspace-settings-templates',
+        'workspace-settings-canned-responses',
+        'workspace-settings-service-levels',
         'workspace-settings-danger',
       ],
       getProps: (currentRoute) => ({
@@ -248,8 +252,8 @@ export const MAIN_APP_ROUTE_CONFIG = {
     }
   ),
   assets: route('Loading Assets...', 'Failed to load Assets', { wrapper: 'surface-full' }),
-  'channel-manager': route('Loading Channels...', 'Failed to load Channels', {
-    wrapper: 'surface-padded',
+  'delegated-admin': route('Loading Delegated Admin...', 'Failed to load Delegated Admin', {
+    wrapper: 'none',
   }),
   'asset-detail': route('Loading Asset...', 'Failed to load Asset', {
     wrapper: 'surface-full',
@@ -266,6 +270,27 @@ export const MAIN_APP_ROUTE_CONFIG = {
     'Failed to load Board Configuration',
     { getProps: workspaceCollectionProps }
   ),
+  'workspace-nav-config': route(
+    'Loading Navigation Settings...',
+    'Failed to load Navigation Settings',
+    {
+      getProps: (currentRoute) => ({
+        workspaceId: Number(currentRoute.params.id),
+        collectionId: currentRoute.params.collectionId
+          ? Number(currentRoute.params.collectionId)
+          : null,
+      }),
+    }
+  ),
+  'workspace-queue': route('Loading Queue...', 'Failed to load Queue', {
+    getProps: (currentRoute) => ({
+      workspaceId: Number(currentRoute.params.id),
+      collectionId: currentRoute.params.collectionId
+        ? Number(currentRoute.params.collectionId)
+        : null,
+      queue: currentRoute.query?.queue || null,
+    }),
+  }),
   'workspace-backlog': route('Loading Backlog View...', 'Failed to load Backlog View', {
     getProps: workspaceCollectionProps,
   }),
@@ -317,6 +342,11 @@ export const MAIN_APP_ROUTE_CONFIG = {
   'collection-board-config': route(
     'Loading Board Configuration...',
     'Failed to load Board Configuration',
+    { getProps: globalCollectionProps }
+  ),
+  'collection-nav-config': route(
+    'Loading Navigation Settings...',
+    'Failed to load Navigation Settings',
     { getProps: globalCollectionProps }
   ),
   'collection-backlog': route('Loading Backlog View...', 'Failed to load Backlog View', {
@@ -454,13 +484,6 @@ export const MAIN_APP_ROUTE_CONFIG = {
   'personal-plan': route('Loading Plan My Day...', 'Failed to load Plan My Day', {
     wrapper: 'surface-full',
   }),
-  logbook: route('Loading Knowledge Base...', 'Failed to load Knowledge Base', {
-    wrapper: 'surface-full',
-  }),
-  'logbook-document': route('Loading Document...', 'Failed to load Document', {
-    wrapper: 'surface-full',
-    getProps: (currentRoute) => ({ documentId: currentRoute.params.documentId }),
-  }),
 };
 
 export const MAIN_APP_TEST_VIEWS = new Set([
@@ -477,6 +500,39 @@ export const MAIN_APP_TEST_VIEWS = new Set([
   'test-set-detail',
 ]);
 
+// Views whose content grows with the document and should end with the app
+// footer. Viewport-filling surfaces (boards, canvases, editors, Svelte Flow
+// designers, and two-panel pages that fill the viewport and scroll one of their
+// own panes) are intentionally absent: the footer wrapper is not viewport tall,
+// so an `h-full` pane inside it collapses to its content height.
+export const MAIN_APP_FOOTER_VIEWS = new Set([
+  'homepage',
+  'workspaces',
+  'workspace-settings',
+  'workspace-list',
+  'collection-list',
+  'collections-edit',
+  'teams-list',
+  'team-detail',
+  'profile',
+  'security',
+  'notifications',
+  'approvals-inbox',
+  'search',
+  'about',
+  'licenses',
+  '404',
+  'workspace-detail',
+  'workspace-overview',
+  'personal-workspace',
+  'workspace-look-and-feel',
+  'workspace-board-config',
+  'collection-board-config',
+  'workspace-nav-config',
+  'collection-nav-config',
+  'asset-settings',
+]);
+
 export const WORKSPACE_SETTINGS_TABS = {
   'workspace-settings-categories': 'categories',
   'workspace-settings-members': 'members',
@@ -484,8 +540,11 @@ export const WORKSPACE_SETTINGS_TABS = {
   'workspace-settings-source-control': 'source-control',
   'workspace-settings-coding-agents': 'coding-agents',
   'workspace-settings-issue-sync': 'issue-sync',
+  'workspace-settings-action-credentials': 'action-credentials',
   'workspace-settings-recurrence': 'recurrence',
   'workspace-settings-templates': 'templates',
+  'workspace-settings-canned-responses': 'canned-responses',
+  'workspace-settings-service-levels': 'service-levels',
   'workspace-settings-danger': 'danger',
 };
 
@@ -524,6 +583,23 @@ export function resolveMainAppRoute(view) {
   return { key: null, config: null };
 }
 
+/** True when the view ends with the app footer. Resolves through matchViews so
+ * settings tabs and similar aliases map to their base route. */
+export function isMainAppFooterView(view) {
+  return MAIN_APP_FOOTER_VIEWS.has(resolveMainAppRoute(view).key);
+}
+
+/**
+ * Whether an item in `workspaceId` belongs to the signed-in user's personal
+ * workspace and therefore uses the personal-task surface. Personal workspaces
+ * are per-owner, so only the current user's id can match. Ids may arrive as
+ * numbers or route strings, hence the string comparison.
+ */
+export function isPersonalTaskWorkspace(workspaceId, personalWorkspaceId) {
+  if (workspaceId == null || personalWorkspaceId == null) return false;
+  return String(workspaceId) === String(personalWorkspaceId);
+}
+
 export function resolveEffectiveMainAppView(currentRoute, personalWorkspaceId) {
   if (currentRoute.view !== 'item-detail') return currentRoute.view;
 
@@ -531,7 +607,7 @@ export function resolveEffectiveMainAppView(currentRoute, personalWorkspaceId) {
     ? personalWorkspaceId
     : Number.parseInt(currentRoute.params?.id, 10);
 
-  return personalWorkspaceId && workspaceId === personalWorkspaceId
+  return isPersonalTaskWorkspace(workspaceId, personalWorkspaceId)
     ? 'personal-task-detail'
     : currentRoute.view;
 }
@@ -552,4 +628,47 @@ export function getMainAppLazyState(lazyComponents, view) {
     config,
     loaderKey,
   };
+}
+
+// Route chunks already prefetched in this session. The dynamic import cache
+// makes a later load() call resolve instantly, so each chunk is only fetched
+// once even if the user hovers the same link repeatedly.
+const prefetchedLoaderKeys = new Set();
+
+/** Fetches a route chunk ahead of navigation without touching the lazy loader
+ * state, so failures stay silent and the pending spinner never appears. */
+export function prefetchMainAppComponent(key) {
+  if (!key || prefetchedLoaderKeys.has(key)) return;
+  const loader = MAIN_APP_COMPONENT_LOADERS[key];
+  if (!loader) return;
+
+  prefetchedLoaderKeys.add(key);
+  Promise.resolve()
+    .then(loader)
+    .catch(() => prefetchedLoaderKeys.delete(key));
+}
+
+/** Prefetches the chunk behind a route view name (hover/focus on a link). */
+export function prefetchMainAppForView(view) {
+  const { key } = resolveMainAppRoute(view);
+  if (key) prefetchMainAppComponent(key);
+}
+
+// Destinations users most often open next; warmed while the browser is idle.
+// Kept small: every entry pulls its route chunk's full static subtree.
+const IDLE_PREFETCH_LOADER_KEYS = [
+  'homepage',
+  'collections-list',
+  'workspaces',
+  'search',
+  'notifications',
+];
+
+/** Prefetches the likely next routes once the browser is idle. Uses
+ * requestIdleCallback, so test environments without it simply skip. */
+export function prefetchIdleMainAppComponents() {
+  if (typeof requestIdleCallback !== 'function') return;
+  requestIdleCallback(() => {
+    for (const key of IDLE_PREFETCH_LOADER_KEYS) prefetchMainAppComponent(key);
+  });
 }

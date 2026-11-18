@@ -1,10 +1,13 @@
 <script>
-  import { Globe, Building2, Calendar, Tag } from '@lucide/svelte';
+  import FormField from '../components/FormField.svelte';
+  import Globe from '@lucide/svelte/icons/globe';
+  import Building2 from '@lucide/svelte/icons/building-2';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import Tag from '@lucide/svelte/icons/tag';
   import Modal from './Modal.svelte';
   import ModalHeader from './ModalHeader.svelte';
   import DialogFooter from './DialogFooter.svelte';
   import Button from '../components/Button.svelte';
-  import Input from '../components/Input.svelte';
   import Select from '../components/Select.svelte';
   import Label from '../components/Label.svelte';
   import { t } from '../stores/i18n.svelte.js';
@@ -194,30 +197,36 @@
 
       <!-- Type -->
       <div>
+        <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-1.5"><Tag class="w-4 h-4 inline-block mr-1" />{t('common.type')}</Label>
         <Select id="iteration-type-select" bind:value={formData.type_id} required options={[{ value: null, label: t('iterations.selectType'), disabled: true }, ...iterationTypes.map(type => ({ value: type.id, label: type.name }))]} />
+        </FormField>
       </div>
 
       <!-- Date Range -->
+      {#snippet startDateLabel()}<Calendar class="w-4 h-4 inline-block mr-1" />{t('common.startDate')}{/snippet}
+      {#snippet endDateLabel()}<Calendar class="w-4 h-4 inline-block mr-1" />{t('common.endDate')}{/snippet}
       <div class="grid grid-cols-2 gap-4">
-        <div>
-          <Label color="default" required class="mb-1.5"><Calendar class="w-4 h-4 inline-block mr-1" />{t('common.startDate')}</Label>
-          <Input
-            id="iteration-start-date-input"
-            type="date"
-            bind:value={formData.start_date}
-            required
-          />
-        </div>
-        <div>
-          <Label color="default" required class="mb-1.5"><Calendar class="w-4 h-4 inline-block mr-1" />{t('common.endDate')}</Label>
-          <Input
-            id="iteration-end-date-input"
-            type="date"
-            bind:value={formData.end_date}
-            required
-          />
-        </div>
+        <TextField
+          labelSnippet={startDateLabel}
+          labelColor="default"
+          labelClass="mb-1.5"
+          id="iteration-start-date-input"
+          dataTestid="iteration-start-date-input"
+          type="date"
+          bind:value={formData.start_date}
+          required
+        />
+        <TextField
+          labelSnippet={endDateLabel}
+          labelColor="default"
+          labelClass="mb-1.5"
+          id="iteration-end-date-input"
+          dataTestid="iteration-end-date-input"
+          type="date"
+          bind:value={formData.end_date}
+          required
+        />
       </div>
 
       <!-- Status -->

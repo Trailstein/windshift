@@ -1,20 +1,19 @@
 <script>
-  import {
-    ArrowLeft,
-    CheckSquare,
-    FileText,
-    Home,
-    KeyRound,
-    List,
-    LogOut,
-    Moon,
-    Palette,
-    Settings,
-    ShieldCheck,
-    Sun,
-    User,
-  } from '@lucide/svelte';
-  import { authStore } from '../stores';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import CheckSquare from '@lucide/svelte/icons/square-check';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Home from '@lucide/svelte/icons/home';
+  import KeyRound from '@lucide/svelte/icons/key-round';
+  import List from '@lucide/svelte/icons/list';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import Moon from '@lucide/svelte/icons/moon';
+  import Palette from '@lucide/svelte/icons/palette';
+  import Settings from '@lucide/svelte/icons/settings';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
+  import Sun from '@lucide/svelte/icons/sun';
+  import User from '@lucide/svelte/icons/user';
+  import { authStore } from '../stores/auth.svelte.js';
   import { portalCustomizationStore as portalStore } from '../stores/portal.svelte.js';
   import {
     portalApprovalsStore,
@@ -23,7 +22,7 @@
   } from '../stores/portalActivity.svelte.js';
   import { portalAuthStore } from '../stores/portalAuth.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
-  import { navigate } from '../router.js';
+  import { navigate, currentRoute } from '../router.js';
   import Input from '../components/Input.svelte';
 
   let isInternalUser = $derived($authStore.isAuthenticated || $portalAuthStore.isInternal);
@@ -88,6 +87,15 @@
     portalDraftsStore.setVisible(false);
     closeMenus();
     if (portalStore.currentSlug) navigate(`/portal/${portalStore.currentSlug}`);
+  }
+
+  // The knowledge-base nav entry appears only when workspace pages are
+  // wired into this portal; Docmost-only portals link out from search.
+  let hasKBPages = $derived(portalStore.knowledgeBasePageSources.length > 0);
+  let isKBRoute = $derived(/\/kb(\/|$)/.test($currentRoute?.path ?? ''));
+
+  function goToKnowledgeBase() {
+    if (portalStore.currentSlug) navigate(`/portal/${portalStore.currentSlug}/kb`);
   }
 
   function goToProfile() {
@@ -193,6 +201,20 @@
           {/if}
         </button>
 
+        {#if hasKBPages}
+          <button
+            type="button"
+            onclick={goToKnowledgeBase}
+            class="hidden sm:inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors"
+            style="color: {shellText}; background-color: {isKBRoute ? shellControl : 'transparent'};"
+            title="Knowledge base"
+            data-testid="portal-kb-nav"
+          >
+            <BookOpen class="w-4 h-4" />
+            <span>Knowledge base</span>
+          </button>
+        {/if}
+
         {#if portalApprovalsStore.pendingCount > 0}
           <button
             type="button"
@@ -243,38 +265,46 @@
               class="absolute top-11 right-0 w-56 rounded-lg border p-1.5 shadow-lg"
               style="background-color: var(--ds-surface-card); border-color: var(--ds-border);"
             >
-              <button type="button" onclick={() => navigate('/')} class="portal-menu-item">
+              <button
+                type="button"
+                onclick={() => navigate('/')}
+                class="portal-menu-item"
+                data-testid="portal-back-to-app"
+              >
                 <ArrowLeft class="w-4 h-4" />
                 <span>{t('portal.backToApp')}</span>
               </button>
-              <button
-                type="button"
-                onclick={() => {
-                  portalStore.showCustomizePanel = true;
-                  portalStore.showMainMenu = false;
-                }}
-                class="portal-menu-item"
-                data-testid="portal-customize-button"
-              >
-                <Palette class="w-4 h-4" />
-                <span>{t('portal.customizeButton')}</span>
-              </button>
-              <button
-                type="button"
-                onclick={() => {
-                  portalStore.toggleTheme();
-                  portalStore.showMainMenu = false;
-                }}
-                class="portal-menu-item"
-              >
-                {#if portalStore.isDarkMode}
-                  <Sun class="w-4 h-4" />
-                  <span>{t('portal.lightMode')}</span>
-                {:else}
-                  <Moon class="w-4 h-4" />
-                  <span>{t('portal.darkMode')}</span>
-                {/if}
-              </button>
+              {#if portalStore.canManage}
+                <button
+                  type="button"
+                  onclick={() => {
+                    portalStore.showCustomizePanel = true;
+                    portalStore.showMainMenu = false;
+                  }}
+                  class="portal-menu-item"
+                  data-testid="portal-customize-button"
+                >
+                  <Palette class="w-4 h-4" />
+                  <span>{t('portal.customizeButton')}</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => {
+                    portalStore.toggleTheme();
+                    portalStore.showMainMenu = false;
+                  }}
+                  class="portal-menu-item"
+                  data-testid="portal-theme-toggle"
+                >
+                  {#if portalStore.isDarkMode}
+                    <Sun class="w-4 h-4" />
+                    <span>{t('portal.lightMode')}</span>
+                  {:else}
+                    <Moon class="w-4 h-4" />
+                    <span>{t('portal.darkMode')}</span>
+                  {/if}
+                </button>
+              {/if}
             </div>
           {/if}
         </div>

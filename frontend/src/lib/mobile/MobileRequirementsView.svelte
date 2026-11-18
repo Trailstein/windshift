@@ -1,8 +1,11 @@
 <script>
   import { onMount } from 'svelte';
-  import { ChevronRight, Command as CommandIcon, Plus, Search } from '@lucide/svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+import CommandIcon from '@lucide/svelte/icons/command';
+import Plus from '@lucide/svelte/icons/plus';
+import Search from '@lucide/svelte/icons/search';
   import { navigate } from '../router.js';
-  import { workspacesStore } from '../stores';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import { canCreateRequirementInAnyWorkspace } from '../features/requirements/requirementFormHelpers.js';
@@ -95,7 +98,7 @@
       class="hdr-btn"
       onclick={() => mobilePalette.open()}
       data-testid="mobile-palette-open"
-      aria-label="Command palette"
+      aria-label={t('mobile.palette.title')}
       type="button"
     >
       <CommandIcon size={20} />

@@ -1,7 +1,7 @@
 <script>
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
-  import { HelpCircle } from '@lucide/svelte';
+  import HelpCircle from '@lucide/svelte/icons/help-circle';
   import { t } from '../../stores/i18n.svelte.js';
 
   let { onclose } = $props();
@@ -36,7 +36,18 @@
       key: 'trigger',
       items: [
         { placeholder: '{{trigger.item_id}}', descKey: 'trigger.itemId' },
-        { placeholder: '{{trigger.workspace_id}}', descKey: 'trigger.workspaceId' }
+        { placeholder: '{{trigger.workspace_id}}', descKey: 'trigger.workspaceId' },
+        { placeholder: '{{trigger.actor_user_id}}', descKey: 'trigger.actorUserId' },
+        { placeholder: '{{trigger.new_<field>}}', descKey: 'trigger.newField' },
+        { placeholder: '{{trigger.<field>}}', descKey: 'trigger.fieldFallback' },
+        { placeholder: '{{trigger.old_<field>}}', descKey: 'trigger.oldField' }
+      ]
+    },
+    {
+      key: 'parent',
+      items: [
+        { placeholder: '{{parent.open_child_count}}', descKey: 'parent.openChildCount' },
+        { placeholder: '{{parent.*}}', descKey: 'parent.any' }
       ]
     }
   ];

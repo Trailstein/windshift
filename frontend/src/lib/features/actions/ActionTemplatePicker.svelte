@@ -1,7 +1,7 @@
 <script>
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
-  import { Sparkles } from '@lucide/svelte';
+  import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
   import { actionTemplates } from '../../api/actions.js';
   import { t } from '../../stores/i18n.svelte.js';
   import Button from '../../components/Button.svelte';
@@ -48,7 +48,7 @@
 <Modal isOpen={true} onclose={onclose} maxWidth="max-w-2xl">
   <ModalHeader
     title={t('actions.templates.pickTitle', 'Choose an action template')}
-    icon={Sparkles}
+    icon={IconMessageChatbot}
     onClose={onclose}
   />
   <div class="p-6">
@@ -60,7 +60,7 @@
       <div class="state">{t('actions.templates.empty', 'No templates available.')}</div>
     {:else}
       <p class="text-sm mb-4" style="color: var(--ds-text-subtle);">
-        {t('actions.templates.help', 'Apply a shipped automation blueprint to this workspace. Each apply creates a new action you can edit afterwards.')}
+        {t('actions.templates.help', 'Apply a blueprint to this workspace. Each apply creates a new action you can edit.')}
       </p>
       <div class="template-list">
         {#each templates as tmpl (tmpl.key)}

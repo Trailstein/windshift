@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
+	"windshift/internal/blobstore"
 	"windshift/internal/database"
 	"windshift/internal/fileserve"
 	"windshift/internal/markdown"
@@ -53,22 +55,70 @@ func rewritePublicAttachmentURLs(content, slug string) string {
 	)
 }
 
-// PublicBoardHandler serves read-only public board views
+// PublicBoardHandler serves read-only public board views.
 type PublicBoardHandler struct {
 	db                database.Database
 	permissionService *services.PermissionService
 	publicBoardScope  *services.PublicBoardScopeService
-	attachmentPath    string
+	storage           *blobstore.Store
+	availability      services.PublicBoardAvailability
+}
+
+type portalBoardContextKey struct{}
+type portalBoardContext struct {
+	CollectionID     int
+	AttachmentPrefix string
+}
+
+type publicBoardSource struct {
+	ID                                  int
+	Name, Description, Query, UpdatedAt string
+	Swimlanes                           bool
+}
+
+func (h *PublicBoardHandler) boardSource(r *http.Request) (*publicBoardSource, error) {
+	where, value := `public_slug = ? AND is_public = true AND public_slug IS NOT NULL`, any(r.PathValue("slug"))
+	if placement, ok := r.Context().Value(portalBoardContextKey{}).(portalBoardContext); ok {
+		where, value = `id = ? AND board_enabled = true`, placement.CollectionID
+	}
+	var source publicBoardSource
+	err := h.db.QueryRowContext(r.Context(), `SELECT id, name, COALESCE(description, ''), COALESCE(ql_query, ''), public_milestone_swimlanes, updated_at FROM collections WHERE `+where+` AND is_private = false AND public_revoked_at IS NULL`, value).
+		Scan(&source.ID, &source.Name, &source.Description, &source.Query, &source.Swimlanes, &source.UpdatedAt)
+	return &source, err
+}
+
+func rewriteBoardAttachmentURLs(r *http.Request, content, slug string) string {
+	if placement, ok := r.Context().Value(portalBoardContextKey{}).(portalBoardContext); ok {
+		content = strings.ReplaceAll(content, requestContextPrefix(r)+"/api/attachments/", placement.AttachmentPrefix)
+		return strings.ReplaceAll(content, "/api/attachments/", placement.AttachmentPrefix)
+	}
+	return rewritePublicAttachmentURLs(content, slug)
 }
 
 // NewPublicBoardHandler creates a new PublicBoardHandler
-func NewPublicBoardHandler(db database.Database, permissionService *services.PermissionService, attachmentPath string) *PublicBoardHandler {
-	return &PublicBoardHandler{
+func NewPublicBoardHandler(db database.Database, permissionService *services.PermissionService, storage *blobstore.Store, availability ...services.PublicBoardAvailability) *PublicBoardHandler {
+	h := &PublicBoardHandler{
 		db:                db,
 		permissionService: permissionService,
 		publicBoardScope:  services.NewPublicBoardScopeService(db, permissionService),
-		attachmentPath:    attachmentPath,
+		storage:           storage,
 	}
+	if len(availability) > 0 {
+		h.availability = availability[0]
+	}
+	return h
+}
+
+func (h *PublicBoardHandler) available(w http.ResponseWriter, r *http.Request) bool {
+	if h.availability != nil && !h.availability.PublicBoardsEnabled() {
+		respondNotFound(w, r, "board")
+		return false
+	}
+	return true
+}
+
+func (h *PublicBoardHandler) SetAvailability(availability services.PublicBoardAvailability) {
+	h.availability = availability
 }
 
 func isPublicBoardScopeError(err error) bool {
@@ -86,10 +136,19 @@ type publicBoardCard struct {
 	AssigneeName   string        `json:"assignee_name,omitempty"`
 	AssigneeAvatar string        `json:"assignee_avatar,omitempty"`
 	Labels         []publicLabel `json:"labels,omitempty"`
+	MilestoneIDs   []int         `json:"milestone_ids,omitempty"`
 	DueDate        string        `json:"due_date,omitempty"`
 	StatusName     string        `json:"status_name,omitempty"`
 	ItemTypeName   string        `json:"item_type_name,omitempty"`
 	StoryPoints    *float64      `json:"story_points,omitempty"`
+}
+
+type publicMilestone struct {
+	ID            int    `json:"id"`
+	Name          string `json:"name"`
+	TargetDate    string `json:"target_date,omitempty"`
+	Status        string `json:"status,omitempty"`
+	CategoryColor string `json:"category_color,omitempty"`
 }
 
 type publicLabel struct {
@@ -111,12 +170,16 @@ type publicBoardResponse struct {
 	} `json:"collection"`
 	Columns     []publicColumn      `json:"columns"`
 	CardFields  []models.ListColumn `json:"card_fields,omitempty"`
+	Swimlanes   bool                `json:"swimlanes"`
+	Milestones  []publicMilestone   `json:"milestones,omitempty"`
 	TotalItems  int                 `json:"total_items"`
 	LoadedItems int                 `json:"loaded_items"`
 	Truncated   bool                `json:"truncated"`
 	ItemLimit   int                 `json:"item_limit"`
 	UpdatedAt   string              `json:"updated_at"`
 }
+
+type PublicBoardResponse = publicBoardResponse
 
 type publicComment struct {
 	AuthorName   string `json:"author_name"`
@@ -148,8 +211,13 @@ type publicItemDetail struct {
 	CreatedAt       string          `json:"created_at"`
 }
 
+type PublicBoardItemResponse = publicItemDetail
+
 // GetPublicBoardItem serves a single item detail for a public collection
 func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.Request) {
+	if !h.available(w, r) {
+		return
+	}
 	slug := r.PathValue("slug")
 	key := r.PathValue("key")
 	if slug == "" || key == "" {
@@ -171,11 +239,7 @@ func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.R
 	}
 
 	// Validate slug → public collection
-	var collectionID int
-	err = h.db.QueryRow(`
-		SELECT id FROM collections
-		WHERE public_slug = ? AND is_public = true AND public_slug IS NOT NULL
-	`, slug).Scan(&collectionID)
+	source, err := h.boardSource(r)
 	if errors.Is(err, sql.ErrNoRows) {
 		respondNotFound(w, r, "board")
 		return
@@ -184,6 +248,7 @@ func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.R
 		respondInternalError(w, r, err)
 		return
 	}
+	collectionID := source.ID
 
 	publicItem, err := repository.NewItemRepository(h.db).FindPublicItemByKeyAndNumber(workspaceKey, itemNumber)
 	if err != nil {
@@ -214,14 +279,14 @@ func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.R
 	labels := h.loadSingleItemLabels(itemID)
 
 	// Load public comments (non-private only)
-	comments, err := h.loadPublicComments(itemID, slug)
+	comments, err := h.loadPublicComments(itemID, slug, r)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
 	}
 
 	// Rewrite attachment URLs for public access
-	description = rewritePublicAttachmentURLs(description, slug)
+	description = rewriteBoardAttachmentURLs(r, description, slug)
 	descriptionHTML, err := markdown.Render(description)
 	if err != nil {
 		respondInternalError(w, r, fmt.Errorf("render public item description: %w", err))
@@ -262,20 +327,16 @@ func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.R
 
 // GetPublicBoard serves a read-only board view for a public collection
 func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Request) {
+	if !h.available(w, r) {
+		return
+	}
 	slug := r.PathValue("slug")
 	if slug == "" {
 		respondNotFound(w, r, "board")
 		return
 	}
 
-	// Look up collection by public_slug where is_public = true
-	var collectionID int
-	var collectionName, collectionDescription, qlQuery, updatedAt string
-	err := h.db.QueryRow(`
-		SELECT id, name, COALESCE(description, ''), COALESCE(ql_query, ''), updated_at
-		FROM collections
-		WHERE public_slug = ? AND is_public = true AND public_slug IS NOT NULL
-	`, slug).Scan(&collectionID, &collectionName, &collectionDescription, &qlQuery, &updatedAt)
+	source, err := h.boardSource(r)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		respondNotFound(w, r, "board")
@@ -285,6 +346,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 		respondInternalError(w, r, err)
 		return
 	}
+	collectionID, collectionName, collectionDescription, updatedAt, publicMilestoneSwimlanes := source.ID, source.Name, source.Description, source.UpdatedAt, source.Swimlanes
 
 	// Load board configuration for this collection
 	var boardConfigID int
@@ -301,12 +363,6 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		// No explicit board config — build default columns from status categories
-		columns, err = h.buildDefaultColumns()
-		if err != nil {
-			respondInternalError(w, r, err)
-			return
-		}
 		backlogStatusSet = make(map[int]bool)
 	case err != nil:
 		respondInternalError(w, r, err)
@@ -336,6 +392,15 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	// Settings-only configurations still use default columns.
+	if len(columns) == 0 {
+		columns, err = h.buildDefaultColumns()
+		if err != nil {
+			respondInternalError(w, r, err)
+			return
+		}
+	}
+
 	// Build status-to-column mapping
 	statusToColumn := make(map[int]int) // statusID -> column index
 	for i, col := range columns {
@@ -357,7 +422,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 	}
 	if len(scopedWorkspaceIDs) == 0 {
 		// No workspaces, return empty board
-		resp := h.buildEmptyResponse(collectionName, collectionDescription, columns, cardFields, updatedAt)
+		resp := h.buildEmptyResponse(collectionName, collectionDescription, columns, cardFields, updatedAt, publicMilestoneSwimlanes)
 		respondJSONOK(w, resp)
 		return
 	}
@@ -378,6 +443,56 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 
 	// Load labels for all items
 	itemLabels := h.loadItemLabels(items)
+
+	// Public milestone lanes are opt-in. Only load and expose milestone data
+	// when the owner enabled them, so flat public boards keep the minimal
+	// projection.
+	var publicMilestones []publicMilestone
+	itemMilestoneIDs := make(map[int][]int)
+	if publicMilestoneSwimlanes {
+		if err := repository.NewMilestoneAttachRepository(h.db).LoadForItems(items); err != nil {
+			respondInternalError(w, r, err)
+			return
+		}
+		byID := make(map[int]publicMilestone)
+		for _, item := range items {
+			if len(item.Milestones) == 0 {
+				continue
+			}
+			ids := make([]int, 0, len(item.Milestones))
+			for _, milestone := range item.Milestones {
+				ids = append(ids, milestone.ID)
+				pm := publicMilestone{
+					ID:            milestone.ID,
+					Name:          milestone.Name,
+					Status:        milestone.Status,
+					CategoryColor: milestone.CategoryColor,
+				}
+				if milestone.TargetDate != nil {
+					pm.TargetDate = *milestone.TargetDate
+				}
+				byID[milestone.ID] = pm
+			}
+			itemMilestoneIDs[item.ID] = ids
+		}
+		publicMilestones = make([]publicMilestone, 0, len(byID))
+		for _, milestone := range byID {
+			publicMilestones = append(publicMilestones, milestone)
+		}
+		sort.Slice(publicMilestones, func(i, j int) bool {
+			a, b := publicMilestones[i], publicMilestones[j]
+			if (a.TargetDate == "") != (b.TargetDate == "") {
+				return b.TargetDate == ""
+			}
+			if a.TargetDate != b.TargetDate {
+				return a.TargetDate < b.TargetDate
+			}
+			if a.Name != b.Name {
+				return a.Name < b.Name
+			}
+			return a.ID < b.ID
+		})
+	}
 
 	// Build response columns with grouped items
 	responseColumns := make([]publicColumn, len(columns))
@@ -415,6 +530,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 			StatusName:     item.StatusName,
 			ItemTypeName:   item.ItemTypeName,
 			StoryPoints:    item.StoryPoints,
+			MilestoneIDs:   itemMilestoneIDs[item.ID],
 		}
 
 		if item.DueDate != nil {
@@ -432,6 +548,8 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 	resp := publicBoardResponse{
 		Columns:     responseColumns,
 		CardFields:  cardFields,
+		Swimlanes:   publicMilestoneSwimlanes,
+		Milestones:  publicMilestones,
 		TotalItems:  totalItems,
 		LoadedItems: len(items),
 		Truncated:   totalItems > len(items),
@@ -618,9 +736,10 @@ func (h *PublicBoardHandler) loadItemLabels(items []models.Item) map[int][]publi
 	return result
 }
 
-func (h *PublicBoardHandler) buildEmptyResponse(name, desc string, columns []boardColumnInfo, cardFields []models.ListColumn, updatedAt string) publicBoardResponse {
+func (h *PublicBoardHandler) buildEmptyResponse(name, desc string, columns []boardColumnInfo, cardFields []models.ListColumn, updatedAt string, swimlanes bool) publicBoardResponse {
 	resp := publicBoardResponse{
 		CardFields: cardFields,
+		Swimlanes:  swimlanes,
 		ItemLimit:  publicBoardItemLimit,
 		UpdatedAt:  updatedAt,
 	}
@@ -663,7 +782,7 @@ func (h *PublicBoardHandler) loadSingleItemLabels(itemID int) []publicLabel {
 	return labels
 }
 
-func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string) ([]publicComment, error) {
+func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string, requests ...*http.Request) ([]publicComment, error) {
 	rows, err := h.db.Query(`
 		SELECT COALESCE(u.first_name || ' ' || u.last_name, pc.name, 'Unknown'),
 		       COALESCE(u.avatar_url, ''),
@@ -685,7 +804,11 @@ func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string) ([]publ
 		if err := rows.Scan(&c.AuthorName, &c.AuthorAvatar, &c.Content, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan comment: %w", err)
 		}
-		c.Content = rewritePublicAttachmentURLs(c.Content, slug)
+		if len(requests) > 0 {
+			c.Content = rewriteBoardAttachmentURLs(requests[0], c.Content, slug)
+		} else {
+			c.Content = rewritePublicAttachmentURLs(c.Content, slug)
+		}
 		comments = append(comments, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -699,6 +822,9 @@ func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string) ([]publ
 
 // DownloadAttachment serves an image attachment for a public board item
 func (h *PublicBoardHandler) DownloadAttachment(w http.ResponseWriter, r *http.Request) {
+	if !h.available(w, r) {
+		return
+	}
 	// Publication and membership are mutable authorization inputs; never cache.
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -716,15 +842,12 @@ func (h *PublicBoardHandler) DownloadAttachment(w http.ResponseWriter, r *http.R
 	}
 
 	// Validate slug → public collection
-	var collectionID int
-	err = h.db.QueryRow(`
-		SELECT id FROM collections
-		WHERE public_slug = ? AND is_public = true AND public_slug IS NOT NULL
-	`, slug).Scan(&collectionID)
+	source, err := h.boardSource(r)
 	if err != nil {
 		respondNotFound(w, r, "attachment")
 		return
 	}
+	collectionID := source.ID
 
 	// Require an item attachment; legacy rows reuse item_id for other entities.
 	var itemID sql.NullInt64
@@ -733,7 +856,7 @@ func (h *PublicBoardHandler) DownloadAttachment(w http.ResponseWriter, r *http.R
 	var fileSize int64
 	err = h.db.QueryRow(`
 		SELECT item_id, COALESCE(entity_type, 'item'), file_path, mime_type, original_filename, file_size
-		FROM attachments WHERE id = ?
+		FROM attachments WHERE id = ? AND is_internal = false
 	`, attachmentID).Scan(&itemID, &entityType, &filePath, &mimeType, &originalFilename, &fileSize)
 	if err != nil {
 		respondNotFound(w, r, "attachment")
@@ -761,8 +884,9 @@ func (h *PublicBoardHandler) DownloadAttachment(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Confine reads to storage root and hide traversal or symlink failures as 404.
-	file, err := fileserve.OpenUnderRoot(h.attachmentPath, filePath)
+	// Read through the configured backend and hide traversal or missing-object
+	// failures as 404.
+	file, err := h.storage.Open(r.Context(), filePath)
 	if err != nil {
 		respondNotFound(w, r, "attachment")
 		return
@@ -770,7 +894,7 @@ func (h *PublicBoardHandler) DownloadAttachment(w http.ResponseWriter, r *http.R
 	defer func() { _ = file.Close() }()
 
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Length", strconv.FormatInt(fileSize, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(file.Size(), 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Disposition", fileserve.ContentDisposition("inline", originalFilename))

@@ -1,16 +1,27 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { useEventListener } from 'runed';
-  import { ChevronLeft, ChevronRight, Calendar, CheckSquare, X, Download, MoreHorizontal } from '@lucide/svelte';
-  import { api, fetchAPI } from '../../api.js';
+  import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import CheckSquare from '@lucide/svelte/icons/square-check';
+  import X from '@lucide/svelte/icons/x';
+  import Download from '@lucide/svelte/icons/download';
+  import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
+  import { items } from '../../api/items.js';
+  import { statuses } from '../../api/workflows.js';
+  import { fetchAPI } from '../../api/core.js';
   import PageHeader from '../../layout/PageHeader.svelte';
   import PersonalTaskDetail from '../personal/PersonalTaskDetail.svelte';
   import DropdownMenu from '../../layout/DropdownMenu.svelte';
   import { exportTasksToICS } from '../../utils/icsExport.js';
-  import { authStore, workspacesStore } from '../../stores';
+  import { authStore } from '../../stores/auth.svelte.js';
+  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { getStatusStyleFromStatuses } from '../../utils/statusColors.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { errorToast, infoToast } from '../../stores/toasts.svelte.js';
+  import { getAppLocale } from '../../stores/appLocale.svelte.js';
+  import { startOfPreferredWeek } from '../../stores/calendar.svelte.js';
+  import { infoToast, surfaceError } from '../../stores/toasts.svelte.js';
   import { navigate } from '../../router.js';
   import { publicBaseURL } from '../../runtime/contextPath.js';
   import { dateOnlyKey, formatDate, formatDateOnly, formatDateWithOptions } from '../../utils/dateFormatter.js';
@@ -21,8 +32,10 @@
 
   // Get current date and week
   let currentDate = $state(new Date());
-  let currentWeekStart = $state(new Date());
-  let weekDays = $state([]);
+  let currentWeekStart = $derived(startOfPreferredWeek(currentDate, getAppLocale()));
+  let ready = $state(false);
+  let scheduledRequest = 0;
+  let weekDays = $derived(generateWeekDays(currentWeekStart));
   let workItems = $state({}); // Store scheduled work items for each day
   let showTasksSidebar = $state(false);
   let assignedWorkItems = $state([]); // Real work items assigned to user
@@ -136,7 +149,7 @@
 
       // Load items from TWO sources:
       // 1. Items assigned to user (from any workspace)
-      const assignedResponse = await api.items.getAll({
+      const assignedResponse = await items.getAll({
         assignee_id: user.id,
         limit: 50
       });
@@ -145,7 +158,7 @@
       // 2. Items from personal workspace (regardless of assignee)
       let personalItems = [];
       if (workspace && workspace.id) {
-        const personalResponse = await api.items.getAll({
+        const personalResponse = await items.getAll({
           workspace_id: workspace.id,
           limit: 50
         });
@@ -160,20 +173,22 @@
       assignedWorkItems = Array.from(itemMap.values());
 
       // Load available statuses
-      const statusResponse = await api.statuses.getAll();
+      const statusResponse = await statuses.getAll();
       availableStatuses = statusResponse || [];
     } catch (error) {
-      console.error('Failed to load work items:', error);
+      surfaceError(error, { context: 'loadAssignedWorkItems' });
       assignedWorkItems = [];
       availableStatuses = [];
     }
   }
 
-  // Check if item is from personal workspace (should be checkbox)
+  // Check if item is from personal workspace (should be checkbox).
+  // Compare against the actual personal workspace id — name matching breaks
+  // for renamed personal workspaces and shared workspaces named "Personal …"
+  // (WI-1385).
   function isPersonalWorkspaceItem(item) {
-    return item.workspace_name === "User's Todo List" ||
-           item.workspace_name?.toLowerCase().includes('personal') ||
-           item.workspace_name?.toLowerCase().includes('todo');
+    const workspace = $workspacesStore.personalWorkspace;
+    return item.workspace_id != null && workspace?.id != null && item.workspace_id === workspace.id;
   }
 
   // Personal task helpers (same as TodoList)
@@ -212,14 +227,14 @@
         workItems = { ...workItems };
       }
     } catch (error) {
-      console.error('Failed to toggle personal task:', error);
+      surfaceError(error, { context: 'togglePersonalTask' });
     }
   }
 
   // Update work item status
   async function updateWorkItemStatus(item, newStatusId) {
     try {
-      await api.items.transition(item.id, newStatusId);
+      await items.transition(item.id, newStatusId);
 
       // Update local state
       const index = assignedWorkItems.findIndex(i => i.id === item.id);
@@ -228,7 +243,7 @@
         assignedWorkItems = [...assignedWorkItems];
       }
     } catch (error) {
-      console.error('Failed to update work item status:', error);
+      surfaceError(error, { context: 'updateWorkItemStatus' });
     }
   }
 
@@ -276,14 +291,6 @@
     return tasks.sort((a, b) => a.date - b.date);
   })());
 
-  // Calculate week start (Monday)
-  function getWeekStart(date) {
-    const d = new Date(date);
-    const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Adjust for Monday start
-    return new Date(d.setDate(diff));
-  }
-
   // Generate week days array
   function generateWeekDays(weekStart) {
     const days = [];
@@ -293,9 +300,9 @@
       days.push({
         date: new Date(date),
         dayName: formatDateWithOptions(date, { weekday: 'short' }),
-        dayNumber: date.getDate(),
+        dayNumber: formatDateWithOptions(date, { day: 'numeric' }),
         isToday: isToday(date),
-        isCurrentMonth: date.getMonth() === currentDate.getMonth(),
+        isCurrentMonth: formatDateWithOptions(date, { year: 'numeric', month: 'numeric' }) === formatDateWithOptions(currentDate, { year: 'numeric', month: 'numeric' }),
         dateKey: formatDateKey(date)
       });
     }
@@ -331,16 +338,11 @@
   function navigateWeek(direction) {
     const newWeekStart = new Date(currentWeekStart);
     newWeekStart.setDate(currentWeekStart.getDate() + (direction * 7));
-    currentWeekStart = newWeekStart;
-    weekDays = generateWeekDays(currentWeekStart);
-    loadScheduledItems();
+    currentDate = newWeekStart;
   }
 
   function goToToday() {
     currentDate = new Date();
-    currentWeekStart = getWeekStart(currentDate);
-    weekDays = generateWeekDays(currentWeekStart);
-    loadScheduledItems();
   }
 
   // Create a new task in the calendar
@@ -366,7 +368,7 @@
         assignee_id: user.id
       };
 
-      const newItem = await api.items.create(itemData);
+      const newItem = await items.create(itemData);
 
       // Schedule it for the selected date with time
       await scheduleItemToCalendar(newItem, dateKey, scheduledTime, DEFAULT_DURATION);
@@ -397,8 +399,10 @@
       // Reload assigned work items to stay in sync
       await loadAssignedWorkItems();
     } catch (error) {
-      console.error('Failed to create calendar task:', error);
-      errorToast(t('time.calendar.failedToCreateTask') + ': ' + error.message);
+      surfaceError(error, {
+        context: 'createCalendarTask',
+        message: t('time.calendar.failedToCreateTask') + ': ' + error.message,
+      });
     }
   }
 
@@ -420,7 +424,7 @@
           const { scheduledDate, scheduledTime, durationMinutes, ...originalItem } = workItem;
           assignedWorkItems = [...assignedWorkItems, originalItem];
         } catch (error) {
-          console.error('Failed to unschedule item:', error);
+          surfaceError(error, { context: 'unscheduleItem' });
         }
       }
     }
@@ -498,6 +502,7 @@
   }
 
   async function loadScheduledItems() {
+    const request = ++scheduledRequest;
     try {
       const user = authStore.currentUser;
       if (!user || !user.id) {
@@ -506,9 +511,12 @@
       }
 
       const startDate = formatDateKey(new Date(currentWeekStart));
-      const endDate = formatDateKey(new Date(currentWeekStart.getTime() + 6 * 24 * 60 * 60 * 1000));
+      const end = new Date(currentWeekStart);
+      end.setDate(end.getDate() + 6);
+      const endDate = formatDateKey(end);
 
       const scheduledData = await fetchAPI(`/calendar/scheduled-items?user_id=${user.id}&start_date=${startDate}&end_date=${endDate}`);
+      if (request !== scheduledRequest || authStore.currentUser?.id !== user.id || startDate !== formatDateKey(currentWeekStart)) return;
 
       // Transform scheduled data back into workItems format
       workItems = {};
@@ -539,7 +547,7 @@
       assignedWorkItems = assignedWorkItems.filter(item => !scheduledItemIds.has(item.id));
 
     } catch (error) {
-      console.error('Failed to load scheduled items:', error);
+      surfaceError(error, { context: 'loadScheduledItems' });
     }
   }
 
@@ -613,7 +621,7 @@
         try {
           await updateItemSchedule(item.id, dateKey, item.scheduledTime, item.durationMinutes);
         } catch (error) {
-          console.error('Failed to save resize:', error);
+          surfaceError(error, { context: 'saveResize' });
         }
       }
     }
@@ -689,17 +697,19 @@
   }
 
   onMount(async () => {
-    currentWeekStart = getWeekStart(currentDate);
-    weekDays = generateWeekDays(currentWeekStart);
-
     // Load personal workspace for task creation
     await workspacesStore.loadPersonalWorkspace();
 
     // Load real work items first
     await loadAssignedWorkItems();
 
-    // Load scheduled items from database
-    await loadScheduledItems();
+    ready = true;
+  });
+
+  $effect(() => {
+    if (!ready) return;
+    void currentWeekStart;
+    untrack(() => loadScheduledItems());
   });
 </script>
 
@@ -926,7 +936,7 @@
           {#each weekDays as day}
             <div class="flex flex-col">
               <!-- Day Header -->
-              <div class="p-2 text-center border-b mb-2" style="border-color: var(--ds-border);">
+              <div class="p-2 text-center border-b mb-2" data-testid="calendar-day-header" data-date={day.dateKey} style="border-color: var(--ds-border);">
                 <span class="text-xs font-medium" style="color: var(--ds-text-subtle);">{day.dayName}</span>
                 <span class="block text-lg font-bold" style="color: {day.isToday ? 'var(--ds-accent-orange)' : 'var(--ds-text)'};">
                   {day.dayNumber}
@@ -1007,7 +1017,7 @@
                       }
                     }
                   } catch (error) {
-                    console.error('Failed to drop item:', error);
+                    surfaceError(error, { context: 'dropItem' });
                   }
                 }}
               >

@@ -1,6 +1,9 @@
 <script>
+  import FormField from '../../components/FormField.svelte';
   import { onMount } from 'svelte';
-  import { api } from '../../api.js';
+  import { configurationSets, itemTypes as itemTypesApi } from '../../api/configuration.js';
+  import { requestTypes } from '../../api/channels.js';
+  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import Modal from '../../dialogs/Modal.svelte';
@@ -35,12 +38,12 @@
 
   onMount(async () => {
     try {
-      const [allWorkspaces, allConfigSets] = await Promise.all([
-        api.workspaces.getAll(),
-        api.configurationSets.getAll(),
+      const [allConfigSets] = await Promise.all([
+        configurationSets.getAll(),
       ]);
+      const allWorkspaces = await workspacesStore.load();
       configSets = allConfigSets?.configuration_sets || [];
-      availableWorkspaces = allWorkspaces;
+      availableWorkspaces = allWorkspaces || [];
     } catch (err) {
       console.error('Failed to load workspaces:', err);
     }
@@ -74,7 +77,7 @@
     }
     const filters = configSetId ? { configuration_set_id: configSetId } : {};
     const requestedWsId = wsId;
-    api.itemTypes.getAll(filters).then(types => {
+    itemTypesApi.getAll(filters).then(types => {
       // Out-of-order responses: if workspace_id changed while the request was
       // in flight, drop this result so a slower earlier fetch can't clobber a
       // faster later one.
@@ -101,7 +104,7 @@
     try {
       submitting = true;
       await onPrepare(formData.workspace_id);
-      await api.requestTypes.create(channelId, {
+      await requestTypes.create(channelId, {
         name: formData.name.trim(),
         description: formData.description.trim(),
         icon: formData.icon,
@@ -155,6 +158,7 @@
       </div>
 
       <div>
+        <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-2">{t('channel.targetWorkspace')}</Label>
         <BasePicker
           id="form-workspace"
@@ -165,12 +169,14 @@
           getLabel={(item) => item.name}
           optionTestid={(option) => `form-workspace-${option.value}`}
         />
+        </FormField>
         <DescriptionText>
           Every response to this form creates a work item in this workspace.
         </DescriptionText>
       </div>
 
       <div>
+        <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-2">{t('forms.createsItemType')}</Label>
         <BasePicker
           id="form-item-type"
@@ -182,6 +188,7 @@
           optionTestid={(option) => `form-item-type-${option.value}`}
           disabled={!formData.workspace_id}
         />
+        </FormField>
         {#if !formData.workspace_id}
           <DescriptionText>
             {t('channel.selectWorkspaceFirst')}

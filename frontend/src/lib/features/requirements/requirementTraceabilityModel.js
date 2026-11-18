@@ -1,13 +1,14 @@
 import { pageToPagePeerDirection } from './requirementLinkLabels.js';
 
 /**
- * @param {{ outgoing?: unknown[], incoming?: unknown[] } | null | undefined} resp
- * @returns {Record<string, unknown>[]}
+ * @param {{ outgoing?: Record<string, any>[], incoming?: Record<string, any>[] } | null | undefined} resp
+ * @returns {Record<string, any>[]}
  */
 export function mergePageLinks(resp) {
   const outgoing = Array.isArray(resp?.outgoing) ? resp.outgoing : [];
   const incoming = Array.isArray(resp?.incoming) ? resp.incoming : [];
   const seen = new Set();
+  /** @type {Record<string, any>[]} */
   const merged = [];
   for (const link of [...incoming, ...outgoing]) {
     if (link && link.id != null && !seen.has(link.id)) {
@@ -19,7 +20,8 @@ export function mergePageLinks(resp) {
 }
 
 /**
- * @param {Record<string, unknown>[]} linkTypes
+ * @param {Array<{ id?: number, builtin_key?: string, name?: string }>} linkTypes
+ * @returns {{ pageLinkTypeId: number | null, testsLinkTypeId: number | null, relatesToLinkTypeId: number | null, implementsLinkTypeId: number | null, specifiesLinkTypeId: number | null, itemLinkTypeId: number | null }}
  */
 export function resolveLinkTypeIds(linkTypes) {
   const findId = (predicate) => linkTypes.find(predicate)?.id ?? null;
@@ -42,7 +44,7 @@ export function resolveLinkTypeIds(linkTypes) {
 }
 
 /**
- * @param {Record<string, unknown>} link
+ * @param {Record<string, any>} link
  * @param {number} pageId
  */
 export function linkedEntity(link, pageId) {
@@ -80,7 +82,7 @@ export function linkedEntity(link, pageId) {
 }
 
 /**
- * @param {Record<string, unknown>[]} pageLinks
+ * @param {Record<string, any>} link
  * @param {number} pageId
  */
 function peerEntityType(link, pageId) {

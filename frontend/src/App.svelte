@@ -1,23 +1,27 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { currentRoute, initRouter, isMobileRoute, navigate } from './lib/router.js';
-  import { authStore } from './lib/stores';
+  import { authStore } from './lib/stores/auth.svelte.js';
+  import { portalAuthStore } from './lib/stores/portalAuth.svelte.js';
   import { moduleSettings } from './lib/stores/moduleSettings.js';
-  import { api } from './lib/api.js';
-  import { APP_NAME } from './lib/constants.js';
+  import { setup, themes } from './lib/api/admin.js';
   import { themeStore } from './lib/stores/theme.svelte.js';
+  import { brandStore } from './lib/stores/brand.svelte.js';
   import { i18n, SUPPORTED_LOCALES, t } from './lib/stores/i18n.svelte.js';
   import { safeLoginReturnPath } from './lib/utils/loginReturnPath.js';
+  import { consumeOAuthReturnURL } from './lib/utils/oauthReturn.js';
   import { getStartupCopy } from './lib/utils/startupCopy.js';
   import { toMobileUrl } from './lib/mobile/mobileUrls.js';
   import {
     loadAuthenticatedShellUI,
     resetAuthenticatedShellUILoad,
   } from './lib/services/authenticatedShellUI.js';
+  import { installAppShellHandlers } from './lib/services/appShellHandlers.js';
   import BrandedLoader from './lib/components/BrandedLoader.svelte';
   import Button from './lib/components/Button.svelte';
   import LazyRootDialog from './lib/components/LazyRootDialog.svelte';
   import LazyRootView from './lib/components/LazyRootView.svelte';
+  import { activateVirtualAudience } from './lib/virtualization/scrollRestoration';
 
   // Root surfaces are intentionally loaded only after startup has resolved the
   // route/auth boundary. Keep these as direct import() calls so Vite can split
@@ -25,12 +29,13 @@
   const ROOT_VIEW_LOADERS = {
     login: () => import('./lib/dialogs/LoginDialog.svelte'),
     welcome: () => import('./lib/pages/WelcomeAssistant.svelte'),
-    portal: () => import('./lib/layout/Portal.svelte'),
+    portal: () => import('./lib/customer/CustomerPortal.svelte'),
     publicForm: () => import('./lib/features/forms/PublicFormPage.svelte'),
     setPassword: () => import('./lib/pages/SetPassword.svelte'),
     desktop: () => import('./lib/pages/MainApp.svelte'),
+    enrollment: () => import('./lib/pages/Security.svelte'),
     mobile: () => import('./lib/mobile/MobileShell.svelte'),
-    publicBoard: () => import('./lib/pages/PublicBoard.svelte'),
+    publicBoard: () => import('./lib/customer/CustomerBoard.svelte'),
     pagePrint: () => import('./lib/features/pages/PagePrintView.svelte'),
     timeReportPrint: () => import('./lib/features/time/TimeReportPrintView.svelte'),
     testRunSummaryPrint: () => import('./lib/features/testing/TestRunSummaryPrintView.svelte'),
@@ -46,11 +51,15 @@
   let i18nReady = $state(false);
   let authenticatedShellUIReady = $state(false);
   let authenticatedShellUILoading = $state(false);
+  let authenticatedShellUIError = $state(false);
   let authenticatedShellUIAudience = $state(null);
   let authenticatedShellUILoadGeneration = 0;
   let startupAttempt = 0;
   let themeAudience = null;
   let themeLoadGeneration = 0;
+  const enrollmentRequired = $derived(
+    $authStore.isAuthenticated && $authStore.session?.enrollment_required === true
+  );
 
   const BOOTSTRAP_TIMEOUT_MS = 10_000;
   const SLOW_START_MS = 4_000;
@@ -74,6 +83,9 @@
   }
 
   onMount(() => {
+    // Wire the API, service-worker and cross-tab side effects here rather than
+    // in main.js so store, API and router edits stay hot updates.
+    installAppShellHandlers();
     initRouter();
     themeStore.init();
     void initializeApp();
@@ -92,13 +104,27 @@
     }, SLOW_START_MS);
 
     try {
-      // Initialize i18n (loads user's preferred locale)
-      await withBootstrapDeadline(i18n.init());
-      i18nReady = true;
-
-      // Check setup status first
-      await checkSetupStatus();
+      // Load locale, branding, and setup together. Apply startup copy and the
+      // title even if the setup request is still pending or has failed.
+      const [, setupComplete] = await Promise.all([
+        Promise.all([
+          withBootstrapDeadline(i18n.init()),
+          brandStore.load({ timeout: BOOTSTRAP_TIMEOUT_MS }),
+        ]).then(() => {
+          if (attempt !== startupAttempt) return;
+          i18nReady = true;
+          if (typeof document !== 'undefined') {
+            document.title = brandStore.siteTitle;
+          }
+        }),
+        checkSetupStatus(),
+      ]);
       if (attempt !== startupAttempt) return;
+
+      setupCompleted = setupComplete;
+      if (!setupCompleted) {
+        showWelcomeAssistant = true;
+      }
 
       // Only initialize auth if setup is completed. A transport error is not a
       // logout: authStore returns it so the startup UI can offer a retry.
@@ -116,6 +142,12 @@
       if (!setupCompleted) {
         moduleSettings.load();
       } else if ($authStore.isAuthenticated) {
+        // An OAuth callback just landed here: send the user back to the
+        // page that started the flow (replaces the callback redirect entry).
+        const oauthReturn = consumeOAuthReturnURL(window.location.search);
+        if (oauthReturn) {
+          navigate(oauthReturn, { replace: true });
+        }
         // Phone viewport landing on the desktop root → mobile surface. Runs here
         // for SSO returns, reload logins, and existing sessions too.
         maybeRedirectToMobile();
@@ -132,11 +164,12 @@
     }
   }
 
-  async function prepareAuthenticatedShellUI(userId) {
+  async function prepareAuthenticatedShellUI(userId, { force = false } = {}) {
     const audience = `user:${userId ?? 'authenticated'}`;
     if (
+      !force &&
       authenticatedShellUIAudience === audience &&
-      (authenticatedShellUIReady || authenticatedShellUILoading)
+      (authenticatedShellUIReady || authenticatedShellUILoading || authenticatedShellUIError)
     ) {
       return;
     }
@@ -145,13 +178,29 @@
     authenticatedShellUIAudience = audience;
     authenticatedShellUIReady = false;
     authenticatedShellUILoading = true;
-    await loadAuthenticatedShellUI(userId);
+    authenticatedShellUIError = false;
+    // Bound the shell deadline: a stalled request must not leave the desktop
+    // shell on an infinite spinner.
+    const hydrated = await loadAuthenticatedShellUI(userId, {
+      force,
+      timeout: BOOTSTRAP_TIMEOUT_MS,
+    });
 
     if (generation !== authenticatedShellUILoadGeneration) return;
     if (!$authStore.isAuthenticated || authStore.currentUser?.id !== userId) return;
 
     authenticatedShellUILoading = false;
-    authenticatedShellUIReady = true;
+    if (hydrated) {
+      authenticatedShellUIReady = true;
+    } else {
+      // Keep the desktop shell unmounted and offer an in-place retry instead of
+      // silently mounting degraded navigation.
+      authenticatedShellUIError = true;
+    }
+  }
+
+  function retryAuthenticatedShellUI() {
+    void prepareAuthenticatedShellUI(authStore.currentUser?.id, { force: true });
   }
 
   // Show login dialog when setup is completed but user is not authenticated and app is initialized
@@ -175,28 +224,44 @@
 
   // Handle authentication state changes
   $effect(() => {
-    if ($authStore.isAuthenticated && setupCompleted) {
+    activateVirtualAudience($authStore.isAuthenticated ? `user:${$authStore.user?.id}` : 'public');
+  });
+
+  $effect(() => {
+    if ($authStore.isAuthenticated && setupCompleted && !enrollmentRequired) {
+      // Auth can publish before the dialog's async submit finishes and unmount it.
+      untrack(() => { if (showLoginDialog) handleLoginSuccess(); });
       showLoginDialog = false;
       appInitialized = true;
       void prepareAuthenticatedShellUI(authStore.currentUser?.id);
     } else if (
       authenticatedShellUIAudience !== null ||
       authenticatedShellUIReady ||
-      authenticatedShellUILoading
+      authenticatedShellUILoading ||
+      authenticatedShellUIError
     ) {
       authenticatedShellUILoadGeneration += 1;
       authenticatedShellUIAudience = null;
       authenticatedShellUIReady = false;
       authenticatedShellUILoading = false;
+      authenticatedShellUIError = false;
       resetAuthenticatedShellUILoad();
     }
   });
+
+  function handleLoginSuccess() {
+    showLoginDialog = false;
+    const returnTo = safeLoginReturnPath(window.location.search);
+    if (returnTo) navigate(returnTo);
+    else maybeRedirectToMobile();
+  }
 
   // Theme loading follows the authenticated audience rather than only the
   // initial bootstrap. This covers interactive login/logout without delaying
   // shell rendering or requiring a page reload to pick up the active theme.
   $effect(() => {
     if (!appInitialized) return;
+    if (enrollmentRequired) return;
 
     const nextAudience = $authStore.isAuthenticated
       ? `user:${$authStore.currentUser?.id ?? 'authenticated'}`
@@ -214,6 +279,18 @@
       const userLang = authStore.currentUser.language;
       if (SUPPORTED_LOCALES.some(l => l.code === userLang) && i18n.locale !== userLang) {
         i18n.setLocale(userLang);
+      }
+    }
+  });
+
+  // Sync i18n locale with the authenticated portal customer's saved language.
+  // Detection seeds the value on first contact; once set, this keeps the portal
+  // UI in the customer's language across devices.
+  $effect(() => {
+    const customerLang = $portalAuthStore.customer?.language;
+    if ($portalAuthStore.isAuthenticated && !$portalAuthStore.isInternal && customerLang) {
+      if (SUPPORTED_LOCALES.some(l => l.code === customerLang) && i18n.locale !== customerLang) {
+        i18n.setLocale(customerLang);
       }
     }
   });
@@ -246,6 +323,7 @@
   // PWAs already open at /m via the manifest start_url, so this only affects
   // plain browsers.
   function maybeRedirectToMobile() {
+    if (enrollmentRequired) return;
     try {
       if (localStorage.getItem('windshift-prefer-desktop') === 'true') return;
     } catch {
@@ -278,6 +356,7 @@
     'zammad-resolve',
   ]);
   $effect(() => {
+    if (enrollmentRequired) return;
     const route = $currentRoute;
     if (!route.view || isMobileRoute(route.view)) return;
     if (MOBILE_REDIRECT_SKIP_VIEWS.has(route.view)) return;
@@ -300,11 +379,8 @@
     // flag survives backend/DB swaps under the same origin (e.g. dev worktrees
     // behind the vite proxy), making a fresh, unconfigured instance look
     // already set up and silently skipping the setup wizard.
-    const status = await api.setup.getStatus({ timeout: BOOTSTRAP_TIMEOUT_MS });
-    setupCompleted = status.setup_completed;
-    if (!status.setup_completed) {
-      showWelcomeAssistant = true;
-    }
+    const status = await setup.getStatus({ timeout: BOOTSTRAP_TIMEOUT_MS });
+    return status.setup_completed;
   }
 
   async function loadAndApplyTheme(isAuthenticated, generation) {
@@ -326,7 +402,7 @@
     }
 
     try {
-      const activeTheme = await api.themes.getActive({ timeout: BOOTSTRAP_TIMEOUT_MS });
+      const activeTheme = await themes.getActive({ timeout: BOOTSTRAP_TIMEOUT_MS });
       if (generation !== themeLoadGeneration) return;
       // Store the active theme in the theme store
       themeStore.setActiveTheme(activeTheme);
@@ -372,9 +448,9 @@
   {#if startupError}
     <div class="min-h-screen flex items-center justify-center w-full px-6" data-testid="startup-error">
       <div class="text-center max-w-sm">
-        <img src="windshift-3.svg" alt={APP_NAME} width="64" height="64" class="w-16 h-16 mx-auto mb-4 opacity-75" />
+        <img src="windshift-3.svg" alt={brandStore.siteTitle} width="64" height="64" class="w-16 h-16 mx-auto mb-4 opacity-75" />
         <h1 class="text-xl font-semibold mb-2">
-          {getStartupCopy('errors.failedToLoad', i18nReady, t)} Windshift
+          {getStartupCopy('errors.failedToLoad', i18nReady, t)} {brandStore.siteTitle}
         </h1>
         <p class="text-ds-text-subtle mb-5">{getStartupCopy(startupError, i18nReady, t)}</p>
         <Button variant="primary" size="large" class="min-h-11" onclick={() => initializeApp()} dataTestid="startup-retry">
@@ -388,6 +464,10 @@
       label={getStartupCopy('common.loading', i18nReady, t)}
       detail={startupSlow ? getStartupCopy('common.loadingSlow', i18nReady, t) : ''}
     />
+  {:else if enrollmentRequired && appInitialized}
+    <div class="w-full p-6" data-testid="passkey-enrollment">
+      <LazyRootView loader={ROOT_VIEW_LOADERS.enrollment} label="passkey enrollment" />
+    </div>
   <!-- Public board route - no authentication required -->
   {:else if $currentRoute.view === 'public-board'}
     <LazyRootView
@@ -431,6 +511,30 @@
   <!-- Mobile PWA surface (phone-focused shell, bypasses desktop MainApp chrome) -->
   {:else if $authStore.isAuthenticated && appInitialized && isMobileRoute($currentRoute.view)}
     <LazyRootView loader={ROOT_VIEW_LOADERS.mobile} label="mobile workspace" />
+  <!-- Shell capability bootstrap failed: recover in place instead of spinning. -->
+  {:else if $authStore.isAuthenticated && appInitialized && authenticatedShellUIError}
+    <div
+      class="min-h-screen flex items-center justify-center w-full px-6"
+      data-testid="shell-bootstrap-error"
+    >
+      <div class="text-center max-w-sm">
+        <h1 class="text-xl font-semibold mb-2">
+          {getStartupCopy('errors.failedToLoad', i18nReady, t)}
+        </h1>
+        <p class="text-ds-text-subtle mb-5">
+          {getStartupCopy('errors.NETWORK_ERROR', i18nReady, t)}
+        </p>
+        <Button
+          variant="primary"
+          size="large"
+          class="min-h-11"
+          onclick={retryAuthenticatedShellUI}
+          dataTestid="shell-bootstrap-retry"
+        >
+          {getStartupCopy('common.retry', i18nReady, t)}
+        </Button>
+      </div>
+    </div>
   <!-- Mount desktop navigation only after its permission/capability snapshot is stable. -->
   {:else if $authStore.isAuthenticated && appInitialized && !authenticatedShellUIReady}
     <BrandedLoader
@@ -451,8 +555,8 @@
       {:else if showLoginDialog}
         <!-- Login dialog will show, but we can show a minimal background -->
         <div class="text-center">
-          <img src="windshift-3.svg" alt="Windshift" width="64" height="64" class="w-16 h-16 mx-auto mb-4 opacity-50" />
-          <h1 class="text-2xl font-bold text-ds-text-subtlest mb-2">Windshift</h1>
+          <img src="windshift-3.svg" alt={brandStore.siteTitle} width="64" height="64" class="w-16 h-16 mx-auto mb-4 opacity-50" />
+          <h1 class="text-2xl font-bold text-ds-text-subtlest mb-2">{brandStore.siteTitle}</h1>
           <p class="text-ds-text-subtle">{t('footer.platformName')}</p>
         </div>
       {/if}
@@ -475,17 +579,7 @@
     loader={ROOT_VIEW_LOADERS.login}
     label="sign in"
     bind:isOpen={showLoginDialog}
-    componentProps={{
-      onsuccess: () => {
-        showLoginDialog = false;
-        const returnTo = safeLoginReturnPath(window.location.search);
-        if (returnTo) {
-          navigate(returnTo);
-        } else {
-          maybeRedirectToMobile();
-        }
-      },
-    }}
+    componentProps={{ onsuccess: handleLoginSuccess }}
   />
 {/if}
 

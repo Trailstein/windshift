@@ -23,10 +23,15 @@ type CatalogAccess interface {
 	CanViewWorkspace(userID, workspaceID int) (bool, error)
 	CanAdminWorkspace(userID, workspaceID int) (bool, error)
 	HasGlobalPermission(userID int, permission string) (bool, error)
+	// WorkspaceVisibility acquires a request-scoped evaluator so list
+	// endpoints decode the user's permission snapshot once per request
+	// instead of once per candidate workspace.
+	WorkspaceVisibility(userID int) (WorkspaceVisibility, error)
 }
 
 // CatalogReadService owns the authorization and composition shared by API catalog readers.
 type CatalogReadService struct {
+	db             database.Database
 	workspaces     *WorkspaceService
 	workspaceRepo  *repository.WorkspaceRepository
 	workflows      *WorkflowService
@@ -37,14 +42,17 @@ type CatalogReadService struct {
 	templates      *ItemTemplateService
 	activity       *ActivityTracker
 	access         CatalogAccess
+	screens        *ScreenProvisioningService
 }
 
 func NewCatalogReadService(db database.Database, permissions *PermissionService, access CatalogAccess, activity *ActivityTracker) *CatalogReadService {
 	return &CatalogReadService{
+		db:         db,
 		workspaces: NewWorkspaceService(db), workspaceRepo: repository.NewWorkspaceRepository(db),
 		workflows: NewWorkflowService(db), statuses: NewStatusService(db), users: NewUserReadService(db),
 		workspaceUsers: NewWorkspaceUserResolver(db, permissions), labels: NewLabelApplicationService(db),
 		templates: NewItemTemplateService(db), activity: activity, access: access,
+		screens: NewScreenProvisioningService(db),
 	}
 }
 
@@ -53,42 +61,78 @@ type CatalogPageParams struct {
 	Offset int
 	Sort   string
 	Desc   bool
+	Search string
+	// IDs, when set, restricts the page to exactly these resources. Callers
+	// use it to resolve a known id set in one read instead of one read per id.
+	IDs []int
 }
 
 func (s *CatalogReadService) ListWorkspaces(userID int, page CatalogPageParams) ([]models.Workspace, int, error) {
-	candidates, err := s.workspaceRepo.FindAll(userID, false)
+	candidates, err := s.workspaceRepo.ListCandidateStatuses(userID)
 	if err != nil {
 		return nil, 0, err
 	}
-	visible := make([]models.Workspace, 0, len(candidates))
-	for _, workspace := range candidates {
-		allowed, err := s.workspaceVisible(userID, &workspace)
+	// One decoded permission snapshot answers every candidate: request cost
+	// is a single snapshot decode plus map lookups, and only the visible IDs
+	// are handed to the paged query, so the request never materializes every
+	// workspace row.
+	visibility, err := s.access.WorkspaceVisibility(userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	visibleIDs := make([]int, 0, len(candidates))
+	for _, candidate := range candidates {
+		allowed, err := workspaceVisibleWith(visibility, candidate.ID, candidate.Active)
 		if err != nil {
 			return nil, 0, err
 		}
 		if allowed {
-			visible = append(visible, workspace)
+			visibleIDs = append(visibleIDs, candidate.ID)
 		}
 	}
-	slices.SortStableFunc(visible, func(a, b models.Workspace) int {
-		var order int
-		switch page.Sort {
-		case "key":
-			order = strings.Compare(strings.ToLower(a.Key), strings.ToLower(b.Key))
-		case "created_at":
-			order = a.CreatedAt.Compare(b.CreatedAt)
-		default:
-			order = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-		}
-		if page.Desc {
-			order = -order
-		}
-		if order == 0 {
-			order = a.ID - b.ID
-		}
-		return order
+	if len(page.IDs) > 0 {
+		// The caller named the exact set, so return all of it in one page:
+		// ids outside the visible set are dropped and never leak existence.
+		visibleIDs = intersectIDs(visibleIDs, page.IDs)
+		page.Search = ""
+		page.Limit = len(visibleIDs)
+		page.Offset = 0
+	}
+	workspaces, total, err := s.workspaceRepo.FindByIDsPage(repository.WorkspaceIDPageParams{
+		IDs:    visibleIDs,
+		Search: page.Search,
+		Sort:   page.Sort,
+		Desc:   page.Desc,
+		Limit:  page.Limit,
+		Offset: page.Offset,
 	})
-	return pageSlice(visible, page), len(visible), nil
+	if err != nil {
+		return nil, 0, err
+	}
+	restricted, err := s.workspaceRepo.WorkspaceIDsWithViewerAssignments()
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range workspaces {
+		workspaces[i].IsRestricted = restricted[workspaces[i].ID]
+	}
+	return workspaces, total, nil
+}
+
+// intersectIDs returns the available ids that appear in requested, in the
+// available order. Requested ids absent from available are omitted.
+func intersectIDs(available, requested []int) []int {
+	wanted := make(map[int]struct{}, len(requested))
+	for _, id := range requested {
+		wanted[id] = struct{}{}
+	}
+	result := make([]int, 0, len(requested))
+	for _, id := range available {
+		if _, ok := wanted[id]; ok {
+			result = append(result, id)
+		}
+	}
+	return result
 }
 
 func (s *CatalogReadService) ListWorkspaceTemplates(ctx context.Context, userID int) ([]models.WorkspaceTemplateSummary, error) {
@@ -96,9 +140,13 @@ func (s *CatalogReadService) ListWorkspaceTemplates(ctx context.Context, userID 
 	if err != nil {
 		return nil, err
 	}
+	visibility, err := s.access.WorkspaceVisibility(userID)
+	if err != nil {
+		return nil, err
+	}
 	visible := make([]models.WorkspaceTemplateSummary, 0, len(items))
 	for _, item := range items {
-		allowed, err := s.access.CanViewWorkspace(userID, item.ID)
+		allowed, err := visibility.CanView(item.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -259,6 +307,61 @@ func (s *CatalogReadService) GetUser(userID, targetID int) (*models.User, error)
 	return user, nil
 }
 
+// GetUserDisplayBatch returns active users for a bounded id set. Self is
+// returned without user.list; any other id requires it. Forbidden, inactive,
+// and nonexistent ids are omitted identically, and results preserve the
+// caller's request order.
+func (s *CatalogReadService) GetUserDisplayBatch(ctx context.Context, userID int, ids []int) ([]models.User, error) {
+	if len(ids) == 0 {
+		return []models.User{}, nil
+	}
+
+	allowedIDs := ids
+	needsDirectory := false
+	for _, id := range ids {
+		if id != userID {
+			needsDirectory = true
+			break
+		}
+	}
+	if needsDirectory {
+		allowed, err := s.access.HasGlobalPermission(userID, models.PermissionUserList)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			allowedIDs = nil
+			for _, id := range ids {
+				if id == userID {
+					allowedIDs = []int{id}
+					break
+				}
+			}
+		}
+	}
+	if len(allowedIDs) == 0 {
+		return []models.User{}, nil
+	}
+
+	users, err := s.users.ListByIDs(ctx, allowedIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int]models.User, len(users))
+	for _, user := range users {
+		if user.IsActive {
+			byID[user.ID] = user
+		}
+	}
+	result := make([]models.User, 0, len(byID))
+	for _, id := range allowedIDs {
+		if user, ok := byID[id]; ok {
+			result = append(result, user)
+		}
+	}
+	return result, nil
+}
+
 func (s *CatalogReadService) ListLabels(userID, workspaceID int) ([]models.Label, error) {
 	if _, err := s.GetWorkspace(userID, workspaceID); err != nil {
 		return nil, err
@@ -335,10 +438,27 @@ func (s *CatalogReadService) GetItemTemplate(userID, workspaceID, templateID int
 }
 
 func (s *CatalogReadService) workspaceVisible(userID int, workspace *models.Workspace) (bool, error) {
-	if workspace.Active {
-		return s.access.CanViewWorkspace(userID, workspace.ID)
+	return s.workspaceVisibleByID(userID, workspace.ID, workspace.Active)
+}
+
+// workspaceVisibleWith applies the list visibility rule through a
+// request-scoped evaluator: active workspaces need item.view, inactive ones
+// need workspace administration rights (only admins may see deactivated
+// workspaces).
+func workspaceVisibleWith(visibility WorkspaceVisibility, workspaceID int, active bool) (bool, error) {
+	if active {
+		return visibility.CanView(workspaceID)
 	}
-	return s.access.CanAdminWorkspace(userID, workspace.ID)
+	return visibility.CanAdmin(workspaceID)
+}
+
+// workspaceVisibleByID applies the list visibility rule for single-workspace
+// reads, where the per-check snapshot decode is already the request budget.
+func (s *CatalogReadService) workspaceVisibleByID(userID, workspaceID int, active bool) (bool, error) {
+	if active {
+		return s.access.CanViewWorkspace(userID, workspaceID)
+	}
+	return s.access.CanAdminWorkspace(userID, workspaceID)
 }
 
 func (s *CatalogReadService) requireEffectiveItemType(workspaceID, itemTypeID int) error {
@@ -352,6 +472,76 @@ func (s *CatalogReadService) requireEffectiveItemType(workspaceID, itemTypeID in
 		}
 	}
 	return ErrCatalogNotFound
+}
+
+// EffectiveConfigResult is the hydrated effective configuration for a
+// workspace and optional item type: resolved IDs, screens with fields, and
+// config-set priorities. ViewScreen is nil when it resolves to the edit screen.
+type EffectiveConfigResult struct {
+	WorkspaceID       int
+	ConfigSetID       *int
+	ConditionSetID    *int
+	ApprovalSetID     *int
+	CreateScreenID    int
+	EditScreenID      int
+	ViewScreenID      int
+	ItemTypeIDs       []int
+	DefaultItemTypeID *int
+	EditScreen        *models.Screen
+	ViewScreen        *models.Screen
+	Priorities        []models.PriorityDisplay
+}
+
+// GetEffectiveConfig returns the caller-visible effective configuration for a
+// workspace, following the canonical configuration resolution in
+// ConfigurationSetRepository.ResolveEffective.
+func (s *CatalogReadService) GetEffectiveConfig(userID, workspaceID int, itemTypeID *int) (*EffectiveConfigResult, error) {
+	if _, err := s.GetWorkspace(userID, workspaceID); err != nil {
+		return nil, err
+	}
+	resolved, err := repository.NewConfigurationSetRepository(s.db).ResolveEffective(context.Background(), workspaceID, itemTypeID)
+	if err != nil {
+		return nil, catalogReadError(err)
+	}
+
+	result := &EffectiveConfigResult{WorkspaceID: workspaceID, Priorities: []models.PriorityDisplay{}}
+	var createID, editID, viewID *int
+	if resolved != nil && !resolved.IsPersonal {
+		result.ConfigSetID = resolved.ConfigSetID
+		result.ConditionSetID = resolved.ConditionSetID
+		result.ApprovalSetID = resolved.ApprovalSetID
+		result.ItemTypeIDs = resolved.ItemTypeIDs
+		result.DefaultItemTypeID = resolved.DefaultItemTypeID
+		result.Priorities = append(result.Priorities, resolved.Priorities...)
+		createID, editID, viewID = resolved.CreateScreenID, resolved.EditScreenID, resolved.ViewScreenID
+	}
+	if result.ItemTypeIDs == nil {
+		result.ItemTypeIDs = []int{}
+	}
+	result.CreateScreenID = screenIDOrFallback(createID)
+	result.EditScreenID = screenIDOrFallback(editID)
+	result.ViewScreenID = screenIDOrFallback(viewID)
+
+	editScreen, err := s.screens.GetScreen(result.EditScreenID)
+	if err != nil {
+		return nil, err
+	}
+	result.EditScreen = editScreen
+	if result.ViewScreenID != result.EditScreenID {
+		viewScreen, err := s.screens.GetScreen(result.ViewScreenID)
+		if err != nil {
+			return nil, err
+		}
+		result.ViewScreen = viewScreen
+	}
+	return result, nil
+}
+
+func screenIDOrFallback(id *int) int {
+	if id != nil {
+		return *id
+	}
+	return repository.FallbackScreenID
 }
 
 func catalogReadError(err error) error {

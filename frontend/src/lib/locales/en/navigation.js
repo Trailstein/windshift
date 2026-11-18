@@ -20,6 +20,9 @@ export default {
     aiChat: 'AI Chat',
     terminal: 'Terminal',
     admin: 'Admin',
+    delegatedAdmin: 'Delegated Admin',
+    delegatedAdminSubtitle: 'Manage the areas assigned to you',
+    delegatedAdminUnauthorized: 'You do not have access to any delegated administration areas.',
     notifications: 'Notifications',
     profile: 'Profile',
     expand: 'Expand',
@@ -35,6 +38,8 @@ export default {
     loading: 'Loading...',
     retry: 'Retry',
     knowledgeBase: 'Knowledge Base',
+    scrollDownForMore: 'Scroll down to see more',
+    scrollUpForMore: 'Scroll up to see more',
   },
 
   commandPalette: {
@@ -330,6 +335,8 @@ export default {
   },
 
   workspaceDashboard: {
+    loadError: 'Could not load this overview.',
+    chartError: 'Could not load chart counts. Retry to load the complete data.',
     overview: 'Overview', overviewDescription: 'Key metrics and statistics', progress: 'Progress Tracking', progressDescription: 'Charts and timelines', homepage: 'Homepage', loading: 'Loading workspace data…', noSectionsHint: 'Choose Edit to add sections to the workspace homepage',
     customize: 'Customize', doneEditing: 'Done editing', editModeHint: 'Edit mode: add, rename, reorder, or delete sections and widgets', weekOf: 'Week of {date}',
     widgets: {
@@ -337,6 +344,7 @@ export default {
       completionChart: { name: 'Completion Chart', description: 'Items completed during the last four weeks' },
       createdChart: { name: 'Creation Chart', description: 'Items created during the last seven days' },
       milestoneProgress: { name: 'Milestone Progress', description: 'Active milestones and their progress' },
+      storyPointsByAssignee: { name: 'Story Points by Assignee', description: 'Open story points assigned to each member' },
       recentItems: { name: 'Recent Items', description: 'Recently updated items in this workspace' },
       myTasks: { name: 'My Tasks', description: 'Items assigned to you' },
       savedSearch: { name: 'Saved Search', description: 'Work items from a saved collection' },
@@ -344,6 +352,8 @@ export default {
       upcomingDeadlines: { name: 'Upcoming Deadlines', description: 'Items with approaching due dates' },
       iterationTimeline: { name: 'Iteration Timeline', description: 'Current and upcoming iteration schedule' },
       testCoverage: { name: 'Test Coverage', description: 'Requirements covered by test cases' },
+      supportMetrics: { name: 'Support Metrics', description: 'Backlog, first response, resolution, and SLA compliance for customer tickets' },
+      zammadSupportOverview: { name: 'Zammad support overview', description: 'Workspace-wide linked-ticket status and observed changes' },
     },
     customization: {
       widgets: 'Widgets', builtIn: 'Built-in widgets', builtInDescription: 'Core workspace metrics and charts',
@@ -417,7 +427,23 @@ export default {
     dismissOnboarding: 'Dismiss onboarding',
     getStartedMember: 'Here are the workspaces available to you',
     selectWorkspace: 'Select a workspace to get started',
+    browseAllWorkspaces: 'Browse all {count} workspaces',
     noWorkspacesAvailable:
       'No workspaces are available yet. Please contact your administrator to get access to a workspace.',
+  },
+  navConfig: {
+    configureTitle: 'Configure navigation',
+    scopeWorkspace: 'Workspace default — {name}',
+    scopeCollection: 'Collection — {name}',
+    collectionScopeHelp:
+      'These toggles override the workspace default for this collection. Tools and tests follow the workspace setting.',
+    inheritedBadge: 'Following the workspace default — toggle a view to override it.',
+    resetToInherited: 'Reset to workspace default',
+    alwaysVisible: 'Always visible',
+    adminOnlyHint: 'Visible to workspace admins',
+    moduleHint: 'Appears when the test management module is enabled and the viewer can access tests.',
+    defaultViewHint: "The workspace's default view — cannot be disabled",
+    saveError: 'Could not save navigation settings: {error}',
+    loadError: 'Could not load navigation settings: {error}',
   },
 };

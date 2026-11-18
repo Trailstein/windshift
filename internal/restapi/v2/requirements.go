@@ -16,9 +16,11 @@ func registerRequirementRoutes(builder *routeBuilder, deps Deps) {
 	requirements := deps.RequirementApplication
 	builder.Page("/workspaces/{workspace_id}/requirements", AuthAuthenticated, []string{"pages:read"}, listRequirements(requirements))
 	builder.Read("/workspaces/{workspace_id}/requirements/keys", AuthAuthenticated, []string{"pages:read"}, listRequirementKeys(requirements))
+	builder.Read("/workspaces/{workspace_id}/requirements/tree", AuthAuthenticated, []string{"pages:read"}, listRequirementTree(requirements))
 	builder.JSON(http.MethodPost, "/workspaces/{workspace_id}/requirements", http.StatusCreated, false, AuthAuthenticated, []string{"pages:write"}, createRequirement(requirements))
 	builder.Read("/workspaces/{workspace_id}/requirements/{requirement_number}", AuthAuthenticated, []string{"pages:read"}, getRequirement(requirements))
 	builder.JSON(http.MethodPatch, "/workspaces/{workspace_id}/requirements/{requirement_number}", http.StatusOK, true, AuthAuthenticated, []string{"pages:write"}, updateRequirement(requirements))
+	builder.JSON(http.MethodPost, "/workspaces/{workspace_id}/requirements/{requirement_number}/move", http.StatusOK, false, AuthAuthenticated, []string{"pages:write"}, moveRequirement(requirements))
 	builder.Read("/workspaces/{workspace_id}/requirements/{requirement_number}/history", AuthAuthenticated, []string{"pages:read"}, listRequirementHistory(requirements))
 	builder.Read("/workspaces/{workspace_id}/pages/{page_id}/requirement", AuthAuthenticated, []string{"pages:read"}, getPageRequirement(requirements))
 	builder.JSON(http.MethodPost, "/workspaces/{workspace_id}/pages/{page_id}/promote-to-requirement", http.StatusCreated, false, AuthAuthenticated, []string{"pages:write"}, promotePageToRequirement(requirements))
@@ -44,6 +46,12 @@ type promoteRequirementRequest struct {
 	RequirementType string `json:"requirement_type"`
 	Status          string `json:"status"`
 	OwnerID         *int   `json:"owner_id"`
+}
+
+type moveRequirementRequest struct {
+	ParentID      *int `json:"parent_id"`
+	PrevSiblingID *int `json:"prev_sibling_id"`
+	NextSiblingID *int `json:"next_sibling_id"`
 }
 
 func listRequirements(requirements requirementApplication) pageOperation[services.RequirementView] {
@@ -75,6 +83,17 @@ func listRequirementKeys(requirements requirementApplication) readOperation[[]se
 			return nil, err
 		}
 		result, err := requirements.ListKeys(user.ID, workspaceID)
+		return result, requirementError(err)
+	}
+}
+
+func listRequirementTree(requirements requirementApplication) readOperation[[]services.RequirementView] {
+	return func(r *http.Request) ([]services.RequirementView, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return nil, err
+		}
+		result, err := requirements.ListTree(user.ID, workspaceID)
 		return result, requirementError(err)
 	}
 }
@@ -221,6 +240,21 @@ func promotePageToRequirement(requirements requirementApplication) jsonOperation
 	}
 }
 
+func moveRequirement(requirements requirementApplication) jsonOperation[moveRequirementRequest, services.RequirementView] {
+	return func(r *http.Request, input moveRequirementRequest) (services.RequirementView, error) {
+		user, workspaceID, number, err := requirementTarget(r)
+		if err != nil {
+			return services.RequirementView{}, err
+		}
+		view, err := requirements.Move(auditActor(r, user), workspaceID, number, services.MoveRequirementInput{
+			ParentID:      input.ParentID,
+			PrevSiblingID: input.PrevSiblingID,
+			NextSiblingID: input.NextSiblingID,
+		})
+		return derefRequirementView(view), requirementError(err)
+	}
+}
+
 func requirementTarget(r *http.Request) (user *models.User, workspaceID, number int, err error) {
 	user, workspaceID, err = principalAndWorkspace(r)
 	if err != nil {
@@ -281,6 +315,10 @@ func requirementError(err error) error {
 		return newError(http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, services.ErrRequirementTypeInvalid), errors.Is(err, services.ErrRequirementStatusInvalid), errors.Is(err, services.ErrRequirementNoChanges), errors.Is(err, services.ErrPageTitleRequired), errors.Is(err, services.ErrPageMetadataInvalid):
 		return newError(http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, services.ErrRequirementParentNotRequirement), errors.Is(err, services.ErrRequirementMoveIntoSelf), errors.Is(err, services.ErrPageCycle), errors.Is(err, services.ErrPageDepthExceeded), errors.Is(err, services.ErrPageParentMismatch):
+		return newError(http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, services.ErrPageMutationForbidden), errors.Is(err, services.ErrPageParentNotFound):
+		return newError(http.StatusNotFound, "not_found", "Requirement was not found")
 	default:
 		return internalError(err)
 	}

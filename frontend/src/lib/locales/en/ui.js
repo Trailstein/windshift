@@ -6,6 +6,7 @@
 export default {
   pickers: {
     selectStatus: 'Select status',
+    selectTeam: 'Select team',
     // General
     select: 'Select',
     search: 'Search',
@@ -113,6 +114,7 @@ export default {
       dates: 'Date Fields',
       people: 'People',
       workflow: 'Workflow',
+      automation: 'Automation',
       custom: 'Custom Fields',
     },
     fields: {
@@ -128,6 +130,8 @@ export default {
       dueDate: { name: 'Due Date', description: 'When the item is due' },
       startDate: { name: 'Start Date', description: 'When work begins' },
       estimate: { name: 'Estimate', description: 'Estimated effort' },
+      openChildCount: { name: 'Open child count', description: 'Direct children not in a completed status' },
+      openDescendantCount: { name: 'Open descendant count', description: 'Descendants at any depth not in a completed status' },
       labels: { name: 'Labels', description: 'Item labels' },
       sprint: { name: 'Sprint', description: 'Associated sprint' },
       iteration: { name: 'Iteration', description: 'Associated iteration (sprint, release, etc.)' },
@@ -212,6 +216,14 @@ export default {
 
     // Approval Set Picker
     selectApprovalSet: 'Select approval set',
+
+    // Date Picker
+    datePicker: {
+      previousMonth: 'Previous month',
+      nextMonth: 'Next month',
+      openCalendar: 'Open calendar',
+      selectDate: 'Select date...',
+    },
   },
 
   editors: {
@@ -236,7 +248,10 @@ export default {
     numberedList: 'Numbered List',
     insertImage: 'Insert Image',
     userNotFound: 'User not found',
+    multipleUsersMatch: 'Multiple users match',
     insertDiagram: 'Insert diagram',
+    insertPageLink: 'Insert knowledge page link',
+    searchPagesToLink: 'Search pages…',
     diagramEdit: 'Edit diagram',
     diagramOpen: 'Open diagram',
     diagramUntitled: 'Untitled diagram',
@@ -250,6 +265,14 @@ export default {
     mermaidRendering: 'Rendering diagram',
     mermaidParseError: 'Mermaid parse error',
     mermaidEmpty: 'Empty mermaid block',
+    useProvider: 'Edit with {label}',
+    useRichText: 'Use rich text editor',
+    providerActive: '{label} is active',
+    discardProviderChanges: 'Discard unsaved changes?',
+    discardProviderChangesMessage:
+      'Your edits in {label} have not been saved. Switching editors discards them.',
+    discardChanges: 'Discard',
+    providerError: 'The editor plugin reported an error: {message}',
   },
 
   dialogs: {
@@ -434,7 +457,7 @@ export default {
     widthTwoThirds: 'Two-thirds',
     widthFull: 'Full',
     resizeAriaLabel: 'Resize widget',
-    resizeColumnsValue: '{count} of 12 columns',
+    resizeColumnsValue: '{count} of {total} columns',
     rowCount: 'Row count',
     density: 'Density',
     densityComfortable: 'Comfortable',
@@ -449,12 +472,15 @@ export default {
     chart: {
       items: 'items',
       noDataAvailable: 'No data available',
+      otherSlices: 'Other ({count} more)',
     },
     completionChart: {
+      definition: 'First recorded completions by week (UTC). Reopening does not count twice.',
       title: 'Completion Chart',
       emptyMessage: 'No completion data available',
     },
     createdChart: {
+      definition: 'Created in the last seven UTC days, including today.',
       title: 'Created Chart',
       emptyMessage: 'No creation data available',
     },
@@ -543,6 +569,7 @@ export default {
   },
 
   recurrence: {
+    gregorianRuleHint: 'Monthly and yearly recurrence rules use the Gregorian calendar.',
     title: 'Recurrence',
     description: 'Manage recurring task rules',
     frequency: 'Frequency',

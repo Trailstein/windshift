@@ -55,8 +55,8 @@ export default {
     linkIssue: 'Problem verknüpfen',
     linked: 'Verknüpft',
     stepFailedNoIssue: 'Dieser Schritt ist fehlgeschlagen, aber es ist kein Problem verknüpft.',
-    linkExistingItem: 'Vorhandenen Eintrag verknüpfen',
-    searchItemsToLink: 'Einträge zum Verknüpfen suchen...',
+    linkExistingItem: 'Vorhandenen Vorgang verknüpfen',
+    searchItemsToLink: 'Vorgänge zum Verknüpfen suchen...',
     or: 'oder',
     createNewIssue: 'Neues Problem erstellen',
     nextStep: 'Nächster Schritt',
@@ -72,7 +72,7 @@ export default {
     finishConfirmMessage:
       'Sind Sie sicher, dass Sie diese Testausführung beenden möchten? Dadurch wird der Testlauf als abgeschlossen markiert.',
     failedToFinish: 'Testausführung konnte nicht beendet werden. Bitte versuchen Sie es erneut.',
-    unknownItem: 'Unbekannter Eintrag',
+    unknownItem: 'Unbekannter Vorgang',
     addTestCase: 'Testfall hinzufügen',
     editTestCase: 'Testfall bearbeiten',
     deleteTestCaseConfirm:
@@ -223,14 +223,14 @@ export default {
     noWorkItemsMatchFilter: 'Keine Arbeitsaufgaben entsprechen Ihren Filterkriterien.',
     adjustFiltersOrBroader: 'Versuchen Sie, Ihre Filter anzupassen oder Ihre Suche zu erweitern.',
     workItemsCoveredByTests: 'Von Tests abgedeckte Arbeitsaufgaben',
-    itemsWithoutTestCoverage: 'Elemente ohne Testabdeckung',
+    itemsWithoutTestCoverage: 'Vorgänge ohne Testabdeckung',
     selectWorkspacesAndTypes:
-      'Wählen Sie Arbeitsbereiche und Elementtypen aus, die in den Bericht aufgenommen werden sollen',
+      'Wählen Sie Arbeitsbereiche und Vorgangstypen aus, die in den Bericht aufgenommen werden sollen',
     selectWorkspaces: 'Arbeitsbereiche auswählen',
     allWorkspaces: 'Alle Arbeitsbereiche',
-    itemTypes: 'Elementtypen',
-    selectItemTypes: 'Elementtypen auswählen',
-    allItemTypes: 'Alle Elementtypen',
+    itemTypes: 'Vorgangstypen',
+    selectItemTypes: 'Vorgangstypen auswählen',
+    allItemTypes: 'Alle Vorgangstypen',
     testSetsSubtitle: 'Testfälle in ausführbare Pläne organisieren',
     selectMilestone: 'Meilenstein auswählen...',
     setName: 'Plan-Name',
@@ -267,15 +267,15 @@ export default {
     configureRequirementTypes: 'Anforderungstypen konfigurieren',
     noRequirementTypesConfigured: 'Keine Anforderungstypen konfiguriert',
     selectItemTypesForCoverage:
-      'Wählen Sie Elementtypen aus, die für die Abdeckungsberichte verfolgt werden sollen',
-    selectItemTypesForCoverageAnalysis: 'Wählen Sie Elementtypen für die Abdeckungsanalyse aus',
+      'Wählen Sie Vorgangstypen aus, die für die Abdeckungsberichte verfolgt werden sollen',
+    selectItemTypesForCoverageAnalysis: 'Wählen Sie Vorgangstypen für die Abdeckungsanalyse aus',
     selectRequirementTypesForCoverage:
       'Wählen Sie Anforderungstypen für Abdeckungsberichte aus',
     selectRequirementTypesForCoverageAnalysis:
       'Wählen Sie Anforderungstypen für die Abdeckungsanalyse aus',
     legacyCoverageConfigTitle: 'Legacy-Abdeckungskonfiguration für Work Items',
     legacyCoverageConfigDescription:
-      'Dieser Bericht verwendet noch Elementtypen. Wechseln Sie zum Anforderungsregister für konsistente Traceability.',
+      'Dieser Bericht verwendet noch Vorgangstypen. Wechseln Sie zum Anforderungsregister für konsistente Traceability.',
     migrateCoverageToRegistry: 'Zum Anforderungsregister wechseln',
     migrateCoverageConfirmTitle: 'Zum Anforderungsregister wechseln?',
     migrateCoverageConfirmMessage:
@@ -316,7 +316,7 @@ export default {
     noTrendDataForPeriod: 'Keine Trenddaten für diesen Zeitraum',
     noFailuresToShow: 'Keine Fehlschläge vorhanden',
     noRequirementsFound: 'Keine Anforderungen gefunden',
-    noItemsMatchingRequirements: 'Keine Elemente entsprechen den konfigurierten Anforderungstypen',
+    noItemsMatchingRequirements: 'Keine Vorgänge entsprechen den konfigurierten Anforderungstypen',
     // Test Run Detail page
     testResults: 'Test Results',
     resultsSummary: 'Results Summary',

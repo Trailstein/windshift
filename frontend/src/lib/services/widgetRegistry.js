@@ -58,6 +58,18 @@ export const widgetRegistry = [
     defaultWidth: 3,
     maxWidth: 3,
   },
+  {
+    type: 'story-points-by-assignee',
+    name: 'Story Points by Assignee',
+    description: 'Open story points assigned to each member',
+    nameKey: 'workspaceDashboard.widgets.storyPointsByAssignee.name',
+    descriptionKey: 'workspaceDashboard.widgets.storyPointsByAssignee.description',
+    category: widgetCategories.BUILT_IN,
+    icon: 'BarChart3',
+    minWidth: 1,
+    defaultWidth: 2,
+    maxWidth: 3,
+  },
 
   // Additional widgets (list widgets)
   {
@@ -108,6 +120,18 @@ export const widgetRegistry = [
     defaultWidth: 2,
     maxWidth: 3,
   },
+  {
+    type: 'zammad-support-overview',
+    name: 'Zammad support overview',
+    description: 'Current linked-ticket status and recent observed changes',
+    nameKey: 'workspaceDashboard.widgets.zammadSupportOverview.name',
+    descriptionKey: 'workspaceDashboard.widgets.zammadSupportOverview.description',
+    category: widgetCategories.ADDITIONAL,
+    icon: 'TicketCheck',
+    minWidth: 2,
+    defaultWidth: 3,
+    maxWidth: 3,
+  },
 
   // Additional widgets (calendar/timeline widgets)
   {
@@ -144,6 +168,20 @@ export const widgetRegistry = [
     descriptionKey: 'workspaceDashboard.widgets.testCoverage.description',
     category: widgetCategories.ADDITIONAL,
     icon: 'ShieldCheck',
+    minWidth: 1,
+    defaultWidth: 2,
+    maxWidth: 3,
+  },
+
+  // Support (helpdesk) widgets
+  {
+    type: 'support-metrics',
+    name: 'Support Metrics',
+    description: 'Backlog, first response, resolution, and SLA compliance for customer tickets',
+    nameKey: 'workspaceDashboard.widgets.supportMetrics.name',
+    descriptionKey: 'workspaceDashboard.widgets.supportMetrics.description',
+    category: widgetCategories.ADDITIONAL,
+    icon: 'LifeBuoy',
     minWidth: 1,
     defaultWidth: 2,
     maxWidth: 3,

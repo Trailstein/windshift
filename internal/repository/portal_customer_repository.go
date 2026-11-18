@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"windshift/internal/database"
+	"windshift/internal/models"
 )
 
 type PortalCustomerRepository struct {
@@ -36,6 +37,18 @@ func (r *PortalCustomerRepository) UserID(ctx context.Context, customerID int) (
 	return &value, nil
 }
 
+// GetIdentity returns a customer's display name and email by id.
+func (r *PortalCustomerRepository) GetIdentity(ctx context.Context, customerID int) (name, email string, err error) {
+	err = r.db.QueryRowContext(ctx, "SELECT name, email FROM portal_customers WHERE id = ?", customerID).Scan(&name, &email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("get portal customer %d identity: %w", customerID, err)
+	}
+	return name, email, nil
+}
+
 func (r *PortalCustomerRepository) FindIDByEmail(email string) (int, error) {
 	var id int
 	err := r.db.QueryRow(
@@ -53,12 +66,17 @@ func (r *PortalCustomerRepository) FindIDByEmail(email string) (int, error) {
 
 // FindOrCreateByEmail returns the id of the portal customer whose email
 // matches case-insensitively (both sides trimmed), creating the customer when
-// missing. The insert uses ON CONFLICT DO NOTHING so a concurrent writer with
-// the same address makes this call fall through and re-read the winning row
-// instead of failing; created reports whether this call inserted the row.
-func (r *PortalCustomerRepository) FindOrCreateByEmail(ctx context.Context, name, email string) (id int, created bool, err error) {
+// missing. createdVia records the creation provenance on the new row
+// (WI-1553); existing rows are returned untouched. The insert uses ON
+// CONFLICT DO NOTHING so a concurrent writer with the same address makes this
+// call fall through and re-read the winning row instead of failing; created
+// reports whether this call inserted the row.
+func (r *PortalCustomerRepository) FindOrCreateByEmail(ctx context.Context, name, email, createdVia string) (id int, created bool, err error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	name = strings.TrimSpace(name)
+	if createdVia == "" {
+		createdVia = models.CustomerCreatedViaUnknown
+	}
 
 	err = r.db.QueryRowContext(ctx,
 		"SELECT id FROM portal_customers WHERE LOWER(email) = ?", email,
@@ -72,11 +90,11 @@ func (r *PortalCustomerRepository) FindOrCreateByEmail(ctx context.Context, name
 
 	var insertedID int64
 	err = r.db.QueryRowContext(ctx, `
-		INSERT INTO portal_customers (name, email, created_at, updated_at)
-		VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		INSERT INTO portal_customers (name, email, created_via, created_at, updated_at)
+		VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		ON CONFLICT DO NOTHING
 		RETURNING id
-	`, name, email).Scan(&insertedID)
+	`, name, email, createdVia).Scan(&insertedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := r.db.QueryRowContext(ctx,
 			"SELECT id FROM portal_customers WHERE LOWER(email) = ?", email,
@@ -91,13 +109,19 @@ func (r *PortalCustomerRepository) FindOrCreateByEmail(ctx context.Context, name
 	return int(insertedID), true, nil
 }
 
-func (r *PortalCustomerRepository) Create(name, email string, organisationID int) (int, error) {
+// CreateWithProvenance inserts a portal customer with an explicit creation
+// provenance (WI-1553). Every production creation path must record where the
+// row came from — never introduce an untagged INSERT.
+func (r *PortalCustomerRepository) CreateWithProvenance(name, email string, organisationID int, createdVia string) (int, error) {
+	if createdVia == "" {
+		createdVia = models.CustomerCreatedViaUnknown
+	}
 	var id int
 	err := r.db.QueryRow(`
 		INSERT INTO portal_customers
-			(name, email, customer_organisation_id, created_at, updated_at)
-		VALUES (?, ?, NULLIF(?, 0), ?, ?) RETURNING id
-	`, name, email, organisationID, time.Now(), time.Now()).Scan(&id)
+			(name, email, customer_organisation_id, created_via, created_at, updated_at)
+		VALUES (?, ?, NULLIF(?, 0), ?, ?, ?) RETURNING id
+	`, name, email, organisationID, createdVia, time.Now(), time.Now()).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("create portal customer: %w", err)
 	}
@@ -134,6 +158,91 @@ func (r *PortalCustomerRepository) AssignOrganisationIfUnset(customerID, organis
 	}
 	rows, _ := result.RowsAffected()
 	return rows > 0, nil
+}
+
+// SetLanguageIfUnset stores the language only when the customer has never
+// chosen or had one detected. It reports whether the value was written, so the
+// caller can treat detection as a one-time event and never override a choice.
+func (r *PortalCustomerRepository) SetLanguageIfUnset(customerID int, language string) (bool, error) {
+	if language == "" {
+		return false, nil
+	}
+	result, err := r.db.ExecWrite(`
+		UPDATE portal_customers
+		SET language = ?, updated_at = ?
+		WHERE id = ? AND (language IS NULL OR language = '')
+	`, language, time.Now(), customerID)
+	if err != nil {
+		return false, fmt.Errorf("set portal customer language: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	return rows > 0, nil
+}
+
+// UpdateRegionalSettings stores the customer's chosen language and timezone.
+// Empty values clear the preference (NULL), which re-enables the instance
+// default. Callers validate the values before writing.
+func (r *PortalCustomerRepository) UpdateRegionalSettings(customerID int, language, timezone string) error {
+	result, err := r.db.ExecWrite(`
+		UPDATE portal_customers
+		SET language = NULLIF(?, ''), timezone = NULLIF(?, ''), updated_at = ?
+		WHERE id = ?
+	`, language, timezone, time.Now(), customerID)
+	if err != nil {
+		return fmt.Errorf("update portal customer regional settings: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Language returns the customer's stored language, or "" when unset.
+func (r *PortalCustomerRepository) Language(ctx context.Context, customerID int) (string, error) {
+	var language string
+	err := r.db.QueryRowContext(ctx,
+		"SELECT COALESCE(language, '') FROM portal_customers WHERE id = ?", customerID,
+	).Scan(&language)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("get portal customer %d language: %w", customerID, err)
+	}
+	return language, nil
+}
+
+// RegionalSettings returns the customer's stored language and timezone, or ""
+// when either is unset. Callers use it to keep an omitted field unchanged.
+func (r *PortalCustomerRepository) RegionalSettings(ctx context.Context, customerID int) (language, timezone string, err error) {
+	err = r.db.QueryRowContext(ctx,
+		"SELECT COALESCE(language, ''), COALESCE(timezone, '') FROM portal_customers WHERE id = ?", customerID,
+	).Scan(&language, &timezone)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("get portal customer %d regional settings: %w", customerID, err)
+	}
+	return language, timezone, nil
+}
+
+// LanguageByEmail returns the language of the customer with the given email,
+// or "" when no customer row exists. The reply paths only know the recipient
+// address, so a missing row is not an error.
+func (r *PortalCustomerRepository) LanguageByEmail(ctx context.Context, email string) (string, error) {
+	var language string
+	err := r.db.QueryRowContext(ctx,
+		"SELECT COALESCE(language, '') FROM portal_customers WHERE LOWER(email) = LOWER(?)", strings.TrimSpace(email),
+	).Scan(&language)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get portal customer language by email: %w", err)
+	}
+	return language, nil
 }
 
 func (r *PortalCustomerRepository) EnsureChannelAccess(customerID, channelID int) (bool, error) {

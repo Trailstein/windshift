@@ -59,6 +59,15 @@ func (a *Authz) CanViewWorkspace(userID, workspaceID int) (bool, error) {
 	return a.canViewWorkspaceFallback(userID, workspaceID), nil
 }
 
+// CanCreateItems checks if a user can create items in a workspace.
+// Equivalent to HasWorkspacePermission(userID, workspaceID, PermissionItemCreate).
+func (a *Authz) CanCreateItems(userID, workspaceID int) (bool, error) {
+	if a.permissionService != nil {
+		return a.permissionService.HasWorkspacePermission(userID, workspaceID, models.PermissionItemCreate)
+	}
+	return a.canEditWorkspaceFallback(userID, workspaceID)
+}
+
 // CanEditWorkspace checks if a user can edit items in a workspace.
 // Equivalent to HasWorkspacePermission(userID, workspaceID, PermissionItemEdit).
 func (a *Authz) CanEditWorkspace(userID, workspaceID int) (bool, error) {
@@ -78,6 +87,33 @@ func (a *Authz) CanAdminWorkspace(userID, workspaceID int) (bool, error) {
 	// No permission service configured (open-by-default test setups): fall back
 	// to the edit check, which is the strictest fallback available here.
 	return a.canEditWorkspaceFallback(userID, workspaceID)
+}
+
+// WorkspaceVisibility returns a request-scoped evaluator that answers view
+// and admin checks for many workspaces from one permission snapshot. Paged
+// catalog readers use it to decode the snapshot once per request instead of
+// once per candidate workspace.
+func (a *Authz) WorkspaceVisibility(userID int) (services.WorkspaceVisibility, error) {
+	if a.permissionService != nil {
+		return a.permissionService.WorkspaceVisibility(userID)
+	}
+	return fallbackWorkspaceVisibility{authz: a, userID: userID}, nil
+}
+
+// fallbackWorkspaceVisibility routes per-workspace decisions through the
+// legacy SQL checks used when no permission service is configured (open
+// test setups).
+type fallbackWorkspaceVisibility struct {
+	authz  *Authz
+	userID int
+}
+
+func (f fallbackWorkspaceVisibility) CanView(workspaceID int) (bool, error) {
+	return f.authz.canViewWorkspaceFallback(f.userID, workspaceID), nil
+}
+
+func (f fallbackWorkspaceVisibility) CanAdmin(workspaceID int) (bool, error) {
+	return f.authz.canEditWorkspaceFallback(f.userID, workspaceID)
 }
 
 // HasGlobalPermission checks if a user has a global permission
@@ -288,6 +324,10 @@ func (a *Authz) canEditWorkspaceFallback(userID, workspaceID int) (bool, error) 
 	`, workspaceID, userID, models.RoleBuiltinEditor, models.RoleBuiltinAdministrator,
 		workspaceID, userID, models.RoleBuiltinEditor, models.RoleBuiltinAdministrator,
 		workspaceID, userID).Scan(&hasPermission)
+	if errors.Is(err, sql.ErrNoRows) {
+		// No role and not a personal-workspace owner: a plain denial, not an error.
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

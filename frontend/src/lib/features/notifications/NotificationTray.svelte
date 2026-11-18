@@ -1,6 +1,10 @@
 <script>
+  import { createOwnedPopup } from '../../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
   import { onMount, onDestroy } from 'svelte';
-  import { Bell, Check, X } from '@lucide/svelte';
+  import Bell from '@lucide/svelte/icons/bell';
+  import Check from '@lucide/svelte/icons/check';
+  import X from '@lucide/svelte/icons/x';
   import { notifications, notificationActions } from '../../stores/notifications.js';
   import NotificationCard from '../notifications/NotificationCard.svelte';
   import EmptyState from '../../components/EmptyState.svelte';
@@ -41,7 +45,9 @@
       fitViewport: true,
       placement: 'right-start'
     },
-    portal: 'body'
+    portal: 'body',
+    disableFocusTrap: ownedPopup.withinModal,
+    closeFocus: ownedPopup.withinModal ? null : undefined,
   });
 
   // Track unread notifications.
@@ -94,7 +100,9 @@
   <button
     use:melt={$trigger}
     data-testid="notifications-trigger"
-    class="w-full px-3 h-10 rounded flex items-center justify-start cursor-pointer nav-button {$open ? 'nav-button-selected' : ''}"
+    class="w-full h-10 rounded flex items-center {expanded
+      ? 'justify-start px-3'
+      : 'justify-center'} cursor-pointer nav-button {$open ? 'nav-button-selected' : ''}"
     title={t('notifications.title')}
     aria-label={t('notifications.title')}
   >
@@ -120,6 +128,7 @@
   {#if $open}
     <div
       use:melt={$content}
+      use:ownedPopup={{ close: () => { $open = false; } }}
       data-testid="notifications-menu"
       tabindex="-1"
       class="notification-dropdown z-[60] w-96 rounded shadow-xl flex flex-col overflow-hidden"

@@ -16,7 +16,7 @@ export default withEnglishAdminOperations({
   workspaceMembers: {
     invalidWorkspace: 'مساحة العمل غير صالحة.', loadFailed: 'تعذر تحميل أعضاء مساحة العمل.', addMemberFailed: 'تعذرت إضافة العضو: {error}', addGroupFailed: 'تعذرت إضافة المجموعة: {error}',
     removeRoleTitle: 'إزالة دور {role} من {name}؟', removeRoleMessage: 'سيؤدي ذلك إلى إزالة تعيين الدور وصلاحياته.', removeRoleFailed: 'تعذرت إزالة الدور: {error}',
-    summaryTitle: 'ملخص الوصول', summaryDescription: 'يعرض كيفية تعيين الأدوار في مساحة العمل. يكون الدور بلا أعضاء أو مجموعات معينة متاحاً للجميع. تسلسل الصلاحيات: {viewer} ← {editor} ← {tester}.',
+    summaryTitle: 'ملخص الوصول', summaryDescription: 'يعرض كيفية تعيين الأدوار في مساحة العمل. يكون الدور بلا أعضاء أو مجموعات معينة متاحاً للجميع. يؤدي تعيين دور {viewer} لأي شخص إلى تقييد مساحة العمل بحيث لا يراها سوى المستخدمين والمجموعات المعيّنين. تسلسل الصلاحيات: {viewer} ← {editor} ← {tester}.',
     role: 'الدور', effectiveAccess: 'الوصول', assignments: 'التعيينات', memberOrGroup: 'عضو أو مجموعة', rolesLabel: 'الأدوار', actions: 'الإجراءات',
     roles: {
       viewer: { name: 'مشاهد', description: 'عرض محتوى مساحة العمل والمشاركة في المناقشات' },
@@ -32,5 +32,9 @@ export default withEnglishAdminOperations({
     directions: { outbound: 'صادرة', inbound: 'واردة', outboundDescription: 'التطبيقات التي يتصل بها Windshift. أضف بيانات OAuth لقراءة بيانات من خدمات خارجية مثل Notion أو Confluence.', inboundDescription: 'التطبيقات التي تتصل بـ Windshift نيابة عن المستخدم. سجّل التطبيق مرة واحدة ثم يفوضه المستخدمون عبر OAuth 2.0 وPKCE.' },
     providers: { loadFailed: 'تعذر تحميل مزودي التكامل', saveFailed: 'تعذر حفظ المزود', deleteMessage: 'سيؤدي ذلك إلى إزالة مزود التكامل وفصل جميع المستخدمين.', deleteFailed: 'تعذر حذف المزود', namePlaceholder: 'تكامل Notion الخاص بي' },
     oauthClients: { title: 'عملاء OAuth', subtitle: 'سجّل تطبيقات خارجية تفوض مستخدمي Windshift عبر OAuth 2.0 وPKCE وتنشئ رموز API لكل مستخدم.', empty: 'لا يوجد عملاء OAuth مسجلون', emptyDescription: 'اضغط تسجيل عميل لإضافة تطبيق خارجي.', loadFailed: 'تعذر تحميل عملاء OAuth', updated: 'تم تحديث عميل OAuth', publicCreated: 'تم إنشاء عميل OAuth عام', saveFailed: 'تعذر حفظ عميل OAuth', rotateTitle: 'استبدال سر «{name}»؟', rotateMessage: 'سيتوقف السر السابق فوراً. تستمر الرموز الحالية حتى انتهاء صلاحيتها، وستفشل عمليات التبادل الجديدة باستخدام السر القديم.', rotateFailed: 'تعذر استبدال السر', deleteMessage: 'ستُلغى فوراً جميع رموز الوصول والتحديث الصادرة لهذا العميل. سيحتاج المستخدمون إلى إعادة الاتصال.', deleted: 'تم حذف عميل OAuth', deleteFailed: 'تعذر حذف عميل OAuth', scopeHelp: 'الرموز الصادرة هي رموز Windshift API لكل مستخدم. ترث أذونات المستخدم ضمن النطاقات المحددة.', redirectCount: 'عناوين إعادة التوجيه: {count}', rotateSecret: 'استبدال سر العميل', editTitle: 'تحرير عميل OAuth', registerTitle: 'تسجيل عميل OAuth', confidential: 'سري (خادم إلى خادم، مع سر)', public: 'عام (PKCE فقط، بلا سر)', clientTypeHelp: 'يخزن العميل السري client_secret على الخادم. يجب على العميل العام استخدام PKCE في كل تبادل للرموز.', redirectHelp: 'أدخل عنواناً واحداً في كل سطر. يجب أن يطابق redirect_uri أحدها تماماً.', copySecretNow: 'انسخ هذا السر الآن', secretWarning: 'يظهر سر العميل مرة واحدة فقط. يخزن Windshift تجزئة bcrypt فقط؛ انسخه قبل إغلاق النافذة واستبدله إذا فُقد.' },
+  },
+  systemCatalog: {
+    statuses: { open: 'مفتوح', inProgress: 'قيد التنفيذ', done: 'مكتمل' },
+    statusCategories: { toDo: 'للتنفيذ', inProgress: 'قيد التنفيذ', done: 'مكتمل' },
   },
 });

@@ -1,7 +1,11 @@
 <script>
+  let tabPanelElement = $state(null);
   import { onMount } from 'svelte';
   import TabStrip from '../../components/TabStrip.svelte';
-  import { api } from '../../api.js';
+  import { assetCategories as assetCategoriesApi, assetRoles as assetRolesApi, assetSets as assetSetsApi, assetTypes as assetTypesApi } from '../../api/assets.js';
+  import { getUsers } from '../../api/users.js';
+  import { customFields as customFieldsApi } from '../../api/configuration.js';
+  import { groups as groupsApi } from '../../api/permissions.js';
   import Button from '../../components/Button.svelte';
   import PageHeader from '../../layout/PageHeader.svelte';
   import Modal from '../../dialogs/Modal.svelte';
@@ -13,7 +17,21 @@
   import ColorDot from '../../components/ColorDot.svelte';
   import Select from '../../components/Select.svelte';
   import ItemPicker from '../../pickers/ItemPicker.svelte';
-  import { IconPlus, IconPackage, IconEdit, IconTrash, IconSettings, IconListTree, IconUsers, IconUser, IconChevronRight, IconChevronDown, IconFolder, IconFolderOpen, IconDots, IconX, IconBolt } from '@tabler/icons-svelte-runes';
+  import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
+  import IconPackage from '@tabler/icons-svelte-runes/icons/package';
+  import IconEdit from '@tabler/icons-svelte-runes/icons/edit';
+  import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
+  import IconSettings from '@tabler/icons-svelte-runes/icons/settings';
+  import IconListTree from '@tabler/icons-svelte-runes/icons/list-tree';
+  import IconUsers from '@tabler/icons-svelte-runes/icons/users';
+  import IconUser from '@tabler/icons-svelte-runes/icons/user';
+  import IconChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
+  import IconChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
+  import IconFolder from '@tabler/icons-svelte-runes/icons/folder';
+  import IconFolderOpen from '@tabler/icons-svelte-runes/icons/folder-open';
+  import IconDots from '@tabler/icons-svelte-runes/icons/dots';
+  import IconX from '@tabler/icons-svelte-runes/icons/x';
+  import IconBolt from '@tabler/icons-svelte-runes/icons/bolt';
   import AssetActionsSettings from './AssetActionsSettings.svelte';
   import DropdownMenu from '../../layout/DropdownMenu.svelte';
   import FieldLayoutEditor from '../../editors/FieldLayoutEditor.svelte';
@@ -26,7 +44,7 @@
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { confirm } from '../../composables/useConfirm.js';
   import { toHotkeyString } from '../../utils/keyboardShortcuts.js';
-  import { permissionStore, isSystemAdmin } from '../../stores';
+  import { permissionStore, isSystemAdmin } from '../../stores/permissions.svelte.js';
   import { fetchAssetCategories, flattenCategories } from './shared/assetSetUtils.js';
 	import TextField from '../../components/TextField.svelte';
 	import SelectField from '../../components/SelectField.svelte';
@@ -69,7 +87,7 @@
   // Set form state
   let showSetForm = $state(false);
   let editingSet = $state(null);
-  let setFormData = $state({ name: '', description: '', is_default: false });
+  let setFormData = $state({ name: '', description: '', is_default: false, portal_access: false });
 
   // Field assignment state
   let showFieldsModal = $state(false);
@@ -88,7 +106,7 @@
 
   async function loadAssetSets() {
     try {
-      const sets = await api.assetSets.getAll();
+      const sets = await assetSetsApi.getAll();
       assetSets = sets || [];
       if (assetSets.length > 0 && !selectedSetId) {
         const defaultSet = assetSets.find(s => s.is_default) || assetSets[0];
@@ -101,7 +119,7 @@
 
   async function loadUsers() {
     try {
-      const users = await api.getUsers();
+      const users = await getUsers();
       availableUsers = users || [];
     } catch (error) {
       console.error('Failed to load users:', error);
@@ -147,13 +165,19 @@
   function showAddSetForm() {
     showSetForm = true;
     editingSet = null;
-    setFormData = { name: '', description: '', is_default: false };
+    setFormData = { name: '', description: '', is_default: false, portal_access: false };
   }
 
-  function showEditSetForm(set) {
+  async function showEditSetForm(set) {
     showSetForm = true;
     editingSet = set;
-    setFormData = { name: set.name, description: set.description || '', is_default: set.is_default };
+    setFormData = { name: set.name, description: set.description || '', is_default: !!set.is_default, portal_access: !!set.portal_access };
+    try {
+      const access = await assetSetsApi.getPortalAccess(set.id);
+      if (editingSet?.id === set.id) setFormData.portal_access = !!access;
+    } catch (error) {
+      console.error('Failed to load portal access:', error);
+    }
   }
 
   async function saveConfiguration(save, refresh, complete, failureAction, failureMessage) {
@@ -189,9 +213,24 @@
 
   async function handleSetSubmit() {
     await saveConfiguration(
-      () => editingSet
-        ? api.assetSets.update(editingSet.id, setFormData)
-        : api.assetSets.create(setFormData),
+      async () => {
+        if (editingSet) {
+          await assetSetsApi.update(editingSet.id, {
+            name: setFormData.name,
+            description: setFormData.description,
+            is_default: setFormData.is_default,
+          });
+          if (isSetAdmin) {
+            await assetSetsApi.setPortalAccess(editingSet.id, setFormData.portal_access);
+          }
+        } else {
+          await assetSetsApi.create({
+            name: setFormData.name,
+            description: setFormData.description,
+            is_default: setFormData.is_default,
+          });
+        }
+      },
       loadAssetSets,
       () => showSetForm = false,
       'save asset set',
@@ -209,7 +248,7 @@
     });
     if (confirmed) {
       try {
-        await api.assetSets.delete(id);
+        await assetSetsApi.delete(id);
         if (selectedSetId === id) {
           selectedSetId = null;
         }
@@ -227,7 +266,7 @@
     const request = ++typeRequest;
     if (!setId) return;
     try {
-      const types = await api.assetTypes.getAll(setId);
+      const types = await assetTypesApi.getAll(setId);
       if (request !== typeRequest || setId !== selectedSetId) return;
       assetTypes = types || [];
     } catch (error) {
@@ -257,8 +296,8 @@
   async function handleTypeSubmit() {
     await saveConfiguration(
       () => editingType
-        ? api.assetTypes.update(editingType.id, typeFormData)
-        : api.assetTypes.create(selectedSetId, typeFormData),
+        ? assetTypesApi.update(editingType.id, typeFormData)
+        : assetTypesApi.create(selectedSetId, typeFormData),
       loadAssetTypes,
       () => showTypeForm = false,
       'save asset type',
@@ -276,7 +315,7 @@
     });
     if (confirmed) {
       try {
-        await api.assetTypes.delete(id);
+        await assetTypesApi.delete(id);
         await loadAssetTypes();
       } catch (error) {
         console.error('Failed to delete asset type:', error);
@@ -293,8 +332,8 @@
 
     try {
       const [result, assignedFields] = await Promise.all([
-        api.customFields.getAll(),
-        api.assetTypes.getFields(type.id),
+        customFieldsApi.getAll(),
+        assetTypesApi.getFields(type.id),
       ]);
       if (request !== fieldsRequest || setId !== selectedSetId) return;
       // Work item system fields do not apply to assets.
@@ -360,7 +399,7 @@
             display_order: index
           }))
       };
-      await api.assetTypes.updateFields(editingTypeForFields.id, fieldsData);
+      await assetTypesApi.updateFields(editingTypeForFields.id, fieldsData);
     }, null, () => {
       showFieldsModal = false;
       editingTypeForFields = null;
@@ -402,9 +441,23 @@
 
   async function handleCategorySubmit() {
     await saveConfiguration(
-      () => editingCategory
-        ? api.assetCategories.update(editingCategory.id, categoryFormData)
-        : api.assetCategories.create(selectedSetId, categoryFormData),
+      async () => {
+        if (!editingCategory) {
+          return assetCategoriesApi.create(selectedSetId, categoryFormData);
+        }
+        // The v2 PATCH body only accepts name/description; parent changes go
+        // through the dedicated move endpoint.
+        const updated = await assetCategoriesApi.update(editingCategory.id, {
+          name: categoryFormData.name,
+          description: categoryFormData.description,
+        });
+        const nextParent = categoryFormData.parent_id ?? null;
+        const currentParent = editingCategory.parent_id ?? null;
+        if (nextParent !== currentParent) {
+          await assetCategoriesApi.move(editingCategory.id, { parent_id: nextParent });
+        }
+        return updated;
+      },
       loadAssetCategories,
       () => showCategoryForm = false,
       'save category',
@@ -422,7 +475,7 @@
     });
     if (confirmed) {
       try {
-        await api.assetCategories.delete(id);
+        await assetCategoriesApi.delete(id);
         await loadAssetCategories();
       } catch (error) {
         console.error('Failed to delete category:', error);
@@ -444,7 +497,7 @@
   // Role functions
   async function loadAssetRoles() {
     try {
-      const roles = await api.assetRoles.getAll();
+      const roles = await assetRolesApi.getAll();
       assetRoles = roles || [];
     } catch (error) {
       console.error('Failed to load asset roles:', error);
@@ -453,7 +506,7 @@
 
   async function loadGroups() {
     try {
-      const groups = await api.groups.getAll();
+      const groups = await groupsApi.getAll();
       availableGroups = groups || [];
     } catch (error) {
       console.error('Failed to load groups:', error);
@@ -465,7 +518,7 @@
     const request = ++roleRequest;
     if (!setId) return;
     try {
-      const roles = await api.assetSets.getRoles(setId);
+      const roles = await assetSetsApi.getRoles(setId);
       if (request !== roleRequest || setId !== selectedSetId) return;
       roleAssignments = roles || { user_roles: [], group_roles: [], everyone_role: null };
       everyoneRoleId = roles?.everyone_role?.role_id || null;
@@ -489,7 +542,7 @@
       } else {
         data.group_id = roleFormData.group_id;
       }
-      await api.assetSets.assignRole(selectedSetId, data);
+      await assetSetsApi.assignRole(selectedSetId, data);
     }, loadSetRoles, () => {
       showRoleForm = false;
     }, 'assign role', 'dialogs.alerts.failedToAssignRole');
@@ -505,7 +558,7 @@
     });
     if (confirmed) {
       try {
-        await api.assetSets.revokeRole(selectedSetId, assignmentId, type);
+        await assetSetsApi.revokeRole(selectedSetId, assignmentId, type);
         await loadSetRoles();
       } catch (error) {
         console.error('Failed to revoke role:', error);
@@ -516,7 +569,7 @@
 
   async function handleEveryoneRoleChange() {
     try {
-      await api.assetSets.setEveryoneRole(selectedSetId, {
+      await assetSetsApi.setEveryoneRole(selectedSetId, {
         role_id: everyoneRoleId || null
       });
       await loadSetRoles();
@@ -564,6 +617,7 @@
     {#snippet actions()}
       <div class="flex items-center gap-2">
         <ItemPicker
+          id="asset-manager-set-picker"
           bind:value={selectedSetId}
           disabled={savingConfiguration}
           optionTestid={(option) => `asset-manager-set-${option.value}`}
@@ -625,9 +679,14 @@
           iconOnly={true}
           showChevron={false}
           triggerClass="p-2 rounded hover-bg"
+          triggerTestid="asset-manager-set-actions"
           items={[
-            { id: 'edit', title: t('assets.editSet'), icon: IconEdit, onClick: () => showEditSetForm(selectedSet) },
-            { id: 'delete', title: t('assets.deleteSet'), icon: IconTrash, color: 'var(--ds-text-danger)', onClick: () => deleteSet(selectedSetId) }
+            { id: 'edit', title: t('assets.editSet'), icon: IconEdit, testid: 'asset-manager-edit-set', onClick: () => showEditSetForm(selectedSet) },
+            // Deleting a set requires system administration; hide the
+            // destructive action from delegated set administrators.
+            ...($isSystemAdmin
+              ? [{ id: 'delete', title: t('assets.deleteSet'), icon: IconTrash, color: 'var(--ds-text-danger)', testid: 'asset-manager-delete-set', onClick: () => deleteSet(selectedSetId) }]
+              : [])
           ]}
         />
       {/if}
@@ -636,6 +695,7 @@
     <!-- Tabs -->
     <div class="mb-6">
       <TabStrip
+        panelElement={tabPanelElement}
         tabs={[
           { id: 'types', label: t('assets.types'), icon: IconSettings, testid: 'asset-manager-types-tab' },
           { id: 'categories', label: t('assets.categories'), icon: IconListTree, testid: 'asset-manager-categories-tab' },
@@ -651,6 +711,7 @@
     </div>
 
     <!-- Types Tab -->
+    <div bind:this={tabPanelElement}>
     {#if activeTab === 'types'}
       {#if isSetAdmin}
         <div class="mb-4 flex justify-end">
@@ -697,10 +758,10 @@
                 <Button variant="ghost" size="sm" dataTestid={`asset-manager-type-fields-${row.id}`} onclick={() => showFieldsForm(row)} title="Configure Fields">
                   <IconSettings class="w-4 h-4" />
                 </Button>
-                <Button variant="ghost" size="sm" dataTestid={`asset-manager-edit-type-${row.id}`} onclick={() => showEditTypeForm(row)}>
+                <Button variant="ghost" size="sm" title={`${t('common.edit')}: ${row.name}`} dataTestid={`asset-manager-edit-type-${row.id}`} onclick={() => showEditTypeForm(row)}>
                   <IconEdit class="w-4 h-4" />
                 </Button>
-                <Button variant="ghost" size="sm" onclick={() => deleteType(row.id)}>
+                <Button variant="ghost" size="sm" title={`${t('common.delete')}: ${row.name}`} dataTestid={`asset-manager-delete-type-${row.id}`} onclick={() => deleteType(row.id)}>
                   <IconTrash class="w-4 h-4 text-ds-icon-danger" />
                 </Button>
               </div>
@@ -772,10 +833,10 @@
                   <Button variant="ghost" size="sm" onclick={() => showAddCategoryForm(category.id)} title="Add subcategory">
                     <IconPlus class="w-4 h-4" />
                   </Button>
-                  <Button variant="ghost" size="sm" onclick={() => showEditCategoryForm(category)}>
+                  <Button variant="ghost" size="sm" title={`${t('common.edit')}: ${category.name}`} dataTestid={`asset-manager-edit-category-${category.id}`} onclick={() => showEditCategoryForm(category)}>
                     <IconEdit class="w-4 h-4" />
                   </Button>
-                  <Button variant="ghost" size="sm" onclick={() => deleteCategory(category.id)}>
+                  <Button variant="ghost" size="sm" title={`${t('common.delete')}: ${category.name}`} dataTestid={`asset-manager-delete-category-${category.id}`} onclick={() => deleteCategory(category.id)}>
                     <IconTrash class="w-4 h-4 text-ds-icon-danger" />
                   </Button>
                 </div>
@@ -857,18 +918,19 @@
             </Lozenge>
           {/snippet}
           {#snippet actions(row)}
-            <Button variant="ghost" size="sm" onclick={() => revokeRole(row.id, row.type)}>
+            <Button variant="ghost" size="sm" title={`${t('common.remove')}: ${row.assignee_name}`} onclick={() => revokeRole(row.id, row.type)}>
               <IconX class="w-4 h-4" style="color: var(--ds-text-danger);" />
             </Button>
           {/snippet}
         </DataTable>
       {/if}
     {/if}
-  {/if}
 
   <!-- Automations Tab -->
   {#if activeTab === 'automations' && isSetAdmin}
     <AssetActionsSettings assetSetId={selectedSetId} />
+  {/if}
+    </div>
   {/if}
   </Card>
 </div>
@@ -898,6 +960,14 @@
         />
       </div>
       <Checkbox bind:checked={setFormData.is_default} label={t('assets.default')} />
+      {#if editingSet && isSetAdmin}
+        <Checkbox
+          bind:checked={setFormData.portal_access}
+          label={t('assets.availableOnPortals')}
+          hint={t('assets.availableOnPortalsDesc')}
+          dataTestid="asset-set-portal-access"
+        />
+      {/if}
     </div>
     <DialogFooter
       onCancel={closeSetForm}
@@ -980,6 +1050,7 @@
       </div>
       <div>
         <SelectField
+          id="asset-manager-category-parent"
           label={t('assets.parentCategory')}
           labelColor="default"
           options={[{ value: null, label: t('assets.noParent') }, ...flatCategories.filter(c => c.id !== editingCategory?.id).map(cat => ({ value: cat.id, label: '  '.repeat(cat.level) + cat.name }))]}

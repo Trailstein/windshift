@@ -282,6 +282,3 @@ func TestMoveAcrossWorkspaceAllowsOrdinaryPages(t *testing.T) {
 	}
 }
 
-func stringPtr(value string) *string {
-	return &value
-}

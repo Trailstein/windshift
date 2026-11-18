@@ -3,26 +3,30 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspacesStore } from '../stores/workspaces.svelte.js';
 import ZammadConnectionManager from './ZammadConnectionManager.svelte';
 
 const mocks = vi.hoisted(() => ({
   getConnections: vi.fn(),
   getWorkspaces: vi.fn(),
+  getWorkspacesPage: vi.fn(),
   getStatuses: vi.fn(),
   testConnection: vi.fn(),
   updateConnection: vi.fn(),
 }));
 
-vi.mock('../api.js', () => ({
-  api: {
-    zammadConnections: {
-      getAll: mocks.getConnections,
-      test: mocks.testConnection,
-      update: mocks.updateConnection,
-    },
-    workspaces: { getAll: mocks.getWorkspaces },
-    statuses: { getAll: mocks.getStatuses },
+vi.mock('../api/integrations.js', () => ({
+  zammadConnections: {
+    getAll: mocks.getConnections,
+    test: mocks.testConnection,
+    update: mocks.updateConnection,
   },
+}));
+vi.mock('../api/workspaces.js', () => ({
+  workspaces: { getAll: mocks.getWorkspaces, getPage: mocks.getWorkspacesPage },
+}));
+vi.mock('../api/workflows.js', () => ({
+  statuses: { getAll: mocks.getStatuses },
 }));
 
 vi.mock('../stores/i18n.svelte.js', () => ({ t: (key) => key }));
@@ -78,6 +82,10 @@ describe('ZammadConnectionManager', () => {
     vi.clearAllMocks();
     mocks.getConnections.mockResolvedValue([connection]);
     mocks.getWorkspaces.mockResolvedValue([]);
+    // The component reads workspaces through the shared store (WI-1443);
+    // reset its cache so each test re-rigs this mock.
+    workspacesStore.clear();
+    mocks.getWorkspacesPage.mockResolvedValue({ data: [], pagination: { total: 0 } });
     mocks.getStatuses.mockResolvedValue([]);
     mocks.testConnection.mockResolvedValue({
       metadata: {

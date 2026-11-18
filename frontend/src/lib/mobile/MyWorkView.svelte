@@ -1,7 +1,11 @@
 <script>
-  import { Search, Sparkles, Command as CommandIcon } from '@lucide/svelte';
-  import { authStore, aiStore } from '../stores';
-  import { api } from '../api.js';
+  import Search from '@lucide/svelte/icons/search';
+  import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
+  import CommandIcon from '@lucide/svelte/icons/command';
+  import { authStore } from '../stores/auth.svelte.js';
+  import { aiStore } from '../stores/aiStore.svelte.js';
+  import { items } from '../api/items.js';
+  import { homepage as homepageApi } from '../api/misc.js';
   import { navigate } from '../router.js';
   import { formatRelativeCompact } from '../utils/dateFormatter.js';
   import { formatItemKey } from '../utils/itemKey.js';
@@ -11,11 +15,12 @@
   import MobileListState from './MobileListState.svelte';
   import UserAvatar from '../components/UserAvatar.svelte';
   import { mobilePalette } from './mobilePalette.svelte.js';
+  import { t } from '../stores/i18n.svelte.js';
 
   const SEGMENTS = [
-    { id: 'assigned', label: 'Assigned' },
-    { id: 'watched', label: 'Watched' },
-    { id: 'recent', label: 'Recent' },
+    { id: 'assigned', labelKey: 'common.assigned' },
+    { id: 'watched', labelKey: 'mobile.myWork.watched' },
+    { id: 'recent', labelKey: 'mobile.myWork.recent' },
   ];
 
   let segment = $state('assigned');
@@ -55,7 +60,7 @@
         statusColor: w.status_color,
         priorityName: w.priority_name,
         priorityColor: w.priority_color,
-        timestamp: w.last_activity ? formatRelativeCompact(new Date(w.last_activity)) : null,
+        timestamp: w.last_active_at ? formatRelativeCompact(new Date(w.last_active_at)) : null,
       }));
   }
 
@@ -94,12 +99,12 @@
           data = { ...data, assigned: [] };
           return;
         }
-        const res = await api.items.getAll(assignedToMeQuery(currentUserId));
+        const res = await items.getAll(assignedToMeQuery(currentUserId));
         if (v !== version) return;
         data = { ...data, assigned: loadAssigned(res) };
       } else {
         // Watched + Recent both come from the homepage payload — fetch once.
-        const homepage = await api.homepage.get();
+        const homepage = await homepageApi.get();
         if (v !== version) return;
         data = { ...data, watched: loadWatched(homepage), recent: loadRecent(homepage) };
       }
@@ -127,17 +132,17 @@
   });
 </script>
 
-<MobileHeader title="My Work">
+<MobileHeader title={t('mobile.myWork.title')}>
   {#snippet right()}
-    <button class="hdr-search" onclick={() => mobilePalette.open()} data-testid="mobile-palette-open" aria-label="Command palette" type="button">
+    <button class="hdr-search" onclick={() => mobilePalette.open()} data-testid="mobile-palette-open" aria-label={t('mobile.palette.title')} type="button">
       <CommandIcon size={20} />
     </button>
     {#if aiStore.chatAvailable}
-      <button class="hdr-search" onclick={() => navigate('/m/chat')} data-testid="mobile-chat-open" aria-label="Assistant" type="button">
-        <Sparkles size={20} />
+      <button class="hdr-search" onclick={() => navigate('/m/chat')} data-testid="mobile-chat-open" aria-label={t('mobile.chat.title')} type="button">
+        <IconMessageChatbot size={20} />
       </button>
     {/if}
-    <button class="hdr-search" onclick={() => navigate('/m/search')} data-testid="mobile-search-open" aria-label="Search" type="button">
+    <button class="hdr-search" onclick={() => navigate('/m/search')} data-testid="mobile-search-open" aria-label={t('common.search')} type="button">
       <Search size={20} />
     </button>
     <UserAvatar minimal />
@@ -153,7 +158,7 @@
           data-testid={`my-work-segment-${s.id}`}
           onclick={() => selectSegment(s.id)}
           type="button"
-        >{s.label}</button>
+        >{t(s.labelKey)}</button>
       {/each}
     </div>
   {/snippet}
@@ -166,8 +171,8 @@
     rowCount={rows.length}
     errorTestId="my-work-error"
     emptyTestId="my-work-empty"
-    errorMessage="Couldn't load your work."
-    emptyMessage={segment === 'assigned' ? 'Nothing assigned to you right now.' : segment === 'watched' ? "You aren't watching any items." : 'No recent activity.'}
+    errorMessage={t('mobile.myWork.loadFailed')}
+    emptyMessage={segment === 'assigned' ? t('mobile.myWork.noAssigned') : segment === 'watched' ? t('mobile.myWork.noWatched') : t('mobile.myWork.noRecent')}
     onretry={() => load(segment)}
   >
     {#each rows as row (row.itemId)}
@@ -192,6 +197,7 @@
   .seg {
     flex: 1;
     min-height: 36px;
+    white-space: nowrap;
     border: 1px solid var(--ds-border);
     border-radius: var(--radius-md, 6px);
     background-color: var(--ds-surface);

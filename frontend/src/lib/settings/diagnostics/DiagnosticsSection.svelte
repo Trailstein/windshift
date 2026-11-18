@@ -1,6 +1,8 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
-  import { IconRefresh, IconAlertCircle, IconTrash } from '@tabler/icons-svelte-runes';
+  import IconRefresh from '@tabler/icons-svelte-runes/icons/refresh';
+  import IconAlertCircle from '@tabler/icons-svelte-runes/icons/alert-circle';
+  import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
   import Card from '../../components/Card.svelte';
   import Input from '../../components/Input.svelte';
 
@@ -68,7 +70,7 @@
   </div>
 
   {#if error}
-    <Card variant="outlined">
+    <Card variant="outlined" dataTestid="diagnostics-section-error">
       <div class="flex items-start gap-3" style="color: var(--ds-text-danger);">
         <IconAlertCircle size={18} stroke={1.75} style="flex-shrink: 0; margin-top: 2px;" />
         <div class="text-sm">

@@ -1,5 +1,5 @@
 import { derived, get, writable } from 'svelte/store';
-import { api } from '../api.js';
+import { permissions as permissionsApi } from '../api/permissions.js';
 import { authStore } from './auth.svelte.js';
 import { clearPermissionProfiles, loadPermissionProfile } from './permissionProfile.js';
 
@@ -16,8 +16,13 @@ function createPermissionStore() {
   const error = writable(null);
   const hasAssetSets = writable(false);
   const hasActivePortals = writable(false);
+  // Whether any portal channel exists, enabled or not. The customer/
+  // organisation entry uses this so a temporarily disabled portal does not
+  // hide the management surface.
+  const hasPortals = writable(false);
   const managesChannels = writable(false);
-  const logbookAvailable = writable(false);
+  const managesAssetSets = writable(false);
+  const ownsBoards = writable(false);
   let allPermissionsLoaded = false;
   let allPermissionsLoadPromise = null;
   let allPermissionsLoadGeneration = 0;
@@ -27,13 +32,14 @@ function createPermissionStore() {
   });
 
   const canAccessCustomers = derived(
-    [authStore, userPermissionKeys, hasActivePortals],
-    ([$authStore, $userPermissionKeys, $hasActivePortals]) => {
+    [authStore, userPermissionKeys, hasPortals],
+    ([$authStore, $userPermissionKeys, $hasPortals]) => {
       const user = $authStore.currentUser;
       if (!user) return false;
 
-      // Hide if no active portals
-      if (!$hasActivePortals) return false;
+      // Hide only when no portal exists at all; a disabled portal still needs
+      // to be manageable from here.
+      if (!$hasPortals) return false;
 
       // System admins can always access
       if (user.is_system_admin) return true;
@@ -58,26 +64,20 @@ function createPermissionStore() {
     }
   );
 
-  const canAccessLogbook = derived(
-    [authStore, logbookAvailable],
-    ([$authStore, $logbookAvailable]) => {
-      const user = $authStore.currentUser;
-      if (!user) return false;
-      return $logbookAvailable;
+  const canManageAssets = derived(
+    [authStore, userPermissionKeys, managesAssetSets],
+    ([$authStore, $keys, $managesAssetSets]) => {
+      if (!$authStore.currentUser) return false;
+      if ($authStore.currentUser.is_system_admin) return true;
+      return $keys.has('asset.manage') || $managesAssetSets;
     }
   );
 
-  const canManageAssets = derived([authStore, userPermissionKeys], ([$authStore, $keys]) => {
-    if (!$authStore.currentUser) return false;
-    if ($authStore.currentUser.is_system_admin) return true;
-    return $keys.has('asset.manage');
-  });
-
   const canManageChannels = derived(
-    [authStore, managesChannels],
-    ([$authStore, $managesChannels]) => {
+    [authStore, managesChannels, ownsBoards, userPermissionKeys],
+    ([$authStore, $managesChannels, $ownsBoards, $keys]) => {
       if (!$authStore.currentUser) return false;
-      return $managesChannels;
+      return $managesChannels || $ownsBoards || $keys.has('public_board.manage');
     }
   );
 
@@ -94,9 +94,10 @@ function createPermissionStore() {
       canAccessCustomers,
       canAccessAssets,
       canAccessPortalHub,
-      canAccessLogbook,
       canManageAssets,
       canManageChannels,
+      managesAssetSets,
+      managesChannels,
     ],
     ([
       $permissions,
@@ -109,9 +110,10 @@ function createPermissionStore() {
       $canAccessCustomers,
       $canAccessAssets,
       $canAccessPortalHub,
-      $canAccessLogbook,
       $canManageAssets,
       $canManageChannels,
+      $managesAssetSets,
+      $managesChannels,
     ]) => ({
       permissions: $permissions,
       userPermissions: $userPermissions,
@@ -123,9 +125,10 @@ function createPermissionStore() {
       canAccessCustomers: $canAccessCustomers,
       canAccessAssets: $canAccessAssets,
       canAccessPortalHub: $canAccessPortalHub,
-      canAccessLogbook: $canAccessLogbook,
       canManageAssets: $canManageAssets,
       canManageChannels: $canManageChannels,
+      managesAssetSets: $managesAssetSets,
+      managesChannels: $managesChannels,
     })
   );
 
@@ -164,12 +167,6 @@ function createPermissionStore() {
       return value;
     },
 
-    get canAccessLogbook() {
-      let value;
-      canAccessLogbook.subscribe((v) => (value = v))();
-      return value;
-    },
-
     get canManageAssets() {
       let value;
       canManageAssets.subscribe((v) => (value = v))();
@@ -179,6 +176,12 @@ function createPermissionStore() {
     get canManageChannels() {
       let value;
       canManageChannels.subscribe((v) => (value = v))();
+      return value;
+    },
+
+    get managesAssetSets() {
+      let value;
+      managesAssetSets.subscribe((v) => (value = v))();
       return value;
     },
 
@@ -192,14 +195,22 @@ function createPermissionStore() {
       hasActivePortals.set(value);
     },
 
+    // Set whether any portal exists (enabled or not)
+    setHasPortals(value) {
+      hasPortals.set(value);
+    },
+
     // Set whether the current user manages at least one channel
     setManagesChannels(value) {
       managesChannels.set(value);
     },
+    setOwnsBoards(value) {
+      ownsBoards.set(value);
+    },
 
-    // Set whether logbook service is available
-    setLogbookAvailable(value) {
-      logbookAvailable.set(value);
+    // Set whether the current user administers at least one asset set
+    setManagesAssetSets(value) {
+      managesAssetSets.set(value);
     },
 
     // Load user permissions
@@ -217,16 +228,11 @@ function createPermissionStore() {
 
       try {
         const response = await loadPermissionProfile(userId);
-        const globalPerms = response.global_permissions || [];
-        const globalPermissionIds = new Set(globalPerms.map((p) => p.permission_id));
-        const globalPermKeys = new Set(
-          globalPerms
-            .filter((p) => p.permission?.permission_key)
-            .map((p) => p.permission.permission_key)
-        );
-
-        userPermissions.set(globalPermissionIds);
-        userPermissionKeys.set(globalPermKeys);
+        // Compact profile: global permission keys only. The ID-keyed set is
+        // kept for the PermissionGuard contract but no permission is ever
+        // passed by ID.
+        userPermissions.set(new Set());
+        userPermissionKeys.set(new Set(response.global_permissions || []));
         loading.set(false);
         error.set(null);
       } catch (err) {
@@ -258,7 +264,7 @@ function createPermissionStore() {
 
       const generation = ++allPermissionsLoadGeneration;
       loading.set(true);
-      const request = api.permissions
+      const request = permissionsApi
         .getAll()
         .then((allPermissions) => {
           if (generation !== allPermissionsLoadGeneration) return [];
@@ -295,6 +301,8 @@ function createPermissionStore() {
       userPermissions.set(new Set());
       userPermissionKeys.set(new Set());
       managesChannels.set(false);
+      ownsBoards.set(false);
+      managesAssetSets.set(false);
       loading.set(false);
       error.set(null);
     },

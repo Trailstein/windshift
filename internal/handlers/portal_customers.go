@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"windshift/internal/customfields"
 	"windshift/internal/database"
 	"windshift/internal/logger"
 	"windshift/internal/models"
@@ -18,6 +19,7 @@ import (
 	"windshift/internal/sanitize"
 	"windshift/internal/services"
 	"windshift/internal/utils"
+	"windshift/internal/validation"
 )
 
 // PortalCustomersHandler handles portal customer management operations
@@ -25,11 +27,12 @@ type PortalCustomersHandler struct {
 	db                    database.Database
 	permService           *services.PermissionService
 	customerOrgPermission *services.CustomerOrganisationPermissionService
+	auditor               *logger.Auditor
 }
 
 // NewPortalCustomersHandler creates a new portal customers handler
 func NewPortalCustomersHandler(db database.Database, permService *services.PermissionService, customerOrgPermission *services.CustomerOrganisationPermissionService) *PortalCustomersHandler {
-	return &PortalCustomersHandler{db: db, permService: permService, customerOrgPermission: customerOrgPermission}
+	return &PortalCustomersHandler{db: db, permService: permService, customerOrgPermission: customerOrgPermission, auditor: logger.NewAuditor(db)}
 }
 
 // parseTimestamp parses a timestamp string from the database
@@ -57,6 +60,8 @@ const portalCustomerBaseQuery = `
 		pc.id, pc.name, pc.email, pc.phone,
 		pc.user_id, pc.customer_organisation_id, pc.is_primary,
 		pc.custom_field_values,
+		pc.created_via,
+		pc.deactivated_at,
 		pc.created_at, pc.updated_at,
 		u.first_name AS user_first_name,
 		u.last_name AS user_last_name,
@@ -93,11 +98,15 @@ func scanPortalCustomer(scanner interface{ Scan(...any) error }) (models.PortalC
 	var userFirstName, userLastName, userEmail, orgName sql.NullString
 	var customFieldValuesStr sql.NullString
 	var createdAtStr, updatedAtStr string
+	var deactivatedAtStr sql.NullString
+	var createdViaStr string
 
 	err := scanner.Scan(
 		&c.ID, &c.Name, &c.Email, &phone,
 		&c.UserID, &c.CustomerOrganisationID, &c.IsPrimary,
 		&customFieldValuesStr,
+		&createdViaStr,
+		&deactivatedAtStr,
 		&createdAtStr, &updatedAtStr,
 		&userFirstName, &userLastName, &userEmail, &orgName,
 	)
@@ -111,6 +120,11 @@ func scanPortalCustomer(scanner interface{ Scan(...any) error }) (models.PortalC
 	}
 	if updatedAt, err := parseTimestamp(updatedAtStr); err == nil {
 		c.UpdatedAt = updatedAt
+	}
+	if deactivatedAtStr.Valid && deactivatedAtStr.String != "" {
+		if deactivatedAt, err := parseTimestamp(deactivatedAtStr.String); err == nil && !deactivatedAt.IsZero() {
+			c.DeactivatedAt = &deactivatedAt
+		}
 	}
 
 	// Populate nullable fields
@@ -128,7 +142,30 @@ func scanPortalCustomer(scanner interface{ Scan(...any) error }) (models.PortalC
 		}
 	}
 
+	c.CreatedVia = createdViaStr
+
 	return c, nil
+}
+
+// resolvePortalCustomerCustomFieldKeys rewrites legacy name keys to id keys on
+// a response map so the API contract stays id-keyed (WI-2025).
+func resolvePortalCustomerCustomFieldKeys(c *models.PortalCustomer, index *customfields.CustomFieldNameIndex) {
+	if index == nil || c == nil || len(c.CustomFieldValues) == 0 {
+		return
+	}
+	index.Resolve(c.CustomFieldValues)
+}
+
+// loadPortalCustomerFieldIndex loads the portal-customer name index. A lookup
+// failure is logged and treated as "no normalisation" so a read never fails on
+// it.
+func (h *PortalCustomersHandler) loadPortalCustomerFieldIndex() *customfields.CustomFieldNameIndex {
+	index, err := customfields.LoadCustomFieldNameIndex(h.db, customfields.AppliesToPortalCustomers)
+	if err != nil {
+		slog.Warn("failed to load custom field names for portal customers", slog.String("component", "portal"), slog.Any("error", err))
+		return nil
+	}
+	return index
 }
 
 // loadPortalCustomerWithRoles fetches a single portal customer by ID and loads its roles.
@@ -147,6 +184,7 @@ func (h *PortalCustomersHandler) loadPortalCustomerWithRoles(id int64) (models.P
 		c.Roles = roles
 	}
 
+	resolvePortalCustomerCustomFieldKeys(&c, h.loadPortalCustomerFieldIndex())
 	return c, nil
 }
 
@@ -179,6 +217,11 @@ func (h *PortalCustomersHandler) GetPortalCustomers(w http.ResponseWriter, r *ht
 	if err := rows.Err(); err != nil {
 		respondInternalError(w, r, err)
 		return
+	}
+
+	fieldIndex := h.loadPortalCustomerFieldIndex()
+	for i := range customers {
+		resolvePortalCustomerCustomFieldKeys(&customers[i], fieldIndex)
 	}
 
 	// Batched role lookup avoids the previous N+1 per customer.
@@ -219,6 +262,13 @@ func (h *PortalCustomersHandler) GetPortalCustomer(w http.ResponseWriter, r *htt
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
+	}
+
+	// Customer-data access is audited (WI-1142): every detail view of a
+	// customer record leaves a trail, matching the export/erase events.
+	if user, ok := RequireAuth(w, r); ok {
+		h.auditor.LogWithDetails(r, user, logger.ActionCustomerView,
+			logger.ResourcePortalCustomer, &id, c.Email, nil)
 	}
 
 	respondJSONOK(w, c)
@@ -285,7 +335,9 @@ func (h *PortalCustomersHandler) GetCustomerChannels(w http.ResponseWriter, r *h
 	respondJSONOK(w, channels)
 }
 
-// GetCustomerSubmissions returns all portal submissions by this customer
+// GetCustomerSubmissions returns the portal submissions by this customer that
+// the caller can view. Submissions filed in workspaces the caller cannot view
+// are omitted entirely rather than returned with redacted metadata.
 func (h *PortalCustomersHandler) GetCustomerSubmissions(w http.ResponseWriter, r *http.Request) {
 	user, ok := RequireAuth(w, r)
 	if !ok {
@@ -299,13 +351,18 @@ func (h *PortalCustomersHandler) GetCustomerSubmissions(w http.ResponseWriter, r
 		return
 	}
 
+	accessibleWorkspaceIDs, err := GetAccessibleWorkspaceIDs(user, h.db, h.permService)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+
 	type CustomerSubmission struct {
 		ID                  int    `json:"id"`
 		WorkspaceID         int    `json:"workspace_id"`
 		WorkspaceItemNumber int    `json:"workspace_item_number"`
 		WorkspaceName       string `json:"workspace_name"`
 		WorkspaceKey        string `json:"workspace_key"`
-		CanView             bool   `json:"can_view"`
 		Title               string `json:"title"`
 		Description         string `json:"description"`
 		StatusName          string `json:"status_name"`
@@ -313,38 +370,20 @@ func (h *PortalCustomersHandler) GetCustomerSubmissions(w http.ResponseWriter, r
 		CreatedAt           string `json:"created_at"`
 	}
 
-	rows, err := repository.NewItemRepository(h.db).ListPortalCustomerSubmissions(customerID)
+	rows, err := repository.NewItemRepository(h.db).ListPortalCustomerSubmissions(customerID, accessibleWorkspaceIDs)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
-	}
-
-	accessibleWorkspaceIDs, err := GetAccessibleWorkspaceIDs(user, h.db, h.permService)
-	if err != nil {
-		respondInternalError(w, r, err)
-		return
-	}
-	workspaceAccess := make(map[int]struct{}, len(accessibleWorkspaceIDs))
-	for _, workspaceID := range accessibleWorkspaceIDs {
-		workspaceAccess[workspaceID] = struct{}{}
 	}
 
 	submissions := make([]CustomerSubmission, len(rows))
 	for i, s := range rows {
-		_, canView := workspaceAccess[s.WorkspaceID]
-		workspaceName, workspaceKey, workspaceItemNumber := "", "", 0
-		if canView {
-			workspaceName = s.WorkspaceName
-			workspaceKey = s.WorkspaceKey
-			workspaceItemNumber = s.WorkspaceItemNumber
-		}
 		submissions[i] = CustomerSubmission{
 			ID:                  s.ID,
 			WorkspaceID:         s.WorkspaceID,
-			WorkspaceItemNumber: workspaceItemNumber,
-			WorkspaceName:       workspaceName,
-			WorkspaceKey:        workspaceKey,
-			CanView:             canView,
+			WorkspaceItemNumber: s.WorkspaceItemNumber,
+			WorkspaceName:       s.WorkspaceName,
+			WorkspaceKey:        s.WorkspaceKey,
 			Title:               s.Title,
 			Description:         s.Description,
 			StatusName:          s.StatusName,
@@ -364,20 +403,20 @@ type portalCustomerInput struct {
 	Email                  string
 	Phone                  string
 	CustomerOrganisationID *int
-	IsPrimary              bool
+	IsPrimary              *bool
 	RoleIDs                []int
 	CustomFieldValuesJSON  *string
 }
 
 // decodePortalCustomerInput decodes, validates, and serializes custom fields for portal customer create/update.
-func decodePortalCustomerInput(w http.ResponseWriter, r *http.Request) (portalCustomerInput, bool) {
+func (h *PortalCustomersHandler) decodePortalCustomerInput(w http.ResponseWriter, r *http.Request) (portalCustomerInput, bool) {
 	//nolint:misspell // API uses British spelling (customer_organisation_id)
 	var requestData struct {
 		Name                   string         `json:"name"`
 		Email                  string         `json:"email"`
 		Phone                  string         `json:"phone"`
 		CustomerOrganisationID *int           `json:"customer_organisation_id"`
-		IsPrimary              bool           `json:"is_primary"`
+		IsPrimary              *bool          `json:"is_primary"`
 		RoleIDs                []int          `json:"role_ids"`
 		CustomFieldValues      map[string]any `json:"custom_field_values"`
 	}
@@ -401,6 +440,22 @@ func decodePortalCustomerInput(w http.ResponseWriter, r *http.Request) (portalCu
 
 	var customFieldValuesJSON *string
 	if len(requestData.CustomFieldValues) > 0 {
+		// Normalise legacy name keys to numeric field ids, then validate and
+		// re-add the unique-name mirror for the downgrade window (WI-2025).
+		index, err := customfields.LoadCustomFieldNameIndex(h.db, customfields.AppliesToPortalCustomers)
+		if err != nil {
+			respondInternalError(w, r, err)
+			return portalCustomerInput{}, false
+		}
+		if err := index.Validate(requestData.CustomFieldValues); err != nil {
+			respondValidationError(w, r, err.Error())
+			return portalCustomerInput{}, false
+		}
+		if err := validation.ValidateAndNormalizeCustomFieldValues(h.db, requestData.CustomFieldValues); err != nil {
+			respondValidationError(w, r, err.Error())
+			return portalCustomerInput{}, false
+		}
+		index.RebuildMirrors(requestData.CustomFieldValues)
 		b, err := json.Marshal(requestData.CustomFieldValues)
 		if err != nil {
 			respondBadRequest(w, r, "Invalid custom field values")
@@ -423,7 +478,7 @@ func decodePortalCustomerInput(w http.ResponseWriter, r *http.Request) (portalCu
 
 // CreatePortalCustomer creates a new portal customer
 func (h *PortalCustomersHandler) CreatePortalCustomer(w http.ResponseWriter, r *http.Request) {
-	input, ok := decodePortalCustomerInput(w, r)
+	input, ok := h.decodePortalCustomerInput(w, r)
 	if !ok {
 		return
 	}
@@ -434,9 +489,9 @@ func (h *PortalCustomersHandler) CreatePortalCustomer(w http.ResponseWriter, r *
 	txErr := database.WithTx(h.db, func(tx database.Tx) error {
 		//nolint:misspell // database column uses British spelling
 		err := tx.QueryRow(`
-			INSERT INTO portal_customers (name, email, phone, customer_organisation_id, is_primary, custom_field_values, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id
-		`, input.Name, input.Email, input.Phone, input.CustomerOrganisationID, input.IsPrimary, input.CustomFieldValuesJSON).Scan(&customerID)
+			INSERT INTO portal_customers (name, email, phone, customer_organisation_id, is_primary, custom_field_values, created_via, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id
+		`, input.Name, input.Email, input.Phone, input.CustomerOrganisationID, boolValue(input.IsPrimary), input.CustomFieldValuesJSON, models.CustomerCreatedViaAgent).Scan(&customerID)
 		if err != nil {
 			return err
 		}
@@ -503,8 +558,9 @@ func (h *PortalCustomersHandler) UpdatePortalCustomerOrganisation(w http.Respons
 	}
 
 	//nolint:misspell // British spelling used in database (customer_organisation_id)
-	// Update the customer organisation assignment
-	query := `UPDATE portal_customers SET customer_organisation_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
+	// Update the customer organisation assignment. Erased tombstones are
+	// immutable: a re-identification write must not resurrect them.
+	query := `UPDATE portal_customers SET customer_organisation_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND erased_at IS NULL`
 	if !h.execCustomerWrite(w, r, query, requestData.CustomerOrganisationID, customerID) {
 		return
 	}
@@ -526,7 +582,7 @@ func (h *PortalCustomersHandler) UpdatePortalCustomer(w http.ResponseWriter, r *
 		return
 	}
 
-	input, ok := decodePortalCustomerInput(w, r)
+	input, ok := h.decodePortalCustomerInput(w, r)
 	if !ok {
 		return
 	}
@@ -534,11 +590,14 @@ func (h *PortalCustomersHandler) UpdatePortalCustomer(w http.ResponseWriter, r *
 	// Wrap update + role assignment in a transaction so partial failures
 	// don't leave the customer in a half-updated state.
 	txErr := database.WithTx(h.db, func(tx database.Tx) error {
+		// is_primary is preserved when the request omits it; an explicit value
+		// wins. The detail edit form does not carry the flag, so a metadata save
+		// must not demote the primary contact.
 		//nolint:misspell // customer_organisation_id is a database column name
 		query := `
 			UPDATE portal_customers
-			SET name = ?, email = ?, phone = ?, customer_organisation_id = ?, is_primary = ?, custom_field_values = ?, updated_at = CURRENT_TIMESTAMP
-			WHERE id = ?
+			SET name = ?, email = ?, phone = ?, customer_organisation_id = ?, is_primary = COALESCE(?, is_primary), custom_field_values = ?, updated_at = CURRENT_TIMESTAMP
+			WHERE id = ? AND erased_at IS NULL
 		`
 		result, err := tx.Exec(query, input.Name, input.Email, input.Phone, input.CustomerOrganisationID, input.IsPrimary, input.CustomFieldValuesJSON, customerID)
 		if err != nil {
@@ -610,25 +669,301 @@ func (h *PortalCustomersHandler) execCustomerWrite(w http.ResponseWriter, r *htt
 	return true
 }
 
-// DeletePortalCustomer deletes a portal customer
+// PortalCustomerErasureRequest is the DSAR intake payload for
+// POST /portal-customers/{id}/erase.
+type PortalCustomerErasureRequest struct {
+	// RequestedBy records where the erasure request came from — the data
+	// subject's email or an intake-channel reference. Required.
+	RequestedBy string `json:"requested_by"`
+	// RequestedAt is when the controller received the request; defaults to now.
+	RequestedAt *time.Time `json:"requested_at,omitempty"`
+	// Notes optionally records the controller's decision context.
+	Notes string `json:"notes,omitempty"`
+}
+
+// ErasePortalCustomer executes an irreversible Article 17 erasure (DSAR).
+// The customer row is pseudonymized, never deleted, so customer-authored
+// comments, items, item history, attachments, and approval decisions stay
+// interpretable. Distinct from the historical hard delete: erasure is a
+// documented data-subject right execution, not an administrative cleanup.
+func (h *PortalCustomersHandler) ErasePortalCustomer(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	id, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	body, ok := decodeJSON[PortalCustomerErasureRequest](w, r)
+	if !ok {
+		return
+	}
+
+	input := services.CustomerErasureInput{RequestedBy: body.RequestedBy, Notes: body.Notes}
+	if body.RequestedAt != nil {
+		input.RequestedAt = *body.RequestedAt
+	}
+	h.eraseCustomer(w, r, currentUser, id, input)
+}
+
+// DeletePortalCustomer is retained as a DELETE alias for erasure so existing
+// admin UI flows keep working. The controller decision is the authenticated
+// customer manager's action; the intake reference is derived from the actor
+// because the legacy endpoint carries no DSAR body.
 func (h *PortalCustomersHandler) DeletePortalCustomer(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	id, err := strconv.Atoi(idStr)
+	currentUser, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	id, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	intake := fmt.Sprintf("admin:%s via customer management", currentUser.Username)
+	h.eraseCustomer(w, r, currentUser, id, services.CustomerErasureInput{RequestedBy: intake})
+}
+
+// ExportPortalCustomer serves the Article 15/20 data export for one customer
+// as a JSON download. The payload structure is pinned by the service's schema
+// version so repeated DSAR exports stay comparable.
+func (h *PortalCustomersHandler) ExportPortalCustomer(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	id, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	accessibleWorkspaceIDs, err := GetAccessibleWorkspaceIDs(currentUser, h.db, h.permService)
 	if err != nil {
-		respondInvalidID(w, r, "id")
+		respondInternalError(w, r, err)
 		return
 	}
 
-	// Delete the portal customer
-	if !h.execCustomerWrite(w, r, `DELETE FROM portal_customers WHERE id = ?`, id) {
+	actor := services.NewAuditActorFromRequest(r, currentUser, nil, "")
+	export, err := services.ExportCustomerData(h.db, id, actor, accessibleWorkspaceIDs)
+	if err != nil {
+		if se, ok := err.(*services.ServiceError); ok {
+			handleServiceError(w, r, se)
+			return
+		}
+		slog.Error("failed to export portal customer data", slog.String("component", "portal"), slog.Int("customer_id", id), slog.Any("error", err))
+		respondInternalError(w, r, err)
 		return
 	}
 
-	if user := utils.GetCurrentUser(r); user != nil {
-		logAudit(h.db, r, user, logger.ActionPortalCustomerDelete, logger.ResourcePortalCustomer, &id, "")
+	payload, err := json.Marshal(export)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	filename := fmt.Sprintf("customer-data-export-%d.json", id)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
+}
+
+// DeactivatePortalCustomer cuts portal access for a customer without
+// exercising the erasure right: it stamps deactivated_at, invalidates every
+// live session, and records the decision with the acting admin. All portal
+// auth paths (session validation, magic-link issuance/redemption, passkey
+// login) refuse deactivated customers.
+func (h *PortalCustomersHandler) DeactivatePortalCustomer(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	id, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	var name, email string
+	var deactivatedAt, erasedAt sql.NullString
+	if err := h.db.QueryRow(`SELECT name, email, deactivated_at, erased_at FROM portal_customers WHERE id = ?`, id).
+		Scan(&name, &email, &deactivatedAt, &erasedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondNotFound(w, r, "customer")
+			return
+		}
+		respondInternalError(w, r, err)
+		return
+	}
+	if deactivatedAt.Valid && deactivatedAt.String != "" {
+		respondConflict(w, r, "Portal customer is already deactivated")
+		return
+	}
+	if erasedAt.Valid && erasedAt.String != "" {
+		respondConflict(w, r, "Portal customer has been erased and cannot be deactivated")
+		return
+	}
+
+	deactivated := time.Now()
+	if _, err := h.db.ExecWrite(`UPDATE portal_customers SET deactivated_at = ?, updated_at = ? WHERE id = ?`, deactivated, deactivated, id); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+
+	// Invalidate every live session immediately; validation would refuse
+	// them anyway, but deletion removes the stored ip/user_agent access
+	// surface right away.
+	if _, err := h.db.ExecWrite(`DELETE FROM portal_customer_sessions WHERE portal_customer_id = ?`, id); err != nil {
+		slog.Error("failed to invalidate portal sessions on deactivation", slog.String("component", "portal"), slog.Int("customer_id", id), slog.Any("error", err))
+		respondInternalError(w, r, err)
+		return
+	}
+	if err := repository.NewCustomerAccessRepository(h.db).RevokeCustomerCredentials(r.Context(), id); err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+
+	if currentUser != nil {
+		logAuditWithDetails(h.db, r, currentUser, logger.ActionPortalCustomerDeactivate, logger.ResourcePortalCustomer, &id, name, map[string]any{
+			"email": email,
+		})
+	}
+
+	c, err := h.loadPortalCustomerWithRoles(int64(id))
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	respondJSONOK(w, c)
+}
+
+// ActivatePortalCustomer re-grants portal access to a deactivated customer.
+// Reactivation is an explicit admin decision, distinct from erasure — erased
+// customers are never reactivatable.
+func (h *PortalCustomersHandler) ActivatePortalCustomer(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	id, ok := requireIDParam(w, r, "id")
+	if !ok {
+		return
+	}
+
+	var name, email string
+	var deactivatedAt, erasedAt sql.NullString
+	if err := h.db.QueryRow(`SELECT name, email, deactivated_at, erased_at FROM portal_customers WHERE id = ?`, id).
+		Scan(&name, &email, &deactivatedAt, &erasedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondNotFound(w, r, "customer")
+			return
+		}
+		respondInternalError(w, r, err)
+		return
+	}
+	if !deactivatedAt.Valid || deactivatedAt.String == "" {
+		respondValidationError(w, r, "Portal customer is not deactivated")
+		return
+	}
+	if erasedAt.Valid && erasedAt.String != "" {
+		respondConflict(w, r, "Portal customer has been erased and cannot be reactivated")
+		return
+	}
+
+	res, err := h.db.ExecWrite(`UPDATE portal_customers SET deactivated_at = NULL, updated_at = ? WHERE id = ? AND erased_at IS NULL`, time.Now(), id)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		respondConflict(w, r, "Portal customer has been erased and cannot be reactivated")
+		return
+	}
+
+	if currentUser != nil {
+		logAuditWithDetails(h.db, r, currentUser, logger.ActionPortalCustomerActivate, logger.ResourcePortalCustomer, &id, name, map[string]any{
+			"email": email,
+		})
+	}
+
+	c, err := h.loadPortalCustomerWithRoles(int64(id))
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	respondJSONOK(w, c)
+}
+
+// PortalCustomerBulkCleanupRequest selects the stale auto-created customers
+// a cleanup run targets.
+type PortalCustomerBulkCleanupRequest struct {
+	// CreatedVia optionally filters by provenance (agent, email-intake,
+	// magic-link, ticket-import, unknown). Empty = any.
+	CreatedVia string `json:"created_via,omitempty"`
+	// OlderThanDays optionally restricts to customers created more than this
+	// many days ago. 0 = no age filter.
+	OlderThanDays int `json:"older_than_days,omitempty"`
+}
+
+// BulkCleanupPortalCustomers erases stale auto-created customers (spam and
+// one-off email senders that never became tickets) through the standard
+// erasure flow, one DSAR evidence row each, plus a single batch audit event.
+func (h *PortalCustomersHandler) BulkCleanupPortalCustomers(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := RequireAuth(w, r)
+	if !ok {
+		return
+	}
+
+	body, ok := decodeJSON[PortalCustomerBulkCleanupRequest](w, r)
+	if !ok {
+		return
+	}
+
+	actor := services.NewAuditActorFromRequest(r, currentUser, nil, "")
+	result, err := services.CleanupAutoCreatedCustomers(h.db, actor, services.CustomerBulkCleanupInput{
+		CreatedVia:    body.CreatedVia,
+		OlderThanDays: body.OlderThanDays,
+	})
+	if err != nil {
+		if se, ok := err.(*services.ServiceError); ok {
+			handleServiceError(w, r, se)
+			return
+		}
+		slog.Error("failed to run portal customer bulk cleanup", slog.String("component", "portal"), slog.Any("error", err))
+		respondInternalError(w, r, err)
+		return
+	}
+
+	respondJSONOK(w, result)
+}
+
+// eraseCustomer runs the shared erasure execution and writes the response:
+// 201 with the DSAR evidence on success, 409 on repeat erasure, 404 for an
+// unknown customer, and mapped service errors otherwise.
+func (h *PortalCustomersHandler) eraseCustomer(w http.ResponseWriter, r *http.Request, currentUser *models.User, customerID int, input services.CustomerErasureInput) {
+	actor := services.NewAuditActorFromRequest(r, currentUser, nil, "")
+	evidence, err := services.EraseCustomer(h.db, customerID, actor, input)
+	if err != nil {
+		if errors.Is(err, services.ErrCustomerAlreadyErased) {
+			respondConflict(w, r, "Portal customer has already been erased")
+			return
+		}
+		if se, ok := err.(*services.ServiceError); ok {
+			handleServiceError(w, r, se)
+			return
+		}
+		slog.Error("failed to erase portal customer", slog.String("component", "portal"), slog.Int("customer_id", customerID), slog.Any("error", err))
+		respondInternalError(w, r, err)
+		return
+	}
+
+	respondJSONCreated(w, evidence)
 }
 
 // GetOrganisationContacts returns all portal customers (contacts) for a given customer organisation
@@ -667,6 +1002,11 @@ func (h *PortalCustomersHandler) GetOrganisationContacts(w http.ResponseWriter, 
 	if err := rows.Err(); err != nil {
 		respondInternalError(w, r, err)
 		return
+	}
+
+	fieldIndex := h.loadPortalCustomerFieldIndex()
+	for i := range contacts {
+		resolvePortalCustomerCustomFieldKeys(&contacts[i], fieldIndex)
 	}
 
 	rolesByContact, err := h.loadRolesForCustomers(contactIDs)
@@ -733,16 +1073,13 @@ func (h *PortalCustomersHandler) GetOrganisationTickets(w http.ResponseWriter, r
 		return
 	}
 
-	// Org ACL is the gate; do not intersect with workspace permissions.
-	// Workspace access is still computed so we can scrub workspace_name /
-	// workspace_key for tickets whose workspace the caller can't view —
-	// org membership authorises the ticket itself, but should not double as
-	// "knows the entire workspace catalog".
-	wsAccess := map[int]struct{}{}
-	if wsIDs, err := GetAccessibleWorkspaceIDs(user, h.db, h.permService); err == nil {
-		for _, id := range wsIDs {
-			wsAccess[id] = struct{}{}
-		}
+	// Org ACL authorises reading the org's tickets; workspace visibility then
+	// limits which of those tickets are returned, so an org member never sees a
+	// ticket filed in a workspace they cannot view.
+	accessibleWorkspaceIDs, err := GetAccessibleWorkspaceIDs(user, h.db, h.permService)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
 	}
 
 	type OrgTicket struct {
@@ -759,7 +1096,7 @@ func (h *PortalCustomersHandler) GetOrganisationTickets(w http.ResponseWriter, r
 		CreatorContactEmail string `json:"creator_contact_email"`
 	}
 
-	rows, err := repository.NewItemRepository(h.db).ListOrganisationTickets(orgID, nil)
+	rows, err := repository.NewItemRepository(h.db).ListOrganisationTickets(orgID, accessibleWorkspaceIDs)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
@@ -767,18 +1104,14 @@ func (h *PortalCustomersHandler) GetOrganisationTickets(w http.ResponseWriter, r
 
 	tickets := make([]OrgTicket, len(rows))
 	for i, t := range rows {
-		name, key := t.WorkspaceName, t.WorkspaceKey
-		if _, ok := wsAccess[t.WorkspaceID]; !ok {
-			name, key = "", ""
-		}
 		tickets[i] = OrgTicket{
 			ID:                  t.ID,
 			WorkspaceID:         t.WorkspaceID,
 			WorkspaceItemNumber: t.WorkspaceItemNumber,
 			Title:               t.Title,
 			CreatedAt:           t.CreatedAt,
-			WorkspaceName:       name,
-			WorkspaceKey:        key,
+			WorkspaceName:       t.WorkspaceName,
+			WorkspaceKey:        t.WorkspaceKey,
 			StatusName:          t.StatusName,
 			StatusColor:         t.StatusColor,
 			CreatorContactName:  t.CreatorContactName,
@@ -792,11 +1125,11 @@ func (h *PortalCustomersHandler) GetOrganisationTickets(w http.ResponseWriter, r
 // loadPortalCustomerRoles loads the contact roles for a given portal customer
 func (h *PortalCustomersHandler) loadPortalCustomerRoles(customerID int) ([]models.ContactRole, error) {
 	query := `
-		SELECT cr.id, cr.name, cr.description, cr.is_system, cr.created_at
+		SELECT cr.id, cr.name, cr.description, cr.is_system, cr.sort_order, cr.created_at
 		FROM contact_roles cr
 		JOIN portal_customer_roles pcr ON cr.id = pcr.contact_role_id
 		WHERE pcr.portal_customer_id = ?
-		ORDER BY cr.is_system DESC, cr.name ASC
+		ORDER BY cr.is_system DESC, cr.sort_order ASC, cr.name ASC
 	`
 
 	rows, err := h.db.Query(query, customerID)
@@ -810,7 +1143,7 @@ func (h *PortalCustomersHandler) loadPortalCustomerRoles(customerID int) ([]mode
 		var role models.ContactRole
 		var createdAtStr string
 
-		err := rows.Scan(&role.ID, &role.Name, &role.Description, &role.IsSystem, &createdAtStr)
+		err := rows.Scan(&role.ID, &role.Name, &role.Description, &role.IsSystem, &role.SortOrder, &createdAtStr)
 		if err != nil {
 			return nil, err
 		}
@@ -850,11 +1183,11 @@ func (h *PortalCustomersHandler) loadRolesForCustomers(customerIDs []int) (map[i
 	}
 
 	query := `
-		SELECT pcr.portal_customer_id, cr.id, cr.name, cr.description, cr.is_system, cr.created_at
+		SELECT pcr.portal_customer_id, cr.id, cr.name, cr.description, cr.is_system, cr.sort_order, cr.created_at
 		FROM contact_roles cr
 		JOIN portal_customer_roles pcr ON cr.id = pcr.contact_role_id
 		WHERE pcr.portal_customer_id IN (` + strings.Join(placeholders, ",") + `)
-		ORDER BY pcr.portal_customer_id, cr.is_system DESC, cr.name ASC
+		ORDER BY pcr.portal_customer_id, cr.is_system DESC, cr.sort_order ASC, cr.name ASC
 	`
 
 	rows, err := h.db.Query(query, args...)
@@ -867,7 +1200,7 @@ func (h *PortalCustomersHandler) loadRolesForCustomers(customerIDs []int) (map[i
 		var customerID int
 		var role models.ContactRole
 		var createdAtStr string
-		if err := rows.Scan(&customerID, &role.ID, &role.Name, &role.Description, &role.IsSystem, &createdAtStr); err != nil {
+		if err := rows.Scan(&customerID, &role.ID, &role.Name, &role.Description, &role.IsSystem, &role.SortOrder, &createdAtStr); err != nil {
 			return nil, err
 		}
 		if t, err := parseTimestamp(createdAtStr); err == nil {

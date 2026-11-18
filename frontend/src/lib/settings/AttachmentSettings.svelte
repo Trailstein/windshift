@@ -1,10 +1,15 @@
 <script>
   import { onMount } from 'svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
-  import { api } from '../api.js';
-  import { AlertCircle, CheckCircle, X, Plus, Paperclip } from '@lucide/svelte';
+  import { attachmentSettings } from '../api/misc.js';
+  import AlertCircle from '@lucide/svelte/icons/alert-circle';
+  import CheckCircle from '@lucide/svelte/icons/check-circle';
+  import X from '@lucide/svelte/icons/x';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Paperclip from '@lucide/svelte/icons/paperclip';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
+  import TextField from '../components/TextField.svelte';
   import PageHeader from '../layout/PageHeader.svelte';
   import Lozenge from '../components/Lozenge.svelte';
   import Label from '../components/Label.svelte';
@@ -65,7 +70,7 @@
   
   async function loadSettings() {
     try {
-      settings = await api.attachmentSettings.get();
+      settings = await attachmentSettings.get();
       
       // Convert to form values
       maxFileSizeMB = Math.round(settings.max_file_size / 1048576); // bytes to MB
@@ -98,7 +103,7 @@
   
   async function loadStatus() {
     try {
-      status = await api.attachmentSettings.getStatus();
+      status = await attachmentSettings.getStatus();
       attachmentStatus.hydrate(status);
     } catch (err) {
       if (err.status === 404) {
@@ -124,7 +129,7 @@
         enabled: enabled
       };
 
-      await api.attachmentSettings.update(settings.id, requestData);
+      await attachmentSettings.update(settings.id, requestData);
 
       successToast(t('settings.attachments.settingsSavedSuccess'));
 
@@ -147,6 +152,11 @@
       // Auto-save after adding MIME type
       if (!initialLoad) saveSettings();
     }
+  }
+
+  // Stable, selector-safe testid for a MIME type ("image/png" → "image-png").
+  function mimeTypeTestId(mimeType) {
+    return mimeType.replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase();
   }
   
   function removeMimeType(index) {
@@ -289,19 +299,21 @@
                 </span>
                 <p class="text-xs" style="color: var(--ds-text-subtle);">{t('settings.attachments.enableAttachmentsDesc')}</p>
               </div>
-<Toggle bind:checked={enabled} disabled={!status || !status.attachment_path} />
+<Toggle bind:checked={enabled} disabled={!status || !status.attachment_path} dataTestid="attachment-enabled-toggle" />
             </div>
 
             <!-- Max File Size -->
             <div>
-              <Label for="max-file-size" color="default" class="mb-1">{t('settings.attachments.maxFileSize')}</Label>
-              <Input
+              <TextField
+                label={t('settings.attachments.maxFileSize')}
+                labelColor="default"
+                labelClass="mb-1"
                 type="number"
                 id="max-file-size"
                 bind:value={maxFileSizeMB}
                 min="1"
                 max="1024"
-                class="w-32"
+                inputClass="w-32"
                 size="small"
               />
               <DescriptionText>
@@ -359,11 +371,13 @@
                 class="flex-1"
                 size="small"
               />
+              <!-- shortcut-guard-exempt: inline chip add, not a modal-opening create affordance -->
               <Button
                 variant="default"
                 icon={Plus}
                 onclick={addMimeType}
                 disabled={!newMimeType.trim() || saving}
+                dataTestid="attachment-add-mime-button"
               >
                 {t('common.add')}
               </Button>
@@ -372,7 +386,7 @@
 
           <!-- Current MIME Types -->
           {#if allowedMimeTypes.length > 0}
-            <div>
+            <div data-testid="attachment-mime-types">
               <span class="block font-medium text-sm mb-2" style="color: var(--ds-text);">{t('settings.attachments.allowedMimeTypes')} ({allowedMimeTypes.length}):</span>
               <div class="flex flex-wrap gap-2 max-h-48 overflow-y-auto p-1">
                 {#each allowedMimeTypes as mimeType, index}
@@ -387,6 +401,7 @@
                       disabled={saving}
                       class="ml-1 hover:opacity-70 transition-opacity disabled:opacity-50"
                       aria-label="Remove {mimeType}"
+                      data-testid={`attachment-remove-mime-${mimeTypeTestId(mimeType)}`}
                     >
                       <X class="w-3 h-3" />
                     </button>

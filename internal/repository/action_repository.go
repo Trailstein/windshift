@@ -38,6 +38,14 @@ func applyActionNulls(a *models.Action, description, triggerConfig sql.NullStrin
 	}
 }
 
+// applyCurrentRevision sets the live revision pointer from a scanned NULL-or-int.
+func applyCurrentRevision(a *models.Action, currentRevisionID sql.NullInt64) {
+	if currentRevisionID.Valid {
+		v := int(currentRevisionID.Int64)
+		a.CurrentRevisionID = &v
+	}
+}
+
 func (r *ActionRepository) loadAllowedRoleIDs(actionID int) ([]int, error) {
 	rows, err := r.db.Query(`
 		SELECT role_id
@@ -83,13 +91,13 @@ func replaceAllowedRoleIDs(tx database.Tx, actionID int, roleIDs []int) error {
 func (r *ActionRepository) GetByID(id int) (*models.Action, error) {
 	var action models.Action
 	var description, triggerConfig sql.NullString
-	var createdBy, actorUserID sql.NullInt64
+	var createdBy, actorUserID, currentRevisionID sql.NullInt64
 	var creatorName, actorName sql.NullString
 
 	err := r.db.QueryRow(`
 		SELECT a.id, a.workspace_id, a.name, a.description, a.is_enabled,
 		       a.trigger_type, a.trigger_config, a.created_by, a.actor_user_id,
-		       a.created_at, a.updated_at,
+		       a.current_revision_id, a.created_at, a.updated_at,
 		       u.first_name || ' ' || u.last_name,
 		       actor.first_name || ' ' || actor.last_name
 		FROM actions a
@@ -99,7 +107,7 @@ func (r *ActionRepository) GetByID(id int) (*models.Action, error) {
 	`, id).Scan(
 		&action.ID, &action.WorkspaceID, &action.Name, &description, &action.IsEnabled,
 		&action.TriggerType, &triggerConfig, &createdBy, &actorUserID,
-		&action.CreatedAt, &action.UpdatedAt,
+		&currentRevisionID, &action.CreatedAt, &action.UpdatedAt,
 		&creatorName, &actorName,
 	)
 
@@ -111,6 +119,7 @@ func (r *ActionRepository) GetByID(id int) (*models.Action, error) {
 	}
 
 	applyActionNulls(&action, description, triggerConfig, createdBy, actorUserID)
+	applyCurrentRevision(&action, currentRevisionID)
 	if creatorName.Valid {
 		action.CreatorName = creatorName.String
 	}
@@ -144,7 +153,7 @@ func (r *ActionRepository) ListByWorkspace(workspaceID int) ([]*models.Action, e
 	rows, err := r.db.Query(`
 		SELECT a.id, a.workspace_id, a.name, a.description, a.is_enabled,
 		       a.trigger_type, a.trigger_config, a.created_by, a.actor_user_id,
-		       a.created_at, a.updated_at,
+		       a.current_revision_id, a.created_at, a.updated_at,
 		       u.first_name || ' ' || u.last_name,
 		       actor.first_name || ' ' || actor.last_name
 		FROM actions a
@@ -162,13 +171,13 @@ func (r *ActionRepository) ListByWorkspace(workspaceID int) ([]*models.Action, e
 	for rows.Next() {
 		action := &models.Action{}
 		var description, triggerConfig sql.NullString
-		var createdBy, actorUserID sql.NullInt64
+		var createdBy, actorUserID, currentRevisionID sql.NullInt64
 		var creatorName, actorName sql.NullString
 
 		err := rows.Scan(
 			&action.ID, &action.WorkspaceID, &action.Name, &description, &action.IsEnabled,
 			&action.TriggerType, &triggerConfig, &createdBy, &actorUserID,
-			&action.CreatedAt, &action.UpdatedAt,
+			&currentRevisionID, &action.CreatedAt, &action.UpdatedAt,
 			&creatorName, &actorName,
 		)
 		if err != nil {
@@ -176,6 +185,7 @@ func (r *ActionRepository) ListByWorkspace(workspaceID int) ([]*models.Action, e
 		}
 
 		applyActionNulls(action, description, triggerConfig, createdBy, actorUserID)
+		applyCurrentRevision(action, currentRevisionID)
 		if creatorName.Valid {
 			action.CreatorName = creatorName.String
 		}
@@ -203,12 +213,60 @@ func (r *ActionRepository) ListByWorkspace(workspaceID int) ([]*models.Action, e
 	return actions, nil
 }
 
+// ListEnabledByTrigger returns every enabled action across all workspaces
+// with the given trigger type, with nodes and edges loaded. Used by
+// background sweepers that evaluate time-based triggers (WI-1132).
+func (r *ActionRepository) ListEnabledByTrigger(triggerType models.ActionTriggerType) ([]*models.Action, error) {
+	rows, err := r.db.Query(`
+		SELECT a.id, a.workspace_id, a.name, a.description, a.is_enabled,
+		       a.trigger_type, a.trigger_config, a.created_by, a.actor_user_id,
+		       a.current_revision_id, a.created_at, a.updated_at
+		FROM actions a
+		WHERE a.is_enabled = true AND a.trigger_type = ?
+		ORDER BY a.id ASC
+	`, triggerType)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query enabled actions by trigger: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var actions []*models.Action
+	for rows.Next() {
+		action := &models.Action{}
+		var description, triggerConfig sql.NullString
+		var createdBy, actorUserID, currentRevisionID sql.NullInt64
+		if err := rows.Scan(
+			&action.ID, &action.WorkspaceID, &action.Name, &description, &action.IsEnabled,
+			&action.TriggerType, &triggerConfig, &createdBy, &actorUserID,
+			&currentRevisionID, &action.CreatedAt, &action.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan action: %w", err)
+		}
+		applyActionNulls(action, description, triggerConfig, createdBy, actorUserID)
+		applyCurrentRevision(action, currentRevisionID)
+		actions = append(actions, action)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	// Release the cursor before loading nodes/edges: holding it while the
+	// nested queries run deadlocks a one-connection read pool.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := r.populateNodesAndEdges(actions); err != nil {
+		return nil, err
+	}
+	return actions, nil
+}
+
 // ListEnabledByWorkspace lists all enabled actions for a workspace
 func (r *ActionRepository) ListEnabledByWorkspace(workspaceID int) ([]*models.Action, error) {
 	rows, err := r.db.Query(`
 		SELECT a.id, a.workspace_id, a.name, a.description, a.is_enabled,
 		       a.trigger_type, a.trigger_config, a.created_by, a.actor_user_id,
-		       a.created_at, a.updated_at
+		       a.current_revision_id, a.created_at, a.updated_at
 		FROM actions a
 		WHERE a.workspace_id = ? AND a.is_enabled = true
 		ORDER BY a.created_at DESC
@@ -222,40 +280,106 @@ func (r *ActionRepository) ListEnabledByWorkspace(workspaceID int) ([]*models.Ac
 	for rows.Next() {
 		action := &models.Action{}
 		var description, triggerConfig sql.NullString
-		var createdBy, actorUserID sql.NullInt64
+		var createdBy, actorUserID, currentRevisionID sql.NullInt64
 
 		err := rows.Scan(
 			&action.ID, &action.WorkspaceID, &action.Name, &description, &action.IsEnabled,
 			&action.TriggerType, &triggerConfig, &createdBy, &actorUserID,
-			&action.CreatedAt, &action.UpdatedAt,
+			&currentRevisionID, &action.CreatedAt, &action.UpdatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan action: %w", err)
 		}
 
 		applyActionNulls(action, description, triggerConfig, createdBy, actorUserID)
-
-		// Load nodes for execution
-		nodes, err := r.GetNodesByActionID(action.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get action nodes: %w", err)
-		}
-		action.Nodes = nodes
-
-		// Load edges for execution
-		edges, err := r.GetEdgesByActionID(action.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get action edges: %w", err)
-		}
-		action.Edges = edges
-
+		applyCurrentRevision(action, currentRevisionID)
 		actions = append(actions, action)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("failed to iterate enabled actions: %w", err)
+	}
+	// Release the cursor before loading nodes/edges: holding it while the
+	// nested queries run deadlocks a one-connection read pool.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := r.populateNodesAndEdges(actions); err != nil {
+		return nil, err
 	}
 
 	return actions, nil
+}
+
+// populateNodesAndEdges attaches nodes and edges to every action using one
+// query per relation.
+func (r *ActionRepository) populateNodesAndEdges(actions []*models.Action) error {
+	if len(actions) == 0 {
+		return nil
+	}
+	ids := make([]int, len(actions))
+	byID := make(map[int]*models.Action, len(actions))
+	for i, a := range actions {
+		ids[i] = a.ID
+		byID[a.ID] = a
+	}
+	nodeRows, err := r.db.Query(`
+		SELECT id, action_id, node_type, node_config, position_x, position_y, created_at, updated_at
+		FROM action_nodes
+		WHERE action_id IN (`+placeholders(len(ids))+`)
+		ORDER BY action_id, id
+	`, intArgs(ids)...)
+	if err != nil {
+		return fmt.Errorf("failed to query action nodes: %w", err)
+	}
+	for nodeRows.Next() {
+		var n models.ActionNode
+		if err := nodeRows.Scan(&n.ID, &n.ActionID, &n.NodeType, &n.NodeConfig, &n.PositionX, &n.PositionY, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			_ = nodeRows.Close()
+			return fmt.Errorf("failed to scan action node: %w", err)
+		}
+		if a, ok := byID[n.ActionID]; ok {
+			a.Nodes = append(a.Nodes, n)
+		}
+	}
+	if err := nodeRows.Err(); err != nil {
+		_ = nodeRows.Close()
+		return fmt.Errorf("failed to iterate action nodes: %w", err)
+	}
+	if err := nodeRows.Close(); err != nil {
+		return fmt.Errorf("failed to close action nodes: %w", err)
+	}
+
+	edgeRows, err := r.db.Query(`
+		SELECT id, action_id, source_node_id, target_node_id, edge_type, source_handle, target_handle, created_at
+		FROM action_edges
+		WHERE action_id IN (`+placeholders(len(ids))+`)
+		ORDER BY action_id, id
+	`, intArgs(ids)...)
+	if err != nil {
+		return fmt.Errorf("failed to query action edges: %w", err)
+	}
+	defer func() { _ = edgeRows.Close() }()
+	for edgeRows.Next() {
+		var e models.ActionEdge
+		var sourceHandle, targetHandle sql.NullString
+		if err := edgeRows.Scan(&e.ID, &e.ActionID, &e.SourceNodeID, &e.TargetNodeID, &e.EdgeType, &sourceHandle, &targetHandle, &e.CreatedAt); err != nil {
+			return fmt.Errorf("failed to scan action edge: %w", err)
+		}
+		if sourceHandle.Valid {
+			e.SourceHandle = sourceHandle.String
+		}
+		if targetHandle.Valid {
+			e.TargetHandle = targetHandle.String
+		}
+		if a, ok := byID[e.ActionID]; ok {
+			a.Edges = append(a.Edges, e)
+		}
+	}
+	if err := edgeRows.Err(); err != nil {
+		return fmt.Errorf("failed to iterate action edges: %w", err)
+	}
+	return nil
 }
 
 // Create creates a new action
@@ -520,12 +644,12 @@ func (r *ActionRepository) CreateExecutionLog(log *models.ActionExecutionLog) (i
 	err := r.db.QueryRow(`
 		INSERT INTO action_execution_logs (
 			action_id, item_id, trigger_event, status,
-			trigger_user_id, effective_actor_user_id, started_at, durable_event_key
+			trigger_user_id, effective_actor_user_id, started_at, durable_event_key, definition_revision_id
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
 	`,
 		log.ActionID, log.ItemID, log.TriggerEvent, log.Status,
-		log.TriggerUserID, log.EffectiveActorUserID, time.Now(), durableEventKeyValue(log.DurableEventKey),
+		log.TriggerUserID, log.EffectiveActorUserID, time.Now(), durableEventKeyValue(log.DurableEventKey), log.DefinitionRevisionID,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create execution log: %w", err)
@@ -545,22 +669,28 @@ func durableEventKeyValue(key string) any {
 // event/action pair. Manual and legacy logs have no durable key.
 func (r *ActionRepository) GetExecutionLogByDurableTarget(eventKey string, actionID int) (*models.ActionExecutionLog, error) {
 	log := &models.ActionExecutionLog{}
-	var itemID, triggerUserID, effectiveActorUserID sql.NullInt64
+	var itemID, triggerUserID, effectiveActorUserID, definitionRevisionID sql.NullInt64
 	var completedAt sql.NullTime
 	var errorMessage, executionTrace sql.NullString
 	err := r.db.QueryRow(`
 		SELECT id, action_id, item_id, trigger_event, status,
 		       trigger_user_id, effective_actor_user_id, started_at,
-		       completed_at, error_message, execution_trace, durable_event_key
+		       completed_at, error_message, execution_trace, durable_event_key,
+		       definition_revision_id
 		FROM action_execution_logs
 		WHERE durable_event_key = ? AND action_id = ?
 	`, eventKey, actionID).Scan(
 		&log.ID, &log.ActionID, &itemID, &log.TriggerEvent, &log.Status,
 		&triggerUserID, &effectiveActorUserID, &log.StartedAt,
 		&completedAt, &errorMessage, &executionTrace, &log.DurableEventKey,
+		&definitionRevisionID,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if definitionRevisionID.Valid {
+		value := int(definitionRevisionID.Int64)
+		log.DefinitionRevisionID = &value
 	}
 	if itemID.Valid {
 		value := int(itemID.Int64)
@@ -590,13 +720,42 @@ func (r *ActionRepository) GetExecutionLogByDurableTarget(eventKey string, actio
 func (r *ActionRepository) UpdateExecutionLog(log *models.ActionExecutionLog) error {
 	_, err := r.db.ExecWrite(`
 		UPDATE action_execution_logs SET
-			status = ?, completed_at = ?, error_message = ?, execution_trace = ?
+			status = ?, completed_at = ?, error_message = ?, execution_trace = ?,
+			definition_revision_id = ?
 		WHERE id = ?
 	`,
-		log.Status, log.CompletedAt, log.ErrorMessage, log.ExecutionTrace, log.ID,
+		log.Status, log.CompletedAt, log.ErrorMessage, log.ExecutionTrace,
+		log.DefinitionRevisionID, log.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update execution log: %w", err)
+	}
+	return nil
+}
+
+// MarkExecutionReconciliationRequired persists the write-ahead marker for an
+// execution whose script may commit a side effect. It promotes a running or
+// previously failed attempt to reconciliation_required, so a crash after the
+// commit leaves the log non-replayable. A no-op update is an error: the caller
+// must not dispatch a write whose marker was not persisted. It never overwrites
+// a terminal completed/reconciliation_required/skipped status.
+func (r *ActionRepository) MarkExecutionReconciliationRequired(logID int) error {
+	result, err := r.db.ExecWrite(`
+		UPDATE action_execution_logs
+		SET status = ?, error_message = ?
+		WHERE id = ? AND status IN (?, ?)
+	`, models.ActionStatusReconciliationRequired,
+		"requires reconciliation: a script write was in flight",
+		logID, models.ActionStatusRunning, models.ActionStatusFailed)
+	if err != nil {
+		return fmt.Errorf("failed to mark execution reconciliation required: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to check execution marker rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("execution log %d is not in a markable state", logID)
 	}
 	return nil
 }
@@ -607,6 +766,7 @@ func (r *ActionRepository) GetExecutionLogsByActionID(actionID, limit, offset in
 		SELECT l.id, l.action_id, l.item_id, l.trigger_event, l.status,
 		       l.trigger_user_id, l.effective_actor_user_id,
 		       l.started_at, l.completed_at, l.error_message, l.execution_trace,
+		       l.definition_revision_id,
 		       a.name, i.title
 		FROM action_execution_logs l
 		LEFT JOIN actions a ON l.action_id = a.id
@@ -629,6 +789,7 @@ func (r *ActionRepository) GetExecutionLogsByWorkspaceID(workspaceID, limit, off
 		SELECT l.id, l.action_id, l.item_id, l.trigger_event, l.status,
 		       l.trigger_user_id, l.effective_actor_user_id,
 		       l.started_at, l.completed_at, l.error_message, l.execution_trace,
+		       l.definition_revision_id,
 		       a.name, i.title
 		FROM action_execution_logs l
 		LEFT JOIN actions a ON l.action_id = a.id
@@ -695,6 +856,7 @@ func (r *ActionRepository) GetRecentExecutionLogs(opts RecentExecutionLogsOpts) 
 		SELECT l.id, l.action_id, l.item_id, l.trigger_event, l.status,
 		       l.trigger_user_id, l.effective_actor_user_id,
 		       l.started_at, l.completed_at, l.error_message, l.execution_trace,
+		       l.definition_revision_id,
 		       a.name, i.title, w.id, w.name
 		FROM action_execution_logs l
 		LEFT JOIN actions a ON l.action_id = a.id
@@ -715,7 +877,7 @@ func (r *ActionRepository) GetRecentExecutionLogs(opts RecentExecutionLogsOpts) 
 	var logs []*models.ActionExecutionLog
 	for rows.Next() {
 		log := &models.ActionExecutionLog{}
-		var itemID, triggerUserID, effectiveActorUserID, workspaceID sql.NullInt64
+		var itemID, triggerUserID, effectiveActorUserID, workspaceID, definitionRevisionID sql.NullInt64
 		var completedAt sql.NullTime
 		var errorMessage, executionTrace, actionName, itemTitle, workspaceName sql.NullString
 
@@ -723,9 +885,15 @@ func (r *ActionRepository) GetRecentExecutionLogs(opts RecentExecutionLogsOpts) 
 			&log.ID, &log.ActionID, &itemID, &log.TriggerEvent, &log.Status,
 			&triggerUserID, &effectiveActorUserID,
 			&log.StartedAt, &completedAt, &errorMessage, &executionTrace,
+			&definitionRevisionID,
 			&actionName, &itemTitle, &workspaceID, &workspaceName,
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan recent execution log: %w", err)
+		}
+
+		if definitionRevisionID.Valid {
+			v := int(definitionRevisionID.Int64)
+			log.DefinitionRevisionID = &v
 		}
 
 		if itemID.Valid {
@@ -778,7 +946,7 @@ func (r *ActionRepository) scanExecutionLogs(rows *sql.Rows) ([]*models.ActionEx
 	var logs []*models.ActionExecutionLog
 	for rows.Next() {
 		log := &models.ActionExecutionLog{}
-		var itemID, triggerUserID, effectiveActorUserID sql.NullInt64
+		var itemID, triggerUserID, effectiveActorUserID, definitionRevisionID sql.NullInt64
 		var completedAt sql.NullTime
 		var errorMessage, executionTrace, actionName, itemTitle sql.NullString
 
@@ -786,10 +954,16 @@ func (r *ActionRepository) scanExecutionLogs(rows *sql.Rows) ([]*models.ActionEx
 			&log.ID, &log.ActionID, &itemID, &log.TriggerEvent, &log.Status,
 			&triggerUserID, &effectiveActorUserID,
 			&log.StartedAt, &completedAt, &errorMessage, &executionTrace,
+			&definitionRevisionID,
 			&actionName, &itemTitle,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan execution log: %w", err)
+		}
+
+		if definitionRevisionID.Valid {
+			v := int(definitionRevisionID.Int64)
+			log.DefinitionRevisionID = &v
 		}
 
 		if itemID.Valid {
@@ -843,13 +1017,13 @@ func (r *ActionRepository) BatchInsertExecutionLogs(logs []models.ActionExecutio
 			INSERT INTO action_execution_logs (
 				action_id, item_id, trigger_event, status,
 				trigger_user_id, effective_actor_user_id,
-				started_at, completed_at, error_message, execution_trace
+				started_at, completed_at, error_message, execution_trace, definition_revision_id
 			)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			log.ActionID, log.ItemID, log.TriggerEvent, log.Status,
 			log.TriggerUserID, log.EffectiveActorUserID,
-			log.StartedAt, log.CompletedAt, log.ErrorMessage, log.ExecutionTrace,
+			log.StartedAt, log.CompletedAt, log.ErrorMessage, log.ExecutionTrace, log.DefinitionRevisionID,
 		)
 		if err != nil {
 			return fmt.Errorf("failed to insert execution log: %w", err)

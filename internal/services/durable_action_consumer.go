@@ -18,21 +18,23 @@ import (
 )
 
 const (
-	DurableActionCompatibilityEvent = "action.triggered.v1"
-	DurableSCMObservationEvent      = "scm.action_observed.v1"
+	DurableActionRequestedEvent = "action.triggered.v1"
+	DurableSCMObservationEvent  = "scm.action_observed.v1"
 
-	DurableCompatibilityActionConsumerKey = "actions.compatibility.v1"
-	DurableItemActionConsumerKey          = "actions.items.v1"
-	DurableSCMActionConsumerKey           = "actions.scm.v1"
+	// Consumer key strings keep their historic names so an upgrade does not
+	// re-deliver side effects that were already processed.
+	DurableSideEffectActionConsumerKey = "actions.compatibility.v1"
+	DurableItemActionConsumerKey       = "actions.items.v1"
+	DurableSCMActionConsumerKey        = "actions.scm.v1"
 
 	durableItemActionCutoverKey = "actions.items.canonical.v1"
 )
 
-// ActionCutover is the durable boundary after which canonical domain events
-// are authoritative for automation admission.
+// ActionCutover is the durable event boundary after which canonical domain
+// events are authoritative for automation admission.
 type ActionCutover = actionevents.Cutover
 
-// DurableActionIngress persists compatibility and SCM action facts without an
+// DurableActionIngress persists side-effect and SCM action facts without an
 // in-memory admission queue.
 type DurableActionIngress struct {
 	db    database.Database
@@ -43,20 +45,14 @@ func NewDurableActionIngress(db database.Database) *DurableActionIngress {
 	return &DurableActionIngress{db: db, store: events.NewStore(db)}
 }
 
-// Emit appends one durable trigger. Canonical item events replace legacy item
-// trigger shapes after the recorded cutover.
+// Emit appends one durable side-effect trigger. Item triggers are derived from
+// canonical item facts, so their synchronous legacy shape is never journaled.
 func (i *DurableActionIngress) Emit(ctx context.Context, actionEvent *models.ActionEvent) error {
 	if actionEvent == nil {
 		return errors.New("action event is required")
 	}
 	if isItemActionTrigger(actionEvent.EventType) {
-		cutover, err := i.CurrentCanonicalItemsCutover(ctx)
-		if err != nil {
-			return err
-		}
-		if cutover != nil {
-			return nil
-		}
+		return nil
 	}
 
 	input, err := durableActionEventInput(actionEvent)
@@ -85,10 +81,11 @@ func (i *DurableActionIngress) EmitInTx(ctx context.Context, tx database.Tx, act
 
 func durableActionEventInput(actionEvent *models.ActionEvent) (events.NewEvent, error) {
 	workspaceID := actionEvent.WorkspaceID
-	input, err := actionevents.NewCompatibilityEvent(actionevents.CompatibilityInput{
+	input, err := actionevents.NewSideEffectEvent(actionevents.SideEffectInput{
 		Payload: actionEvent, WorkspaceID: &workspaceID,
 		AggregateType: "action_workspace", AggregateID: strconv.Itoa(workspaceID),
-		EventType: DurableActionCompatibilityEvent, ActorUserID: actionEvent.ActorUserID,
+		EventType: DurableActionRequestedEvent, ActorUserID: actionEvent.ActorUserID,
+		ActorKind: actionEvent.ActorKind, SourceKind: actionEvent.SourceKind,
 		CorrelationID: actionEvent.ExecutionChainID,
 	})
 	if err != nil {
@@ -139,17 +136,17 @@ type actionCutoverQuery interface {
 func ConfigureDurableActionConsumers(ctx context.Context, store *events.Store, cutover *ActionCutover) error {
 	return actionevents.ConfigureCutoverConsumers(ctx, store, cutover, events.Consumer{
 		Key: DurableItemActionConsumerKey, HandlerVersion: 1,
-		EventTypes: []string{itemevents.Created, itemevents.Updated, itemevents.StatusChanged, itemevents.Linked},
+		EventTypes: []string{itemevents.Created, itemevents.Updated, itemevents.StatusChanged, itemevents.StatusLooped, itemevents.Linked},
 	},
-		events.Consumer{Key: DurableCompatibilityActionConsumerKey, HandlerVersion: 1, Active: true, StartEventID: 1, EventTypes: []string{DurableActionCompatibilityEvent}},
+		events.Consumer{Key: DurableSideEffectActionConsumerKey, HandlerVersion: 1, Active: true, StartEventID: 1, EventTypes: []string{DurableActionRequestedEvent}},
 		events.Consumer{Key: DurableSCMActionConsumerKey, HandlerVersion: 1, Active: true, StartEventID: 1, EventTypes: []string{DurableSCMObservationEvent}},
 	)
 }
 
 // PrepareDurableActionEngine installs subscriptions and handlers before the
-// shared engine starts. Activation is a one-way deployment operation recorded
-// in the database, so later replicas do not need the activation flag.
-func PrepareDurableActionEngine(ctx context.Context, engine *events.Engine, actions *ActionService, activate bool) error {
+// shared engine starts. The canonical cutover is recorded on first start and
+// only anchors the consumer's start event id on later starts.
+func PrepareDurableActionEngine(ctx context.Context, engine *events.Engine, actions *ActionService) error {
 	if engine == nil || actions == nil {
 		return errors.New("domain event engine and action service are required")
 	}
@@ -157,7 +154,7 @@ func PrepareDurableActionEngine(ctx context.Context, engine *events.Engine, acti
 	if err != nil {
 		return err
 	}
-	if activate && cutover == nil {
+	if cutover == nil {
 		cutover, err = actions.durableIngress.ActivateCanonicalItems(ctx)
 		if err != nil {
 			return err
@@ -168,7 +165,7 @@ func PrepareDurableActionEngine(ctx context.Context, engine *events.Engine, acti
 	}
 	handler := NewDurableActionConsumer(actions.db, actions)
 	for _, key := range []string{
-		DurableCompatibilityActionConsumerKey,
+		DurableSideEffectActionConsumerKey,
 		DurableItemActionConsumerKey,
 		DurableSCMActionConsumerKey,
 	} {
@@ -198,7 +195,7 @@ func (c *DurableActionConsumer) Handle(ctx context.Context, event events.Event) 
 			return actionevents.Callbacks{
 				Completed: func(actionID int) (bool, error) {
 					existing, err := c.actions.repo.GetExecutionLogByDurableTarget(event.Key, actionID)
-					return err == nil && existing.Status == models.ActionStatusCompleted, err
+					return err == nil && (existing.Status == models.ActionStatusCompleted || existing.Status == models.ActionStatusReconciliationRequired), err
 				},
 				Execute: func(actionID int) (bool, error) {
 					action, err := c.actions.repo.GetByID(actionID)
@@ -206,6 +203,12 @@ func (c *DurableActionConsumer) Handle(ctx context.Context, event events.Event) 
 						return errors.Is(err, sql.ErrNoRows), fmt.Errorf("load frozen action %d: %w", actionID, err)
 					}
 					if err := c.actions.executeActionForEvent(ctx, action, actionEvent, nil, event.Key); err != nil {
+						// A reconciliation-required failure already committed a partial
+						// write, so automatic replay would repeat it. Report it as
+						// permanent so the event is not redelivered.
+						if errors.Is(err, ErrActionReconciliationRequired) {
+							return true, fmt.Errorf("execute frozen action %d: %w", actionID, err)
+						}
 						return false, fmt.Errorf("execute frozen action %d: %w", actionID, err)
 					}
 					return false, nil
@@ -238,12 +241,12 @@ func actionEventFromDomainEvent(event events.Event) (*models.ActionEvent, string
 	if event.PayloadVersion != 1 {
 		return nil, "", fmt.Errorf("unsupported action event %s payload version %d", event.Type, event.PayloadVersion)
 	}
-	if event.Type == DurableActionCompatibilityEvent || event.Type == DurableSCMObservationEvent {
+	if event.Type == DurableActionRequestedEvent || event.Type == DurableSCMObservationEvent {
 		var actionEvent models.ActionEvent
 		if err := json.Unmarshal(event.Payload, &actionEvent); err != nil {
 			return nil, "", fmt.Errorf("decode %s payload: %w", event.Type, err)
 		}
-		consumerKey := DurableCompatibilityActionConsumerKey
+		consumerKey := DurableSideEffectActionConsumerKey
 		if event.Type == DurableSCMObservationEvent {
 			consumerKey = DurableSCMActionConsumerKey
 		}
@@ -260,6 +263,7 @@ func actionEventFromDomainEvent(event events.Event) (*models.ActionEvent, string
 		actionEvent.EventType = models.ActionTriggerItemCreated
 		actionEvent.WorkspaceID = payload.Item.WorkspaceID
 		actionEvent.ItemID = payload.Item.ID
+		actionEvent.ItemTypeID = payload.Item.ItemTypeID
 		actionEvent.NewValues = itemSnapshotValues(payload.Item)
 		applyAutomation(actionEvent, payload.Automation)
 	case itemevents.Updated:
@@ -270,6 +274,7 @@ func actionEventFromDomainEvent(event events.Event) (*models.ActionEvent, string
 		actionEvent.EventType = models.ActionTriggerItemUpdated
 		actionEvent.WorkspaceID = payload.Item.WorkspaceID
 		actionEvent.ItemID = payload.Item.ID
+		actionEvent.ItemTypeID = payload.Item.ItemTypeID
 		actionEvent.OldValues, actionEvent.NewValues = changedValues(payload.Changes)
 		applyAutomation(actionEvent, payload.Automation)
 	case itemevents.StatusChanged:
@@ -280,9 +285,23 @@ func actionEventFromDomainEvent(event events.Event) (*models.ActionEvent, string
 		actionEvent.EventType = models.ActionTriggerStatusTransition
 		actionEvent.WorkspaceID = payload.Item.WorkspaceID
 		actionEvent.ItemID = payload.Item.ID
-		actionEvent.OldValues = map[string]any{"status_id": payload.OldStatusID}
+		actionEvent.ItemTypeID = payload.Item.ItemTypeID
+		actionEvent.OldValues = map[string]any{"status_id": nullableInt(payload.OldStatusID)}
 		actionEvent.NewValues = itemSnapshotValues(payload.Item)
-		actionEvent.NewValues["status_id"] = payload.NewStatusID
+		actionEvent.NewValues["status_id"] = nullableInt(payload.NewStatusID)
+		applyAutomation(actionEvent, payload.Automation)
+	case itemevents.StatusLooped:
+		var payload itemevents.StatusChangedV1
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return nil, "", fmt.Errorf("decode item.status_looped: %w", err)
+		}
+		actionEvent.EventType = models.ActionTriggerStatusLoop
+		actionEvent.WorkspaceID = payload.Item.WorkspaceID
+		actionEvent.ItemID = payload.Item.ID
+		actionEvent.ItemTypeID = payload.Item.ItemTypeID
+		actionEvent.OldValues = map[string]any{"status_id": nullableInt(payload.OldStatusID)}
+		actionEvent.NewValues = itemSnapshotValues(payload.Item)
+		actionEvent.NewValues["status_id"] = nullableInt(payload.NewStatusID)
 		applyAutomation(actionEvent, payload.Automation)
 	case itemevents.Linked:
 		var payload itemevents.LinkChangedV1
@@ -308,11 +327,21 @@ func actionEventFromDomainEvent(event events.Event) (*models.ActionEvent, string
 func itemSnapshotValues(item itemevents.ItemSnapshot) map[string]any {
 	return map[string]any{
 		"id": item.ID, "workspace_id": item.WorkspaceID, "workspace_item_number": item.WorkspaceItemNumber,
-		"item_type_id": item.ItemTypeID, "title": item.Title, "description": item.Description,
-		"status_id": item.StatusID, "priority_id": item.PriorityID, "assignee_id": item.AssigneeID,
-		"creator_id": item.CreatorID, "parent_id": item.ParentID, "iteration_id": item.IterationID,
-		"project_id": item.ProjectID, "request_type_id": item.RequestTypeID,
+		"item_type_id": nullableInt(item.ItemTypeID), "title": item.Title, "description": item.Description,
+		"status_id": nullableInt(item.StatusID), "priority_id": nullableInt(item.PriorityID), "assignee_id": nullableInt(item.AssigneeID),
+		"creator_id": nullableInt(item.CreatorID), "parent_id": nullableInt(item.ParentID), "iteration_id": nullableInt(item.IterationID),
+		"project_id": nullableInt(item.ProjectID), "request_type_id": nullableInt(item.RequestTypeID),
 	}
+}
+
+// nullableInt dereferences an optional id for action-event value maps so
+// template substitution and numeric coercion see numbers instead of pointer
+// addresses or rejected pointer types.
+func nullableInt(v *int) any {
+	if v == nil {
+		return nil
+	}
+	return *v
 }
 
 func changedValues(changes []itemevents.FieldChange) (oldValues, newValues map[string]any) {
@@ -346,7 +375,7 @@ func eventActorUserID(event events.Event) int {
 func isItemActionTrigger(trigger models.ActionTriggerType) bool {
 	switch trigger {
 	case models.ActionTriggerItemCreated, models.ActionTriggerItemUpdated,
-		models.ActionTriggerStatusTransition, models.ActionTriggerItemLinked:
+		models.ActionTriggerStatusTransition, models.ActionTriggerStatusLoop, models.ActionTriggerItemLinked:
 		return true
 	default:
 		return false

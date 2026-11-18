@@ -1,6 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
-  import { Loader } from '@lucide/svelte';
+  import Loader from '@lucide/svelte/icons/loader';
   import { t } from '../stores/i18n.svelte.js';
   import MobileSheet from './MobileSheet.svelte';
 

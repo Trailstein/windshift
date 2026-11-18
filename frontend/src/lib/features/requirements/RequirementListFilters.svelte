@@ -1,5 +1,6 @@
 <script>
-  import { Filter, X } from '@lucide/svelte';
+  import Filter from '@lucide/svelte/icons/filter';
+import X from '@lucide/svelte/icons/x';
   import { useDebounce } from 'runed';
   import SearchInput from '../../components/SearchInput.svelte';
   import Select from '../../components/Select.svelte';

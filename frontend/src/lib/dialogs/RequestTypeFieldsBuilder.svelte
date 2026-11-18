@@ -1,11 +1,22 @@
 <script>
+  import { createOwnedPopup } from '../utils/overlayScope.js';
+  const ownedPopup = createOwnedPopup();
   import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
   import StateDisplay from '../components/StateDisplay.svelte';
   import { attachClosestEdge, extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge';
   import { createPopover, melt } from '@melt-ui/svelte';
   import { tick } from 'svelte';
-  import { api } from '../api.js';
-  import { Plus, Trash2, Pencil, Type, AlignLeft, ListChecks, ToggleLeft, AlertTriangle, Search, X } from '@lucide/svelte';
+  import { requestTypes } from '../api/channels.js';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Type from '@lucide/svelte/icons/type';
+  import AlignLeft from '@lucide/svelte/icons/align-left';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
+  import ToggleLeft from '@lucide/svelte/icons/toggle-left';
+  import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+  import Search from '@lucide/svelte/icons/search';
+  import X from '@lucide/svelte/icons/x';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import Spinner from '../components/Spinner.svelte';
@@ -44,9 +55,9 @@
   // the legacy request-type behavior while allowing reuse for asset reports.
   // The default updateFields closes over channelId since the route requires it.
   const handlers = $derived(apiHandlers || {
-    getFields: (id) => api.requestTypes.getFields(id),
-    getAvailableFields: (id) => api.requestTypes.getAvailableFields(id),
-    updateFields: (id, fields) => api.requestTypes.updateFields(channelId, id, fields)
+    getFields: (id) => requestTypes.getFields(id),
+    getAvailableFields: (id) => requestTypes.getAvailableFields(id),
+    updateFields: (id, fields) => requestTypes.updateFields(channelId, id, fields)
   });
   const activeResourceId = $derived(resourceId ?? requestTypeId);
   const activeResourceName = $derived(resourceName || requestTypeName);
@@ -92,7 +103,9 @@
   } = createPopover({
     forceVisible: true,
     positioning: { placement: 'bottom-start', gutter: 6 },
-    portal: 'body'
+    portal: 'body',
+    disableFocusTrap: ownedPopup.withinModal,
+    closeFocus: ownedPopup.withinModal ? null : undefined,
   });
 
   $effect(() => {
@@ -194,7 +207,7 @@
 
   async function loadRequestType() {
     try {
-      requestTypeRow = await api.requestTypes.get(requestTypeId);
+      requestTypeRow = await requestTypes.get(requestTypeId);
       titleTemplate = requestTypeRow?.title_template || '';
     } catch (err) {
       console.error('Failed to load request type:', err);
@@ -211,8 +224,9 @@
     try {
       titleTemplateSaving = true;
       titleTemplateError = null;
-      // PUT /channels/.../request-types/:id requires the full editable body.
-      await api.requestTypes.update(channelId, requestTypeId, {
+      // Omitted fields keep their stored values; only the title template
+      // changes here.
+      await requestTypes.update(channelId, requestTypeId, {
         name: requestTypeRow.name,
         description: requestTypeRow.description || '',
         icon: requestTypeRow.icon,
@@ -801,7 +815,7 @@
               <button
                 onclick={() => startEditingField(field)}
                 data-testid={`request-type-field-edit-${field.field_identifier}`}
-                class="p-1.5 rounded transition-all opacity-0 group-hover:opacity-100"
+                class="p-1.5 rounded transition-all opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
                 style="color: var(--ds-text-subtle);"
                 title={t('layout.editDisplaySettings')}
               >
@@ -809,7 +823,7 @@
               </button>
               <button
                 onclick={() => removeField(field)}
-                class="p-1.5 rounded transition-all opacity-0 group-hover:opacity-100"
+                class="p-1.5 rounded transition-all opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
                 style="color: var(--ds-status-error);"
                 title={t('requestTypeFields.removeField')}
               >
@@ -950,6 +964,7 @@
 {#if $addFieldOpen}
   <div
     use:melt={$addFieldContent}
+    use:ownedPopup={{ close: () => { $addFieldOpen = false; } }}
     class="z-[70] w-72 rounded border shadow-lg flex flex-col"
     style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);"
   >

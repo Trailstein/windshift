@@ -1,7 +1,14 @@
 <script>
   import { onDestroy, tick, untrack } from 'svelte';
-  import { Link2, Plus, Trash2, FileText, CheckSquare, Package } from '@lucide/svelte';
-  import { api } from '../../api.js';
+  import Link2 from '@lucide/svelte/icons/link-2';
+import Plus from '@lucide/svelte/icons/plus';
+import Trash2 from '@lucide/svelte/icons/trash-2';
+import FileText from '@lucide/svelte/icons/file-text';
+import CheckSquare from '@lucide/svelte/icons/check-square';
+import Package from '@lucide/svelte/icons/package';
+import { linkTypes as linkTypesApi, links } from '../../api/configuration.js';
+import { pages } from '../../api/pages.js';
+import { tests } from '../../api/tests/index.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import Button from '../../components/Button.svelte';
@@ -176,7 +183,7 @@
     if (initial) loading = true;
     loadError = false;
     try {
-      const response = await api.links.getForPage(id);
+      const response = await links.getForPage(id);
       if (version === loadVersion && id === pageId) pageLinks = mergePageLinks(response);
     } catch {
       if (version === loadVersion && id === pageId) loadError = true;
@@ -188,7 +195,7 @@
   async function loadLinkTypes() {
     linkTypesError = false;
     try {
-      const response = await api.linkTypes.getAll();
+      const response = await linkTypesApi.getAll();
       linkTypes = Array.isArray(response) ? response : (response?.data ?? []);
     } catch {
       linkTypesError = true;
@@ -242,10 +249,10 @@
     searchError = false;
     try {
       const response = action.entityType === 'page'
-        ? await api.pages.searchPages(workspaceId, query, { limit: 10 })
+        ? await pages.searchPages(workspaceId, query, { limit: 10 })
         : action.entityType === 'test_case'
-          ? await api.tests.testCases.getAll(workspaceId, { all: true, q: query, limit: 10 })
-          : await api.links.search(query, action.entityType, 10);
+          ? await tests.testCases.getAll(workspaceId, { all: true, q: query, limit: 10 })
+          : await links.search(query, action.entityType, 10);
       if (version !== searchVersion) return;
       const rows = Array.isArray(response) ? response : (response?.results ?? response?.data ?? []);
       searchResults = rows.filter((row) => !(action.entityType === 'page' && row.id === pageId));
@@ -285,7 +292,7 @@
     const id = pageId;
     submitting = true;
     try {
-      await api.links.create(action.build(id, target, action.linkTypeId));
+      await links.create(action.build(id, target, action.linkTypeId));
       if (id !== pageId) return;
       clearSearch();
       activeAction = null;
@@ -303,7 +310,7 @@
     const id = pageId;
     removingLinkIds = new Set([...removingLinkIds, linkId]);
     try {
-      await api.links.delete(linkId);
+      await links.delete(linkId);
       if (id === pageId) pageLinks = pageLinks.filter((link) => link.id !== linkId);
     } catch (error) {
       errorToast(error?.message || t('requirements.traceability.unlinkError'));

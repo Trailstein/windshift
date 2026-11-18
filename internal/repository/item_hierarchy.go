@@ -47,6 +47,32 @@ func (r *ItemRepository) GetChildren(parentID int) ([]*models.Item, error) {
 
 // GetChildrenContext is the request-aware form of GetChildren.
 func (r *ItemRepository) GetChildrenContext(ctx context.Context, parentID int) ([]*models.Item, error) {
+	return r.getChildrenContext(ctx, parentID, nil)
+}
+
+// GetChildrenInWorkspacesContext returns direct children whose workspace is in
+// workspaceIDs. Callers pass the caller's accessible workspaces so children that
+// live in another workspace are not disclosed by a parent the caller can see.
+// An empty or nil workspaceIDs returns no children; internal callers that need
+// every child use GetChildrenContext.
+func (r *ItemRepository) GetChildrenInWorkspacesContext(ctx context.Context, parentID int, workspaceIDs []int) ([]*models.Item, error) {
+	if len(workspaceIDs) == 0 {
+		return []*models.Item{}, nil
+	}
+	return r.getChildrenContext(ctx, parentID, workspaceIDs)
+}
+
+func (r *ItemRepository) getChildrenContext(ctx context.Context, parentID int, workspaceIDs []int) ([]*models.Item, error) {
+	where := "WHERE i.parent_id = ?"
+	args := []any{parentID}
+	if workspaceIDs != nil {
+		placeholders := make([]string, len(workspaceIDs))
+		for i, id := range workspaceIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		where += " AND i.workspace_id IN (" + strings.Join(placeholders, ",") + ")"
+	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT i.id, i.workspace_id, i.workspace_item_number, i.item_type_id, i.title, i.description,
 		       i.status_id, i.priority_id, i.due_date, i.is_task, i.iteration_id,
@@ -55,6 +81,7 @@ func (r *ItemRepository) GetChildrenContext(ctx context.Context, parentID int) (
 		       w.name as workspace_name, w.key as workspace_key,
 		       pri.name as priority_name, pri.icon as priority_icon, pri.color as priority_color,
 		       s.name as status_name, sc.color as status_color,
+		       s.builtin_key as status_builtin_key,
 		       it.name as item_type_name
 		FROM items i
 		JOIN workspaces w ON i.workspace_id = w.id
@@ -62,9 +89,9 @@ func (r *ItemRepository) GetChildrenContext(ctx context.Context, parentID int) (
 		LEFT JOIN statuses s ON i.status_id = s.id
 		LEFT JOIN status_categories sc ON s.category_id = sc.id
 		LEFT JOIN item_types it ON i.item_type_id = it.id
-		WHERE i.parent_id = ?
+		`+where+`
 		ORDER BY i.frac_index
-	`, parentID)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get children: %w", err)
 	}
@@ -76,6 +103,26 @@ func (r *ItemRepository) GetChildrenContext(ctx context.Context, parentID int) (
 // GetDescendants returns all descendants of an item using a capped recursive CTE.
 func (r *ItemRepository) GetDescendants(parentID int) ([]*models.Item, error) {
 	return r.GetDescendantsWithMaxDepth(parentID, maxItemHierarchyDepth)
+}
+
+// IsDescendantContext reports whether itemID is reachable from ancestorID
+// through the live parent_id chain, capped at the maximum hierarchy depth.
+// The materialized items.path column is not maintained by regular writes and
+// must not anchor ancestry checks.
+func (r *ItemRepository) IsDescendantContext(ctx context.Context, ancestorID, itemID int) (bool, error) {
+	var count int
+	err := r.db.QueryRowContext(ctx, `
+		WITH RECURSIVE descendants(id, level) AS (
+			SELECT id, 1 FROM items WHERE parent_id = ?
+			UNION ALL
+			SELECT i.id, d.level + 1 FROM items i INNER JOIN descendants d ON i.parent_id = d.id WHERE d.level < ?
+		)
+		SELECT COUNT(*) FROM descendants WHERE id = ?
+	`, ancestorID, maxItemHierarchyDepth, itemID).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("check whether item %d descends from item %d: %w", itemID, ancestorID, err)
+	}
+	return count > 0, nil
 }
 
 // GetDescendantsWithMaxDepth returns descendants up to maxDepth levels deep.
@@ -107,6 +154,7 @@ func (r *ItemRepository) GetDescendantsWithMaxDepthContext(ctx context.Context, 
 		       w.name as workspace_name, w.key as workspace_key,
 		       pri.name as priority_name, pri.icon as priority_icon, pri.color as priority_color,
 		       s.name as status_name, sc.color as status_color,
+		       s.builtin_key as status_builtin_key,
 		       it.name as item_type_name,
 		       d.level
 		FROM items i
@@ -149,6 +197,7 @@ func (r *ItemRepository) GetAncestors(itemID int) ([]*models.Item, error) {
 		       w.name as workspace_name, w.key as workspace_key,
 		       pri.name as priority_name, pri.icon as priority_icon, pri.color as priority_color,
 		       s.name as status_name, sc.color as status_color,
+		       s.builtin_key as status_builtin_key,
 		       it.name as item_type_name
 		FROM items i
 		INNER JOIN ancestors a ON i.id = a.id
@@ -166,6 +215,57 @@ func (r *ItemRepository) GetAncestors(itemID int) ([]*models.Item, error) {
 	defer func() { _ = rows.Close() }()
 
 	return scanItemsWithDetails(rows)
+}
+
+// FindRootIDForItemContext walks the parent chain to the top-level item in a
+// single recursive query instead of one query per level. It returns (nil, nil)
+// when the item does not exist, and an error when the walk stops on a missing
+// parent or hits maxDepth without reaching a root (a stored cycle).
+func (r *ItemRepository) FindRootIDForItemContext(ctx context.Context, itemID, maxDepth int) (*int, error) {
+	if maxDepth <= 0 || maxDepth > maxItemHierarchyDepth {
+		maxDepth = maxItemHierarchyDepth
+	}
+	var id, parentID, hierarchyLevel sql.NullInt64
+	var depth int
+	err := r.db.QueryRowContext(ctx, `
+		WITH RECURSIVE chain AS (
+			SELECT i.id, i.parent_id, it.hierarchy_level, 0 AS depth
+			FROM items i
+			LEFT JOIN item_types it ON i.item_type_id = it.id
+			WHERE i.id = ?
+
+			UNION ALL
+
+			SELECT p.id, p.parent_id, it.hierarchy_level, c.depth + 1
+			FROM items p
+			JOIN chain c ON p.id = c.parent_id
+			LEFT JOIN item_types it ON p.item_type_id = it.id
+			WHERE c.depth < ?
+			  AND COALESCE(c.hierarchy_level, -999) != 0
+		)
+		SELECT id, parent_id, hierarchy_level, depth
+		FROM chain
+		ORDER BY depth DESC
+		LIMIT 1
+	`, itemID, maxDepth).Scan(&id, &parentID, &hierarchyLevel, &depth)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to walk hierarchy: %w", err)
+	}
+
+	// A root has no parent or a type whose hierarchy level is 0. Anything else
+	// means the walk stopped early: either the parent row is gone, or the depth
+	// cap was reached on a stored cycle.
+	if !parentID.Valid || (hierarchyLevel.Valid && hierarchyLevel.Int64 == 0) {
+		rootID := int(id.Int64)
+		return &rootID, nil
+	}
+	if depth < maxDepth {
+		return nil, fmt.Errorf("hierarchy parent %d referenced by item %d was not found", parentID.Int64, itemID)
+	}
+	return nil, fmt.Errorf("hierarchy walk exceeded %d levels without finding a root (item %d, likely cyclic)", maxDepth, itemID)
 }
 
 // GetAncestorsForHierarchy returns ancestors using the lightweight projection
@@ -237,7 +337,9 @@ func (r *ItemRepository) GetAncestorsForHierarchyContext(ctx context.Context, it
 // is_task, assignee_id, creator_id, custom_field_values, parent_id,
 // created_at, updated_at, workspace_name, workspace_key, item_type_name,
 // item_type_color, item_type_icon, level. Leading targets, when given, precede
-// the shared columns (the batch query prefixes each row with its start id).
+// the shared columns. This is the lightweight projection consumed by
+// HierarchyService — status/priority are intentionally absent so minimal
+// hierarchy fixtures do not need the full item-detail schema.
 func scanAncestorItem(rows *sql.Rows, item *models.Item, leading ...any) error {
 	var itemTypeID, assigneeID, creatorID, parentID sql.NullInt64
 	var customFieldValuesJSON sql.NullString
@@ -255,8 +357,6 @@ func scanAncestorItem(rows *sql.Rows, item *models.Item, leading ...any) error {
 		return err
 	}
 	_ = level
-	_ = itemTypeColor
-	_ = itemTypeIcon
 	assignNullableInt(&item.ItemTypeID, itemTypeID)
 	assignNullableInt(&item.AssigneeID, assigneeID)
 	assignNullableInt(&item.CreatorID, creatorID)
@@ -264,6 +364,8 @@ func scanAncestorItem(rows *sql.Rows, item *models.Item, leading ...any) error {
 	assignNullableString(&item.WorkspaceName, workspaceName)
 	assignNullableString(&item.WorkspaceKey, workspaceKey)
 	assignNullableString(&item.ItemTypeName, itemTypeName)
+	assignNullableString(&item.ItemTypeColor, itemTypeColor)
+	assignNullableString(&item.ItemTypeIcon, itemTypeIcon)
 	item.CustomFieldValues = parseCustomFieldsJSON(customFieldValuesJSON)
 	return nil
 }
@@ -290,7 +392,7 @@ func (r *ItemRepository) GetAncestorsForItemsContext(ctx context.Context, itemID
 	rows, err := r.db.QueryContext(ctx, `
 		WITH RECURSIVE ancestors AS (
 			SELECT i.id AS start_id, i.id, i.workspace_id, i.workspace_item_number, i.item_type_id, i.title, i.description, i.is_task,
-			       i.assignee_id, i.creator_id, i.custom_field_values, i.parent_id,
+			       i.assignee_id, i.creator_id, i.status_id, i.priority_id, i.custom_field_values, i.parent_id,
 			       i.created_at, i.updated_at,
 			       w.name as workspace_name, w.key as workspace_key, it.name as item_type_name, it.color as item_type_color, it.icon as item_type_icon,
 			       0 as level, it.hierarchy_level
@@ -302,7 +404,7 @@ func (r *ItemRepository) GetAncestorsForItemsContext(ctx context.Context, itemID
 			UNION ALL
 
 			SELECT a.start_id, p.id, p.workspace_id, p.workspace_item_number, p.item_type_id, p.title, p.description, p.is_task,
-			       p.assignee_id, p.creator_id, p.custom_field_values, p.parent_id,
+			       p.assignee_id, p.creator_id, p.status_id, p.priority_id, p.custom_field_values, p.parent_id,
 			       p.created_at, p.updated_at,
 			       w.name as workspace_name, w.key as workspace_key, it.name as item_type_name, it.color as item_type_color, it.icon as item_type_icon,
 			       a.level + 1 as level, it.hierarchy_level
@@ -314,7 +416,7 @@ func (r *ItemRepository) GetAncestorsForItemsContext(ctx context.Context, itemID
 			  AND COALESCE(a.hierarchy_level, -999) != 0
 		)
 		SELECT start_id, id, workspace_id, workspace_item_number, item_type_id, title, description, is_task,
-		       assignee_id, creator_id, custom_field_values, parent_id,
+		       assignee_id, creator_id, status_id, priority_id, custom_field_values, parent_id,
 		       created_at, updated_at,
 		       workspace_name, workspace_key, item_type_name, item_type_color, item_type_icon, level
 		FROM ancestors
@@ -329,12 +431,47 @@ func (r *ItemRepository) GetAncestorsForItemsContext(ctx context.Context, itemID
 	for rows.Next() {
 		var startID int
 		var item models.Item
-		if err := scanAncestorItem(rows, &item, &startID); err != nil {
+		if err := scanBatchAncestorItem(rows, &item, &startID); err != nil {
 			return nil, fmt.Errorf("failed to scan ancestor: %w", err)
 		}
 		result[startID] = append(result[startID], item)
 	}
 	return result, rows.Err()
+}
+
+// scanBatchAncestorItem reads one row of the batch ancestor SELECT column
+// list, which extends the lightweight shared projection with status_id and
+// priority_id so tree/roadmap context rows render their real status.
+func scanBatchAncestorItem(rows *sql.Rows, item *models.Item, leading ...any) error {
+	var itemTypeID, assigneeID, creatorID, statusID, priorityID, parentID sql.NullInt64
+	var customFieldValuesJSON sql.NullString
+	var workspaceName, workspaceKey, itemTypeName, itemTypeColor, itemTypeIcon sql.NullString
+	var level int
+	dest := make([]any, 0, len(leading)+21)
+	dest = append(dest, leading...)
+	dest = append(dest,
+		&item.ID, &item.WorkspaceID, &item.WorkspaceItemNumber, &itemTypeID, &item.Title, &item.Description, &item.IsTask,
+		&assigneeID, &creatorID, &statusID, &priorityID, &customFieldValuesJSON, &parentID,
+		&item.CreatedAt, &item.UpdatedAt,
+		&workspaceName, &workspaceKey, &itemTypeName, &itemTypeColor, &itemTypeIcon, &level,
+	)
+	if err := rows.Scan(dest...); err != nil {
+		return err
+	}
+	_ = level
+	assignNullableInt(&item.ItemTypeID, itemTypeID)
+	assignNullableInt(&item.AssigneeID, assigneeID)
+	assignNullableInt(&item.CreatorID, creatorID)
+	assignNullableInt(&item.StatusID, statusID)
+	assignNullableInt(&item.PriorityID, priorityID)
+	assignNullableInt(&item.ParentID, parentID)
+	assignNullableString(&item.WorkspaceName, workspaceName)
+	assignNullableString(&item.WorkspaceKey, workspaceKey)
+	assignNullableString(&item.ItemTypeName, itemTypeName)
+	assignNullableString(&item.ItemTypeColor, itemTypeColor)
+	assignNullableString(&item.ItemTypeIcon, itemTypeIcon)
+	item.CustomFieldValues = parseCustomFieldsJSON(customFieldValuesJSON)
+	return nil
 }
 
 // GetRootItems returns all root items (no parent) for a workspace
@@ -347,6 +484,7 @@ func (r *ItemRepository) GetRootItems(workspaceID int) ([]*models.Item, error) {
 		       w.name as workspace_name, w.key as workspace_key,
 		       pri.name as priority_name, pri.icon as priority_icon, pri.color as priority_color,
 		       s.name as status_name, sc.color as status_color,
+		       s.builtin_key as status_builtin_key,
 		       it.name as item_type_name
 		FROM items i
 		JOIN workspaces w ON i.workspace_id = w.id
@@ -371,32 +509,46 @@ func (r *ItemRepository) GetRootItems(workspaceID int) ([]*models.Item, error) {
 // descendant set hits maxItems the result's Truncated flag is set and only
 // the first maxItems contribute to the sums.
 //
-// The root item's view permission is checked by the handler; per-descendant
-// permission filtering is intentionally skipped here — we only expose
-// aggregate counts, not per-item data.
-func (r *ItemRepository) GetTimeRollup(itemID, maxDepth, maxItems int) (*models.TimeRollup, error) {
+// Only items in workspaceIDs contribute: the root item's view permission is
+// checked by the handler, but descendants can live in other workspaces and
+// their aggregate volume must not leak to callers who cannot view them. The
+// traversal still walks the full subtree so an accessible descendant beneath
+// an inaccessible intermediate item is counted. An empty workspaceIDs returns
+// a zero rollup.
+func (r *ItemRepository) GetTimeRollup(itemID, maxDepth, maxItems int, workspaceIDs []int) (*models.TimeRollup, error) {
 	if maxDepth <= 0 || maxDepth > maxItemHierarchyDepth {
 		maxDepth = maxItemHierarchyDepth
 	}
 	if maxItems <= 0 {
 		maxItems = defaultTimeRollupMaxItems
 	}
+	if len(workspaceIDs) == 0 {
+		return &models.TimeRollup{}, nil
+	}
 
 	// Step 1: collect ids + estimate_minutes for the root + descendants.
 	// Fetch maxItems+1 so we can detect whether the result was truncated
-	// without a second COUNT query.
+	// without a second COUNT query. The workspace filter applies before the
+	// LIMIT so inaccessible items do not consume the max-items budget.
+	placeholders := make([]string, len(workspaceIDs))
+	args := []any{itemID, maxDepth}
+	for i, id := range workspaceIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	args = append(args, maxItems+1)
 	rows, err := r.db.Query(`
-		WITH RECURSIVE tree(id, est, level) AS (
-			SELECT id, COALESCE(estimate_minutes, 0), 0
+		WITH RECURSIVE tree(id, est, workspace_id, level) AS (
+			SELECT id, COALESCE(estimate_minutes, 0), workspace_id, 0
 			FROM items WHERE id = ?
 			UNION ALL
-			SELECT i.id, COALESCE(i.estimate_minutes, 0), t.level + 1
+			SELECT i.id, COALESCE(i.estimate_minutes, 0), i.workspace_id, t.level + 1
 			FROM items i
 			INNER JOIN tree t ON i.parent_id = t.id
 			WHERE t.level < ?
 		)
-		SELECT id, est FROM tree LIMIT ?
-	`, itemID, maxDepth, maxItems+1)
+		SELECT id, est FROM tree WHERE workspace_id IN (`+strings.Join(placeholders, ",")+`) LIMIT ?
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query time rollup tree: %w", err)
 	}
@@ -446,21 +598,65 @@ func (r *ItemRepository) GetTimeRollup(itemID, maxDepth, maxItems int) (*models.
 	// Step 2: sum logged minutes across the included items. The IN-list is
 	// bounded by maxItems (default 500) which is well within SQL parameter
 	// limits on both SQLite and Postgres.
-	placeholders := strings.Repeat("?,", len(ids))
-	placeholders = placeholders[:len(placeholders)-1]
+	worklogPlaceholders := strings.Repeat("?,", len(ids))
+	worklogPlaceholders = worklogPlaceholders[:len(worklogPlaceholders)-1]
 	query := fmt.Sprintf(
 		"SELECT COALESCE(SUM(duration_minutes), 0) FROM time_worklogs WHERE item_id IN (%s)",
-		placeholders,
+		worklogPlaceholders,
 	)
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+	args = args[:0]
+	for _, id := range ids {
+		args = append(args, id)
 	}
 	if err := r.db.QueryRow(query, args...).Scan(&rollup.TotalLoggedMinutes); err != nil {
 		return nil, fmt.Errorf("failed to sum worklog duration: %w", err)
 	}
 
 	return rollup, nil
+}
+
+// GetDescendantIDsInWorkspaces returns the IDs of all descendants that live in
+// one of workspaceIDs. The traversal still walks the full subtree so an
+// accessible descendant beneath an inaccessible intermediate item is counted.
+// An empty or nil workspaceIDs returns no IDs.
+func (r *ItemRepository) GetDescendantIDsInWorkspaces(parentID int, workspaceIDs []int) ([]int, error) {
+	if len(workspaceIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(workspaceIDs))
+	args := []any{parentID, maxItemHierarchyDepth}
+	for i, id := range workspaceIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	rows, err := r.db.Query(`
+		WITH RECURSIVE descendants AS (
+			SELECT id, workspace_id, 1 as level FROM items WHERE parent_id = ?
+			UNION ALL
+			SELECT i.id, i.workspace_id, d.level + 1 FROM items i
+			INNER JOIN descendants d ON i.parent_id = d.id
+			WHERE d.level < ?
+		)
+		SELECT id FROM descendants WHERE workspace_id IN (`+strings.Join(placeholders, ",")+`)
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get descendant ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("failed to scan descendant id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate descendant ids: %w", err)
+	}
+
+	return ids, nil
 }
 
 // GetDescendantIDs returns just the IDs of all descendants (for bulk operations like delete)
@@ -538,6 +734,51 @@ func (r *ItemRepository) CountChildrenWithHierarchyLevelNot(parentID, level int)
 // loop the DB.
 func (r *ItemRepository) CountDescendants(itemID int) (int, error) {
 	return r.CountDescendantsContext(context.Background(), itemID)
+}
+
+// CountOpenChildren returns how many direct children are not in a completed
+// status category. Items without a status count as open.
+func (r *ItemRepository) CountOpenChildren(itemID int) (int, error) {
+	return r.CountOpenDescendantsContext(context.Background(), itemID, 1)
+}
+
+// CountOpenDescendants counts incomplete descendants down to the given depth
+// (1 = direct children only). Depth is capped at maxItemHierarchyDepth so a
+// stored cycle can't loop the DB.
+func (r *ItemRepository) CountOpenDescendants(itemID, maxDepth int) (int, error) {
+	return r.CountOpenDescendantsContext(context.Background(), itemID, maxDepth)
+}
+
+// CountOpenDescendantsContext is the request-aware form of CountOpenDescendants.
+func (r *ItemRepository) CountOpenDescendantsContext(ctx context.Context, itemID, maxDepth int) (int, error) {
+	if maxDepth <= 0 || maxDepth > maxItemHierarchyDepth {
+		maxDepth = maxItemHierarchyDepth
+	}
+	var count int
+	err := r.db.QueryRowContext(ctx, `
+		WITH RECURSIVE descendants AS (
+			SELECT id, parent_id, 1 as depth
+			FROM items
+			WHERE parent_id = ?
+
+			UNION ALL
+
+			SELECT i.id, i.parent_id, d.depth + 1
+			FROM items i
+			JOIN descendants d ON i.parent_id = d.id
+			WHERE d.depth < ?
+		)
+		SELECT COUNT(*)
+		FROM descendants d
+		JOIN items i ON i.id = d.id
+		LEFT JOIN statuses s ON i.status_id = s.id
+		LEFT JOIN status_categories sc ON s.category_id = sc.id
+		WHERE COALESCE(sc.is_completed, FALSE) = FALSE
+	`, itemID, maxDepth).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count open descendants: %w", err)
+	}
+	return count, nil
 }
 
 // CountDescendantsContext is the request-aware form of CountDescendants.
@@ -711,7 +952,7 @@ func scanItemRowBase(rows *sql.Rows, level *int) (*models.Item, error) {
 	var assigneeID, creatorID sql.NullInt64
 	var dueDate sql.NullTime
 	var priorityName, priorityIcon, priorityColor sql.NullString
-	var statusName, statusColor sql.NullString
+	var statusName, statusBuiltinKey, statusColor sql.NullString
 	var itemTypeName sql.NullString
 
 	dests := []any{
@@ -721,7 +962,7 @@ func scanItemRowBase(rows *sql.Rows, level *int) (*models.Item, error) {
 		&parentID, &item.FracIndex, &item.CreatedAt, &item.UpdatedAt,
 		&item.WorkspaceName, &item.WorkspaceKey,
 		&priorityName, &priorityIcon, &priorityColor,
-		&statusName, &statusColor,
+		&statusName, &statusColor, &statusBuiltinKey,
 		&itemTypeName,
 	}
 	if level != nil {
@@ -749,6 +990,7 @@ func scanItemRowBase(rows *sql.Rows, level *int) (*models.Item, error) {
 	assignNullableString(&item.PriorityIcon, priorityIcon)
 	assignNullableString(&item.PriorityColor, priorityColor)
 	assignNullableString(&item.StatusName, statusName)
+	assignNullableString(&item.StatusBuiltinKey, statusBuiltinKey)
 	assignNullableString(&item.StatusColor, statusColor)
 	assignNullableString(&item.ItemTypeName, itemTypeName)
 

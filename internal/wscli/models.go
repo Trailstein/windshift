@@ -478,6 +478,32 @@ type Comment struct {
 	UpdatedAt time.Time    `json:"updated_at"`
 }
 
+// MilestoneComment is one Markdown comment on a milestone, as returned by
+// /rest/api/v2/milestones/{milestone_id}/comments.
+type MilestoneComment struct {
+	ID          int       `json:"id"`
+	MilestoneID int       `json:"milestone_id"`
+	AuthorID    int       `json:"author_id"`
+	AuthorName  string    `json:"author_name,omitempty"`
+	IsAgent     bool      `json:"is_agent,omitempty"`
+	Content     string    `json:"content"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// MilestonePageLink links a workspace milestone to a page in its workspace,
+// as returned by /rest/api/v2/milestones/{milestone_id}/page-links.
+type MilestonePageLink struct {
+	ID            int       `json:"id"`
+	MilestoneID   int       `json:"milestone_id"`
+	PageID        int       `json:"page_id"`
+	PageTitle     string    `json:"page_title"`
+	WorkspaceID   int       `json:"workspace_id"`
+	CreatedBy     *int      `json:"created_by,omitempty"`
+	CreatedByName string    `json:"created_by_name,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // ============================================
 // Diagrams
 // ============================================
@@ -539,19 +565,21 @@ type History struct {
 // ============================================
 
 type TestCase struct {
-	ID                int         `json:"id"`
-	WorkspaceID       int         `json:"workspace_id"`
-	FolderID          *int        `json:"folder_id,omitempty"`
-	FolderName        string      `json:"folder_name,omitempty"`
-	Title             string      `json:"title"`
-	Preconditions     string      `json:"preconditions,omitempty"`
-	Priority          string      `json:"priority,omitempty"`
-	Status            string      `json:"status,omitempty"`
-	EstimatedDuration int         `json:"estimated_duration,omitempty"`
-	SortOrder         int         `json:"sort_order,omitempty"`
-	Labels            []TestLabel `json:"labels,omitempty"`
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
+	ID                int             `json:"id"`
+	WorkspaceID       int             `json:"workspace_id"`
+	FolderID          *int            `json:"folder_id,omitempty"`
+	FolderName        string          `json:"folder_name,omitempty"`
+	Title             string          `json:"title"`
+	Format            string          `json:"format"`
+	BDD               json.RawMessage `json:"bdd,omitempty"`
+	Preconditions     string          `json:"preconditions,omitempty"`
+	Priority          string          `json:"priority,omitempty"`
+	Status            string          `json:"status,omitempty"`
+	EstimatedDuration int             `json:"estimated_duration,omitempty"`
+	SortOrder         int             `json:"sort_order,omitempty"`
+	Labels            []TestLabel     `json:"labels,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 type TestStep struct {
@@ -862,11 +890,16 @@ type ItemLink struct {
 
 	SourceTitle        string `json:"source_title,omitempty"`
 	SourceWorkspaceKey string `json:"source_workspace_key,omitempty"`
-	SourceStatusName   string `json:"source_status_name,omitempty"`
+	// SourceItemNumber is the workspace-scoped number (the "1927" in
+	// "WI-1927"); SourceID is the global DB id and must not be shown as a key.
+	SourceItemNumber *int   `json:"source_item_number,omitempty"`
+	SourceStatusName string `json:"source_status_name,omitempty"`
 
 	TargetTitle        string `json:"target_title,omitempty"`
 	TargetWorkspaceKey string `json:"target_workspace_key,omitempty"`
-	TargetStatusName   string `json:"target_status_name,omitempty"`
+	// TargetItemNumber: see SourceItemNumber.
+	TargetItemNumber *int   `json:"target_item_number,omitempty"`
+	TargetStatusName string `json:"target_status_name,omitempty"`
 }
 
 // LinkCreateRequest is the body for POST /links.

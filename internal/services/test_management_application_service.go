@@ -35,7 +35,9 @@ type TestCasePatch struct {
 	FolderIDSet                            bool
 	// Gherkin replaces the authored source of a BDD-format case. It is
 	// rejected for step-based cases; the format itself is immutable.
-	Gherkin *string
+	Gherkin  *string
+	Steps    *[]TestStepCreateRequest
+	LabelIDs *[]int
 }
 
 type TestStepPatch struct {
@@ -481,6 +483,14 @@ func (s *TestManagementApplicationService) ReportsSummary(userID, workspaceID in
 }
 
 func (s *TestManagementApplicationService) require(userID, workspaceID int, permission string) error {
+	// System administrators pass permission checks even for nonexistent workspaces.
+	var exists bool
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE id = ?)", workspaceID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return repository.ErrNotFound
+	}
 	allowed, err := s.permissions.HasWorkspacePermission(userID, workspaceID, permission)
 	if err != nil {
 		return err
@@ -581,13 +591,6 @@ func (s *TestManagementApplicationService) ListCases(userID int, params TestCase
 	return items, total, err
 }
 
-func (s *TestManagementApplicationService) GetCase(userID, workspaceID, id int) (*models.TestCase, error) {
-	if err := s.require(userID, workspaceID, models.PermissionTestView); err != nil {
-		return nil, err
-	}
-	return s.cases.GetByID(id, workspaceID)
-}
-
 func (s *TestManagementApplicationService) CreateCase(userID, workspaceID int, actor AuditActor, input TestCaseCreateRequest) (*models.TestCase, error) {
 	if err := s.require(userID, workspaceID, models.PermissionTestManage); err != nil {
 		return nil, err
@@ -607,16 +610,6 @@ func (s *TestManagementApplicationService) UpdateCase(userID, workspaceID, id in
 	existing, err := s.cases.GetByID(id, workspaceID)
 	if err != nil {
 		return nil, err
-	}
-	if patch.Gherkin != nil {
-		// Updating the source also syncs the case title with the scenario
-		// name; later explicit patch fields still win.
-		updated, err := s.cases.UpdateBDDContent(id, workspaceID, *patch.Gherkin)
-		if err != nil {
-			return nil, err
-		}
-		existing = updated
-		emitServiceAudit(s.db, actor, logger.ActionTestCaseUpdate, logger.ResourceTestCase, &updated.ID, updated.Title, nil)
 	}
 	if patch.Title != nil {
 		existing.Title = *patch.Title
@@ -643,6 +636,8 @@ func (s *TestManagementApplicationService) UpdateCase(userID, workspaceID, id in
 		Title: existing.Title, Preconditions: existing.Preconditions, Priority: existing.Priority,
 		Status: existing.Status, EstimatedDuration: existing.EstimatedDuration,
 		FolderID: existing.FolderID, SortOrder: existing.SortOrder,
+		Steps: patch.Steps, LabelIDs: patch.LabelIDs, Gherkin: patch.Gherkin,
+		SyncBDDTitle: patch.Gherkin != nil && patch.Title == nil,
 	})
 	if err != nil {
 		return nil, err
@@ -849,6 +844,13 @@ func (s *TestManagementApplicationService) ListSets(userID, workspaceID int) ([]
 	return s.sets.List(workspaceID)
 }
 
+func (s *TestManagementApplicationService) ListSetsPage(userID, workspaceID, limit, offset int) ([]models.TestSet, int, error) {
+	if err := s.require(userID, workspaceID, models.PermissionTestView); err != nil {
+		return nil, 0, err
+	}
+	return s.sets.ListPage(workspaceID, limit, offset)
+}
+
 func (s *TestManagementApplicationService) GetSet(userID, workspaceID, id int) (*models.TestSet, error) {
 	if err := s.require(userID, workspaceID, models.PermissionTestView); err != nil {
 		return nil, err
@@ -996,13 +998,6 @@ func (s *TestManagementApplicationService) ExecuteTemplate(userID, workspaceID, 
 		return nil, err
 	}
 	return s.templates.Execute(id, workspaceID)
-}
-
-func (s *TestManagementApplicationService) ListRuns(userID, workspaceID int, filters TestRunListFilters) ([]models.TestRun, error) {
-	if err := s.require(userID, workspaceID, models.PermissionTestView); err != nil {
-		return nil, err
-	}
-	return s.runs.List(workspaceID, filters)
 }
 
 func (s *TestManagementApplicationService) ListRunsPage(userID, workspaceID int, filters TestRunListFilters, limit, offset int) ([]models.TestRun, int, error) {

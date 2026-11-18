@@ -15,6 +15,7 @@ import (
 
 	"windshift/internal/database"
 	"windshift/internal/models"
+	"windshift/internal/operatorcontrols"
 )
 
 const encryptedSecretPrefix = "enc:v1:"
@@ -259,6 +260,9 @@ func (m *CredentialManager) GetProviderForChannel(ctx context.Context, channelID
 
 	// Fall back to basic IMAP (generic provider with channel's IMAP credentials)
 	if config.IMAPHost != "" {
+		if err := operatorcontrols.From(m.db).Check(operatorcontrols.GenericMail); err != nil {
+			return nil, nil, err
+		}
 		provider := NewGenericProvider(config.IMAPHost, config.IMAPPort, config.IMAPEncryption)
 		return provider, &config, nil
 	}
@@ -329,6 +333,9 @@ func (m *CredentialManager) GetProvider(ctx context.Context, providerID int) (Pr
 		return NewGoogleProvider(ep.OAuthClientID, clientSecret, scopes), nil
 
 	case models.EmailProviderTypeGeneric:
+		if err := operatorcontrols.From(m.db).Check(operatorcontrols.GenericMail); err != nil {
+			return nil, err
+		}
 		return NewGenericProvider(ep.IMAPHost, ep.IMAPPort, ep.IMAPEncryption), nil
 
 	default:
@@ -493,6 +500,7 @@ func sameOAuthIdentity(left, right *models.ChannelConfig) bool {
 		left.EmailOAuthProviderType == right.EmailOAuthProviderType &&
 		left.EmailOAuthClientID == right.EmailOAuthClientID &&
 		left.EmailOAuthTenantID == right.EmailOAuthTenantID &&
+		left.EmailOAuthMailbox == right.EmailOAuthMailbox &&
 		sameOptionalInt(left.EmailProviderID, right.EmailProviderID)
 }
 
@@ -566,7 +574,7 @@ func (m *CredentialManager) saveOAuthTokens(
 	}
 	mailboxEmail = strings.TrimSpace(mailboxEmail)
 	if mailboxEmail == "" {
-		return "", fmt.Errorf("OAuth provider returned an empty mailbox address")
+		return "", fmt.Errorf("email channel has no monitored mailbox address configured")
 	}
 	if m.encryption == nil {
 		return "", fmt.Errorf("OAuth token encryption is not configured")
@@ -605,6 +613,9 @@ func (m *CredentialManager) saveOAuthTokens(
 			return fmt.Errorf("OAuth provider returned no refresh token")
 		}
 		setOptionalConfigTime(config, "email_oauth_expires_at", tokens.ExpiresAt)
+		// Keep the intent and verified address in lockstep after a successful
+		// connection, so an enable check can compare them.
+		config["email_oauth_mailbox"] = mailboxEmail
 		config["email_oauth_email"] = mailboxEmail
 		if providerID != nil {
 			config["email_provider_id"] = *providerID

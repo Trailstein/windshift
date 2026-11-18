@@ -2,9 +2,9 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -39,11 +39,9 @@ func (as *ActionService) runIterator(
 	stepResult *models.StepResult,
 	allNodes []models.ActionNode,
 	allEdges []models.ActionEdge,
-	executedNodes map[int]bool,
+	markExecuted func(int),
 ) error {
-	// Run the iterator-specific executor, which populates stepResult.Output.
-	// Currently only related_items is an iterator; future iterators get added
-	// to this switch.
+	// Produce the items before running the body.
 	switch node.NodeType {
 	case models.ActionNodeRelatedItems:
 		if err := as.executeRelatedItems(node, ctx, stepResult); err != nil {
@@ -61,20 +59,18 @@ func (as *ActionService) runIterator(
 	if !ok {
 		return fmt.Errorf("iterator %d: stepResult.Output[\"items\"] has wrong type %T", node.ID, itemsRaw)
 	}
+	delete(stepResult.Output, "items")
+	stepResult.Output["item_count"] = len(items)
 
 	body := iteratorBodyNodes(node.ID, allEdges)
 	if len(body) == 0 {
-		// Nothing downstream — emission is a no-op for this iterator. Strip
-		// the items slice from the step output (it's noisy and not JSON-safe
-		// for trace serialization).
-		delete(stepResult.Output, "items")
-		stepResult.Output["item_count"] = len(items)
 		return nil
 	}
 
-	// Execute body once per item.
 	previousItem := ctx.Item
+	defer func() { ctx.Item = previousItem }()
 	stepResult.Iterations = make([]models.IterationResult, 0, len(items))
+	failed := false
 
 	for _, item := range items {
 		ctx.Item = item
@@ -86,25 +82,21 @@ func (as *ActionService) runIterator(
 			Steps:       bodySteps,
 		})
 
-		if err != nil {
-			ctx.Item = previousItem
+		if errors.Is(err, ErrActionCompletedWithFailedSteps) {
+			// Keep processing other items, but retain the failed outcome.
+			failed = true
+		} else if err != nil {
 			return err
 		}
 	}
 
-	ctx.Item = previousItem
-
-	// Mark every body node as executed so the outer loop doesn't re-run them.
+	// The outer flow must not repeat the body on the trigger item.
 	for nodeID := range body {
-		executedNodes[nodeID] = true
+		markExecuted(nodeID)
 	}
-
-	// Replace the items slice with a JSON-friendly summary in the step output
-	// (the slice itself isn't valuable in the trace and wouldn't serialize
-	// cleanly).
-	delete(stepResult.Output, "items")
-	stepResult.Output["item_count"] = len(items)
-
+	if failed {
+		return ErrActionCompletedWithFailedSteps
+	}
 	return nil
 }
 
@@ -131,76 +123,53 @@ func (as *ActionService) runBodyOnce(
 		}
 	}
 
-	sorted, err := as.topologicalSort(bodyNodes, bodyEdges)
-	if err != nil {
-		return nil, fmt.Errorf("iterator body subgraph: %w", err)
-	}
-
-	executed := map[int]bool{}
-	var results []models.StepResult
-
-	for _, n := range sorted {
-		// Reuse the outer canExecuteNode logic with this body's local step
-		// results. Entry nodes have no incoming edge after the iterator->body
-		// edge is stripped, so allow roots within the body subgraph.
-		if !as.canExecuteNodeWithResults(n.ID, bodyEdges, executed, results, true) {
-			continue
-		}
-
-		ctx.TotalSteps++
-		if ctx.TotalSteps > maxStepsPerFlow {
-			return results, errStepBudgetExceeded
-		}
-
-		nodeCopy := n
-		step := models.StepResult{
-			NodeID:    n.ID,
-			NodeType:  n.NodeType,
-			Status:    models.ActionStatusRunning,
-			StartedAt: time.Now(),
-		}
-
+	run, err := actionutil.RunFlow(ctx.Context, bodyNodes, bodyEdges, actionutil.FlowOptions{
+		// Entry nodes have no incoming edge after the iterator->body edge is
+		// stripped, so allow roots within the body subgraph.
+		AllowRoots:        true,
+		MaxSteps:          maxStepsPerFlow,
+		BudgetExceededErr: errStepBudgetExceeded,
+		TotalSteps:        &ctx.TotalSteps,
+		AdmitStep:         automationStepAdmission(as.db),
+	}, func(node *models.ActionNode, step *models.StepResult, markExecuted func(int)) error {
 		// Iterators inside iterator bodies are valid — recurse.
-		if n.NodeType.IsIterator() {
-			err := as.runIterator(&nodeCopy, ctx, &step, allNodes, allEdges, executed)
-			completedAt := time.Now()
-			step.CompletedAt = &completedAt
-			if err != nil {
-				step.Status = models.ActionStatusFailed
-				step.ErrorMessage = err.Error()
+		if node.NodeType.IsIterator() {
+			if err := as.runIterator(node, ctx, step, allNodes, allEdges, markExecuted); err != nil {
 				slog.Warn("nested iterator failed",
 					slog.String("component", "actions"),
-					slog.Int("node_id", n.ID),
+					slog.Int("node_id", node.ID),
 					slog.Any("error", err),
 				)
-			} else {
-				step.Status = models.ActionStatusCompleted
-				executed[n.ID] = true
+				return err
 			}
-			results = append(results, step)
-			continue
+			return nil
 		}
-
-		err := as.executeNode(&nodeCopy, ctx, &step)
-		completedAt := time.Now()
-		step.CompletedAt = &completedAt
-		if err != nil {
-			step.Status = models.ActionStatusFailed
-			step.ErrorMessage = err.Error()
+		if err := as.executeNode(node, ctx, step); err != nil {
 			slog.Warn("iterator body node failed",
 				slog.String("component", "actions"),
-				slog.Int("node_id", n.ID),
-				slog.String("node_type", string(n.NodeType)),
+				slog.Int("node_id", node.ID),
+				slog.String("node_type", string(node.NodeType)),
 				slog.Any("error", err),
 			)
-		} else {
-			step.Status = models.ActionStatusCompleted
-			executed[n.ID] = true
+			return err
 		}
-		results = append(results, step)
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, actionutil.ErrCycleDetected) {
+			return run.Steps, fmt.Errorf("iterator body subgraph: %w", err)
+		}
+		return run.Steps, err
 	}
-
-	return results, nil
+	if run.BudgetExceeded {
+		return run.Steps, errStepBudgetExceeded
+	}
+	for _, step := range run.Steps {
+		if step.Status == models.ActionStatusFailed {
+			return run.Steps, ErrActionCompletedWithFailedSteps
+		}
+	}
+	return run.Steps, nil
 }
 
 // executeRelatedItems is the iterator's per-execution producer: it fetches

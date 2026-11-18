@@ -25,6 +25,12 @@ type WebhookDispatcher interface {
 	DispatchEvent(eventType string, item *models.Item)
 }
 
+// InactivityMarkClearer re-arms item_inactive triggers after comment
+// activity (WI-1132).
+type InactivityMarkClearer interface {
+	ClearItemMarks(itemID int) error
+}
+
 // EmailReplyHandler is an interface for handling outbound email replies on comment creation.
 // This avoids an import cycle with the email reply service.
 type EmailReplyHandler interface {
@@ -39,6 +45,11 @@ type HandleCommentParams struct {
 	PortalCustomerID *int
 	Content          string
 	IsPrivate        bool
+	// SourceKind and ActorKind identify the write path that created the
+	// comment. The reply service never emails comments written by a historical
+	// import, whichever field carries the import marker.
+	SourceKind string
+	ActorKind  string
 }
 
 const (
@@ -101,9 +112,12 @@ type CommentService struct {
 	notificationService *NotificationService
 	mentionService      *MentionService
 	webhookSender       WebhookDispatcher
+	actionEvents        ActionEventEmitter
+	inactivityMarks     InactivityMarkClearer
 	emailReplyService   EmailReplyHandler
 	agentMentionTrigger AgentMentionTrigger
 	issueSync           CommentIssueSync
+	reactionCache       commentReactionCache
 }
 
 type CaptureComment struct {
@@ -160,6 +174,7 @@ type CreateCommentParams struct {
 	CreatedAt             *time.Time // Optional: override created_at (e.g. for imports preserving original timestamps)
 	UpdatedAt             *time.Time // Optional: override updated_at (imports preserving original timestamps); defaults to created_at
 	SuppressNotifications bool       // Skip notifications, mentions, webhooks, and email replies (e.g. plugin-created comments)
+	SuppressActionEvents  bool       // Skip the comment_created automation trigger (WI-1142 loop guard for automation-authored comments)
 	EventMetadata         itemevents.Metadata
 }
 
@@ -175,6 +190,51 @@ func NewCommentService(db database.Database) *CommentService {
 		db:       db,
 		itemRepo: repository.NewItemRepository(db),
 	}
+}
+
+// MoveCommentsToItem re-parents every comment of one ticket onto another
+// within the caller's transaction — the merge primitive. When makePrivate is
+// set (requesters differ), moved comments become internal so the destination
+// ticket's requester is never exposed to another customer's content in the
+// portal; agents keep the full thread with per-comment attribution. The
+// caller owns the surrounding transaction and the item-change publication for
+// both items.
+func (s *CommentService) MoveCommentsToItem(tx database.Tx, fromItemID, toItemID int64, makePrivate bool) (int64, error) {
+	query := `UPDATE comments SET item_id = ?, is_private = TRUE WHERE item_id = ?`
+	if !makePrivate {
+		query = `UPDATE comments SET item_id = ? WHERE item_id = ?`
+	}
+	res, err := tx.Exec(query, toItemID, fromItemID)
+	if err != nil {
+		return 0, fmt.Errorf("move comments from item %d to %d: %w", fromItemID, toItemID, err)
+	}
+	return res.RowsAffected()
+}
+
+// MoveCommentsByID re-parents the selected comments from fromItemID onto
+// toItemID within the caller's transaction — the split primitive. moved must
+// equal len(commentIDs); a mismatch means some comments do not belong to
+// fromItemID and the caller should fail the transaction. The caller owns the
+// surrounding transaction and the item-change publication for both items.
+func (s *CommentService) MoveCommentsByID(tx database.Tx, fromItemID, toItemID int64, commentIDs []int64) (int64, error) {
+	if len(commentIDs) == 0 {
+		return 0, nil
+	}
+	placeholders := strings.Repeat("?,", len(commentIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(commentIDs)+2)
+	args = append(args, toItemID, fromItemID)
+	for _, id := range commentIDs {
+		args = append(args, id)
+	}
+	res, err := tx.Exec(
+		`UPDATE comments SET item_id = ? WHERE item_id = ? AND id IN (`+placeholders+`)`,
+		args...,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("move %d comments from item %d to item %d: %w", len(commentIDs), fromItemID, toItemID, err)
+	}
+	return res.RowsAffected()
 }
 
 // ListRecentSummaries returns the newest comments for an item.
@@ -247,6 +307,18 @@ func (s *CommentService) SetMentionService(ms *MentionService) {
 // SetWebhookSender sets the webhook sender for dispatching webhook events.
 func (s *CommentService) SetWebhookSender(ws WebhookDispatcher) {
 	s.webhookSender = ws
+}
+
+// SetActionEventEmitter wires the comment_created automation trigger.
+func (s *CommentService) SetActionEventEmitter(e ActionEventEmitter) {
+	s.actionEvents = e
+}
+
+// SetInactivityMarkClearer wires inactivity re-arming on comment activity.
+func (s *CommentService) SetInactivityMarkClearer(c InactivityMarkClearer) {
+	if c != nil {
+		s.inactivityMarks = c
+	}
 }
 
 // SetEmailReplyService sets the email reply service for sending threaded replies to portal customers.
@@ -328,7 +400,7 @@ func (s *CommentService) UpdateImported(params UpdateImportedCommentParams) erro
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit imported comment update: %w", err)
 	}
-	PublishItemChange(params.ItemID, ItemChangeUpdated)
+	PublishItemChange(params.ItemID)
 	return nil
 }
 
@@ -340,14 +412,27 @@ func (s *CommentService) UpdateImported(params UpdateImportedCommentParams) erro
 // themselves after they commit. authorID == 0 inserts a system (NULL author)
 // comment.
 func (s *CommentService) CreateInTx(ctx context.Context, tx database.Tx, itemID, authorID int, content string, createdAt time.Time, eventMetadata ...itemevents.Metadata) (int64, error) {
+	return s.CreateImportedInTx(ctx, tx, itemID, authorID, content, createdAt, createdAt, eventMetadata...)
+}
+
+// CreateImportedInTx inserts an imported comment inside an existing
+// transaction, preserving the source's created_at and updated_at. It is the
+// in-transaction counterpart of CreateImported for importers that must write a
+// comment atomically with their own rows, and it records the canonical
+// comment-created fact with side effects suppressed. authorID == 0 inserts a
+// system (NULL author) comment.
+func (s *CommentService) CreateImportedInTx(ctx context.Context, tx database.Tx, itemID, authorID int, content string, createdAt, updatedAt time.Time, eventMetadata ...itemevents.Metadata) (int64, error) {
 	content = normalizeImportedCommentSource(content)
 	var author any
 	if authorID != 0 {
 		author = authorID
 	}
 	var id int64
-	err := tx.QueryRowContext(ctx, insertCommentAuthorSQL, itemID, author, content, false, createdAt, createdAt).Scan(&id)
+	err := tx.QueryRowContext(ctx, insertCommentAuthorSQL, itemID, author, content, false, createdAt, updatedAt).Scan(&id)
 	if err != nil {
+		return 0, err
+	}
+	if err := repository.TouchItemMilestoneActivity(tx, itemID, createdAt); err != nil {
 		return 0, err
 	}
 	var workspaceID int
@@ -369,6 +454,9 @@ func (s *CommentService) CreateInTx(ctx context.Context, tx database.Tx, itemID,
 	_, err = itemevents.NewRecorder(s.db).CommentCreated(ctx, tx, workspaceID, itemevents.CommentCreatedV1{
 		ItemID: itemID, CommentID: id, AuthorID: authorIDPtr, SuppressSideEffects: true,
 	}, metadata)
+	if err == nil && authorID > 0 {
+		err = repository.NewItemSupportEventRepository(s.db).RecordFirstResponse(tx, itemID, createdAt)
+	}
 	return id, err
 }
 
@@ -381,23 +469,58 @@ func (s *CommentService) UpdateContentInTx(ctx context.Context, tx database.Tx, 
 }
 
 func (s *CommentService) Create(params CreateCommentParams) (*CreateCommentResult, error) {
+	return s.CreateContext(context.Background(), params)
+}
+
+// CreateContext is Create with cancellation propagated into the comment
+// transaction. Callers with a per-request budget (email intake) use it so a
+// slow database cannot outlive the caller's deadline.
+func (s *CommentService) CreateContext(ctx context.Context, params CreateCommentParams) (*CreateCommentResult, error) {
 	if err := validateCommentSource(params.Content); err != nil {
 		return nil, err
 	}
-	return s.create(params)
+	return s.create(ctx, params)
 }
 
 // CreateImported creates a comment from an external system without rejecting
 // the surrounding import when its source needs UTF-8 repair or truncation.
+// Imported comments are historical, so live side effects (notifications,
+// mentions, webhooks, automation, customer email, per-comment audit, and
+// activity tracking) are suppressed; the canonical fact and the support
+// first-response metric are still recorded so imported history stays accurate.
+// (GH #439)
 func (s *CommentService) CreateImported(params CreateCommentParams) (*CreateCommentResult, error) {
 	params.Content = normalizeImportedCommentSource(params.Content)
 	if params.EventMetadata.SourceKind == "" {
 		params.EventMetadata.SourceKind = "import"
 	}
-	return s.create(params)
+	params.SuppressNotifications = true
+	params.SuppressActionEvents = true
+	return s.create(context.Background(), params)
 }
 
-func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResult, error) {
+// isPublicAgentComment reports whether a comment counts as the
+// customer-visible response for support metrics (WI-1133): not private and
+// written by a user rather than a portal customer or the system.
+func isPublicAgentComment(isPrivate bool, authorID int, portalCustomerID *int) bool {
+	return !isPrivate && authorID > 0 && portalCustomerID == nil
+}
+
+func (s *CommentService) create(ctx context.Context, params CreateCommentParams) (*CreateCommentResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Script-driven comments carry trusted automation provenance. A private
+	// trigger must not produce a public comment, and an automation-authored
+	// comment must not re-enter the comment_created trigger.
+	var scriptProvenance *ActionScriptProvenance
+	if prov, ok := ActionScriptProvenanceFrom(ctx); ok {
+		scriptProvenance = &prov
+		if prov.TriggerCommentIsPrivate {
+			params.IsPrivate = true
+		}
+		params.SuppressActionEvents = true
+	}
 	// 2. Get item details for notifications and the webhook payload
 	item, err := repository.NewItemRepository(s.db).FindByIDWithDetails(params.ItemID)
 	if err != nil {
@@ -405,6 +528,11 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 			return nil, fmt.Errorf("item not found: %d", params.ItemID)
 		}
 		return nil, fmt.Errorf("failed to fetch item details: %w", err)
+	}
+	// A merged duplicate is a read-only redirect: comments belong on the
+	// canonical ticket (WI-1528).
+	if mergedInto, err := repository.NewItemRepository(s.db).MergedIntoItemID(context.Background(), params.ItemID); err == nil && mergedInto != nil {
+		return nil, NewServiceError(409, fmt.Sprintf("item %d was merged into item %d; comment on the canonical ticket instead", params.ItemID, *mergedInto))
 	}
 
 	// 3. Insert into DB
@@ -417,7 +545,7 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 		updatedAt = *params.UpdatedAt
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin comment transaction: %w", err)
 	}
@@ -444,6 +572,9 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 	if err := repository.NewItemRepository(s.db).TouchActivity(tx, params.ItemID, now); err != nil {
 		return nil, fmt.Errorf("failed to record comment activity: %w", err)
 	}
+	if err := repository.TouchItemMilestoneActivity(tx, params.ItemID, now); err != nil {
+		return nil, fmt.Errorf("failed to record comment activity: %w", err)
+	}
 	fallback := itemevents.System("application")
 	var authorID *int
 	switch {
@@ -459,19 +590,55 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 	}
 	fallback.OccurredAt = now
 	metadata := mergeItemEventMetadata(params.EventMetadata, fallback)
-	if _, err := itemevents.NewRecorder(s.db).CommentCreated(context.Background(), tx, item.WorkspaceID, itemevents.CommentCreatedV1{
+	if scriptProvenance != nil {
+		ac := scriptProvenance.ActionContext()
+		metadata.SourceKind = "automation"
+		metadata.CorrelationID = ac.ExecutionChainID
+		metadata.Automation = &itemevents.AutomationContext{
+			TriggeredByAction: ac.TriggeredByAction,
+			ExecutionChainID:  ac.ExecutionChainID,
+			CascadeDepth:      ac.CascadeDepth,
+			SourceApplication: ac.SourceApplication,
+		}
+	}
+	// Imported comments are historical. They keep the canonical fact and the
+	// support first-response metric, but must not drive live operational side
+	// effects such as per-comment audit entries or presence tracking.
+	importOrigin := itemevents.IsImportOrigin(metadata.ActorKind, metadata.SourceKind)
+	if _, err := itemevents.NewRecorder(s.db).CommentCreated(ctx, tx, item.WorkspaceID, itemevents.CommentCreatedV1{
 		ItemID: params.ItemID, CommentID: commentID, AuthorID: authorID,
 		PortalCustomerID: params.PortalCustomerID, IsPrivate: params.IsPrivate,
 		SuppressSideEffects: params.SuppressNotifications,
 	}, metadata); err != nil {
 		return nil, err
 	}
+	if isPublicAgentComment(params.IsPrivate, params.AuthorID, params.PortalCustomerID) {
+		if err := repository.NewItemSupportEventRepository(s.db).RecordFirstResponse(tx, params.ItemID, now); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit comment: %w", err)
 	}
 
-	// 4. Track activity (if activityTracker != nil)
-	if s.activityTracker != nil {
+	// Agent replies on customer-facing tickets are the helpdesk communication
+	// history (WI-1142); internal notes, internal items, and portal replies
+	// are not audited here. Imported comments are historical and are recorded
+	// by the import job's own audit entry instead.
+	if !importOrigin &&
+		isPublicAgentComment(params.IsPrivate, params.AuthorID, params.PortalCustomerID) &&
+		(item.ChannelID != nil || item.CreatorPortalCustomerID != nil) {
+		commentID := int(commentID)
+		emitServiceAudit(s.db, AuditActor{UserID: params.ActorUserID, Username: ""},
+			logger.ActionCommentCreate, logger.ResourceComment, &commentID, "", map[string]any{
+				"item_id": params.ItemID,
+				"kind":    "customer_reply",
+			})
+	}
+
+	// 4. Track activity (if activityTracker != nil). Imports do not make their
+	// historical authors look currently active.
+	if s.activityTracker != nil && !importOrigin {
 		if err := s.activityTracker.TrackItemActivity(params.ActorUserID, params.ItemID, ActivityComment); err != nil {
 			// Don't fail the request if activity tracking fails, just log it
 			slog.Warn("failed to track comment activity",
@@ -593,6 +760,46 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 			s.webhookSender.DispatchEvent("comment.created", item)
 		}
 
+		// 7b. Dispatch the comment_created automation trigger (WI-1132).
+		// Admission outlives the request; failures never block comments.
+		// Automation-authored comments never re-enter the trigger: a rule
+		// that posts an agent comment must not be able to trigger itself or
+		// its siblings, which is the one unbounded helpdesk loop (WI-1142).
+		if s.actionEvents != nil && !params.SuppressActionEvents {
+			fromCustomer := params.PortalCustomerID != nil
+			event := &models.ActionEvent{
+				EventType:   models.ActionTriggerCommentCreated,
+				WorkspaceID: item.WorkspaceID,
+				ItemID:      params.ItemID,
+				ActorUserID: params.ActorUserID,
+				ItemTypeID:  item.ItemTypeID,
+				NewValues: map[string]any{
+					"comment_id":            int(commentID),
+					"comment_is_private":    params.IsPrivate,
+					"comment_from_customer": fromCustomer,
+				},
+			}
+			if scriptProvenance != nil {
+				ac := scriptProvenance.ActionContext()
+				event.TriggeredByAction = ac.TriggeredByAction
+				event.ExecutionChainID = ac.ExecutionChainID
+				event.CascadeDepth = ac.CascadeDepth
+				event.SourceApplication = ac.SourceApplication
+				event.TriggerCommentIsPrivate = ac.TriggerCommentIsPrivate
+			}
+			s.actionEvents.EmitActionEvent(event)
+		}
+		// Fresh comment activity re-arms item_inactive triggers for the item.
+		if s.inactivityMarks != nil {
+			if err := s.inactivityMarks.ClearItemMarks(params.ItemID); err != nil {
+				slog.Warn("failed to clear inactivity marks",
+					slog.String("component", "comment_service"),
+					slog.Int("item_id", params.ItemID),
+					slog.Any("error", err),
+				)
+			}
+		}
+
 		// 8. Handle outbound email reply (if emailReplyService != nil)
 		if s.emailReplyService != nil {
 			if err := s.emailReplyService.HandleCommentCreated(HandleCommentParams{
@@ -602,6 +809,8 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 				PortalCustomerID: params.PortalCustomerID,
 				Content:          params.Content,
 				IsPrivate:        params.IsPrivate,
+				SourceKind:       metadata.SourceKind,
+				ActorKind:        metadata.ActorKind,
 			}); err != nil {
 				slog.Warn("failed to handle email reply for comment",
 					slog.String("component", "comment_service"),
@@ -614,9 +823,10 @@ func (s *CommentService) create(params CreateCommentParams) (*CreateCommentResul
 
 	// Live-update publish (WI-483): the comment row is committed. Refresh the
 	// item's comment list for anyone viewing it.
-	PublishItemChange(params.ItemID, ItemChangeComment)
+	PublishItemChange(params.ItemID)
 
 	if s.issueSync != nil && !params.IsPrivate && !params.SuppressNotifications && params.AuthorID > 0 {
+		//nolint:gosec // The GitHub push intentionally outlives the request.
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -1042,7 +1252,7 @@ func (s *CommentService) Update(commentID int, content string, userID int) (*mod
 	}
 
 	// Live-update publish (WI-483): the comment edit committed.
-	PublishItemChange(comment.ItemID, ItemChangeComment)
+	PublishItemChange(comment.ItemID)
 
 	return &comment, nil
 }
@@ -1122,8 +1332,11 @@ func (s *CommentService) Delete(commentID int) error {
 		return fmt.Errorf("failed to commit comment deletion: %w", err)
 	}
 
+	// The comment and its reactions are gone; drop any memoized groups.
+	s.reactionCache.invalidate(commentID)
+
 	// Live-update publish (WI-483): the delete committed.
-	PublishItemChange(itemID, ItemChangeComment)
+	PublishItemChange(itemID)
 
 	return nil
 }

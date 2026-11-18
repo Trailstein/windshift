@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,27 +12,71 @@ import (
 	"windshift/internal/models"
 )
 
-var (
-	jqlOrderByPattern      = regexp.MustCompile(`(?i)\s+ORDER\s+BY\s+.+$`)
-	jqlSimpleClausePattern = regexp.MustCompile(`(?is)^\s*([A-Za-z][A-Za-z0-9_ -]*)\s*(=|!=|<>|~|IN|NOT\s+IN)\s*(.+?)\s*$`)
-	jqlOuterParensPattern  = regexp.MustCompile(`^\((.*)\)$`)
-	jqlWhitespacePattern   = regexp.MustCompile(`\s+`)
-	jqlIdentifierSafe      = regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`)
-)
-
 // importJiraBoardsAndFilters imports Jira saved filters as Windshift collections
 // and Jira Agile boards as collection-backed board configurations. The Jira API
 // does not expose every JQL/board concept in a Windshift-compatible shape; when
 // translation is partial, the importer records unsupported clauses in mapping
 // metadata and the collection description instead of silently dropping them.
-func (h *JiraImportHandler) importJiraBoardsAndFilters(ctx context.Context, jobID, projectKey string, workspaceID int, statusMap map[string]int, client jira.Client, createdByUserID int) {
-	h.importJiraSavedFilters(ctx, jobID, projectKey, workspaceID, client, createdByUserID)
-	h.importJiraBoards(ctx, jobID, projectKey, workspaceID, statusMap, client, createdByUserID)
+func (h *JiraImportHandler) importJiraBoardsAndFilters(ctx context.Context, jobID, projectKey string, workspaceID int, workspaceProjectKeys []string, statusMap map[string]int, client jira.Client, createdByUserID int) {
+	h.importJiraSavedFilters(ctx, jobID, projectKey, workspaceID, workspaceProjectKeys, client, createdByUserID)
+	h.importJiraBoards(ctx, jobID, projectKey, workspaceID, workspaceProjectKeys, statusMap, client, createdByUserID)
 }
 
-func (h *JiraImportHandler) importJiraSavedFilters(ctx context.Context, jobID, projectKey string, workspaceID int, client jira.Client, createdByUserID int) {
+// jiraWorkspaceProjectKeys lists the Jira project keys that share workspaceID.
+// A workspace created for a single project has one key; a reused workspace may
+// hold several, which changes how a saved filter's project predicate can be
+// represented.
+func jiraWorkspaceProjectKeys(mappings []WorkspaceMapping, currentProjectKey string, workspaceID int) []string {
+	keys := []string{currentProjectKey}
+	seen := map[string]struct{}{currentProjectKey: {}}
+	for _, mapping := range mappings {
+		if mapping.WindshiftID == nil || *mapping.WindshiftID != workspaceID {
+			continue
+		}
+		if _, ok := seen[mapping.JiraKey]; ok {
+			continue
+		}
+		seen[mapping.JiraKey] = struct{}{}
+		keys = append(keys, mapping.JiraKey)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// resolveJiraFilterQL translates saved-filter or board JQL for one workspace,
+// honoring the project predicate. It returns the selector, the unsupported
+// clauses, whether the selector preserves membership, and the scope decision.
+// A JQLScopeUnrelated result means the filter targets only other projects.
+func resolveJiraFilterQL(jql string, workspaceID int, workspaceProjectKeys []string) (ql string, unsupported []string, membershipComplete bool, scope jira.JQLProjectScope, decision jira.JQLProjectScopeDecision) {
+	scope = jira.AnalyzeJQLProjectScope(jql)
+	decision = jira.DecideJQLProjectScope(scope, workspaceProjectKeys)
+	if decision == jira.JQLScopeUnrelated {
+		return "", nil, false, scope, decision
+	}
+	translation := jira.TranslateJQL(jql, workspaceID)
+	membershipComplete = translation.MembershipComplete
+	if decision == jira.JQLScopeNarrowed || decision == jira.JQLScopeIndeterminate {
+		// A project predicate that workspace-scoped QL cannot express would
+		// otherwise widen the collection to the whole workspace.
+		membershipComplete = false
+	}
+	ql = translation.QL
+	if !membershipComplete {
+		ql = jira.UnsupportedJQLSelector(workspaceID)
+	}
+	return ql, translation.Unsupported, membershipComplete, scope, decision
+}
+
+func (h *JiraImportHandler) importJiraSavedFilters(ctx context.Context, jobID, projectKey string, workspaceID int, workspaceProjectKeys []string, client jira.Client, createdByUserID int) {
 	filters, err := client.ListFilters(ctx, projectKey)
 	if err != nil {
+		// Distinguish an unavailable/permission-denied discovery from a partial
+		// one, so a missing saved-filter import is not read as "no filters".
+		_ = h.recordMapping(jobID, "fidelity_finding", "filter-discovery:"+projectKey, "Saved filters could not be listed: "+err.Error(), 0, map[string]any{
+			"code":        "jira_saved_filters_unavailable",
+			"severity":    "warning",
+			"disposition": "failed",
+		})
 		slog.Warn("Failed to list Jira saved filters",
 			slog.String("component", "jira"),
 			slog.String("project", projectKey),
@@ -43,12 +86,35 @@ func (h *JiraImportHandler) importJiraSavedFilters(ctx context.Context, jobID, p
 	if filters == nil {
 		return
 	}
+	if filters.Partial {
+		// The source cannot enumerate every saved filter (Data Center only
+		// exposes favorites). Record the boundary so the result is not read as a
+		// complete saved-filter import.
+		_ = h.recordMapping(jobID, "fidelity_finding", "filter-discovery:"+projectKey, filters.PartialReason, 0, map[string]any{
+			"code":           "jira_saved_filters_partial",
+			"severity":       "warning",
+			"disposition":    "unavailable",
+			"source_count":   len(filters.Values),
+			"resolved_count": len(filters.Values),
+		})
+	}
 	for _, filter := range filters.Values {
 		if strings.TrimSpace(filter.ID) == "" {
 			continue
 		}
-		ql, unsupported := translateJQLToWindshiftQL(filter.JQL, workspaceID)
-		description := jiraFilterCollectionDescription(filter, unsupported)
+		// The saved-filter list is not project-scoped (Data Center returns every
+		// favorite), so the project predicate decides whether this filter belongs
+		// to the current workspace at all.
+		ql, unsupported, membershipComplete, scope, decision := resolveJiraFilterQL(filter.JQL, workspaceID, workspaceProjectKeys)
+		if decision == jira.JQLScopeUnrelated {
+			slog.Debug("Skipping Jira saved filter scoped to other projects",
+				slog.String("component", "jira"),
+				slog.String("project", projectKey),
+				slog.String("filterID", filter.ID),
+				slog.Any("filter_projects", scope.Include))
+			continue
+		}
+		description := jiraFilterCollectionDescription(filter, unsupported, membershipComplete)
 		metadata := map[string]any{
 			"jira_entity": "filter",
 			"jira_jql":    filter.JQL,
@@ -59,14 +125,58 @@ func (h *JiraImportHandler) importJiraSavedFilters(ctx context.Context, jobID, p
 		if len(unsupported) > 0 {
 			metadata["unsupported_jql"] = unsupported
 		}
-		collectionID, ok := h.ensureJiraCollection(jobID, "filter:"+filter.ID, filter.ID, jiraCollectionName("Jira Filter", filter.Name, filter.ID), description, ql, workspaceID, createdByUserID, metadata)
+		if scope.HasClause {
+			metadata["jira_project_predicate"] = append(append([]string{}, scope.Include...), scope.Exclude...)
+		}
+		if !membershipComplete {
+			metadata["needs_review"] = true
+			metadata["unsupported_membership"] = true
+		}
+		if decision == jira.JQLScopeNarrowed || decision == jira.JQLScopeIndeterminate {
+			metadata["jira_project_scope"] = jiraProjectScopeLabel(decision)
+			h.recordJiraFilterScopeFinding(jobID, filter.ID, workspaceID, scope, decision)
+		}
+		// Identity includes the workspace: the same Jira filter can legitimately
+		// back one collection per workspace it targets.
+		collectionID, ok := h.ensureJiraCollection(jobID, jiraFilterCollectionID(filter.ID, workspaceID), filter.ID, jiraCollectionName("Jira Filter", filter.Name, filter.ID), description, ql, workspaceID, createdByUserID, metadata)
 		if ok {
 			slog.Debug("Imported Jira saved filter", slog.String("component", "jira"), slog.String("filterID", filter.ID), slog.Int("collectionID", collectionID))
 		}
 	}
 }
 
-func (h *JiraImportHandler) importJiraBoards(ctx context.Context, jobID, projectKey string, workspaceID int, statusMap map[string]int, client jira.Client, createdByUserID int) {
+func jiraFilterCollectionID(filterID string, workspaceID int) string {
+	return fmt.Sprintf("filter:%s:ws%d", filterID, workspaceID)
+}
+
+func jiraProjectScopeLabel(decision jira.JQLProjectScopeDecision) string {
+	if decision == jira.JQLScopeIndeterminate {
+		return "indeterminate"
+	}
+	return "narrowed"
+}
+
+// recordJiraFilterScopeFinding makes the project-scope limitation explicit so
+// the non-executable collection is not read as a faithfully scoped import.
+func (h *JiraImportHandler) recordJiraFilterScopeFinding(jobID, filterID string, workspaceID int, scope jira.JQLProjectScope, decision jira.JQLProjectScopeDecision) {
+	code := "jira_filter_project_scope_narrowed"
+	reason := "The saved filter's project predicate restricts membership to a subset of this workspace's projects, which workspace-scoped selectors cannot express."
+	if decision == jira.JQLScopeIndeterminate {
+		code = "jira_filter_project_scope_indeterminate"
+		reason = "The saved filter's project predicate could not be analyzed, so the collection stays non-executable for review."
+	}
+	_ = h.recordMapping(jobID, "fidelity_finding", fmt.Sprintf("filter-scope:%s:ws%d", filterID, workspaceID), reason, 0, map[string]any{
+		"code":              code,
+		"severity":          "warning",
+		"disposition":       "unavailable",
+		"jira_filter_id":    filterID,
+		"workspace_id":      workspaceID,
+		"included_projects": scope.Include,
+		"excluded_projects": scope.Exclude,
+	})
+}
+
+func (h *JiraImportHandler) importJiraBoards(ctx context.Context, jobID, projectKey string, workspaceID int, workspaceProjectKeys []string, statusMap map[string]int, client jira.Client, createdByUserID int) {
 	boards, err := client.ListBoards(ctx, projectKey)
 	if err != nil {
 		slog.Warn("Failed to list Jira boards for board import",
@@ -109,7 +219,7 @@ func (h *JiraImportHandler) importJiraBoards(ctx context.Context, jobID, project
 			jql = fmt.Sprintf("project = %s", projectKey)
 		}
 
-		ql, unsupported := translateJQLToWindshiftQL(jql, workspaceID)
+		ql, unsupported, membershipComplete, _, decision := resolveJiraFilterQL(jql, workspaceID, workspaceProjectKeys)
 		metadata := map[string]any{
 			"jira_entity":   "board",
 			"jira_board_id": board.ID,
@@ -122,9 +232,32 @@ func (h *JiraImportHandler) importJiraBoards(ctx context.Context, jobID, project
 		if len(unsupported) > 0 {
 			metadata["unsupported_jql"] = unsupported
 		}
-		collectionID, ok := h.ensureJiraCollection(jobID, fmt.Sprintf("board:%d", board.ID), strconv.Itoa(board.ID), jiraCollectionName("Jira Board", board.Name, strconv.Itoa(board.ID)), jiraBoardCollectionDescription(board, config, jql, unsupported), ql, workspaceID, createdByUserID, metadata)
-		if !ok {
-			continue
+		if !membershipComplete {
+			metadata["needs_review"] = true
+			metadata["unsupported_membership"] = true
+		}
+
+		// A board's saved filter may already be imported as a standalone
+		// collection; reuse it instead of creating a duplicate.
+		collectionID := 0
+		if filterID, ok := filterMeta["jira_filter_id"].(string); ok && strings.TrimSpace(filterID) != "" {
+			collectionID = h.existingMappedEntity(jobID, "collection", jiraFilterCollectionID(filterID, workspaceID))
+		}
+		if collectionID == 0 {
+			if decision == jira.JQLScopeUnrelated {
+				// The board's filter targets other projects, so a collection
+				// scoped to this workspace would have the wrong membership.
+				slog.Debug("Skipping Jira board whose filter is scoped to other projects",
+					slog.String("component", "jira"),
+					slog.String("project", projectKey),
+					slog.Int("boardID", board.ID))
+				continue
+			}
+			var ok bool
+			collectionID, ok = h.ensureJiraCollection(jobID, fmt.Sprintf("board:%d", board.ID), strconv.Itoa(board.ID), jiraCollectionName("Jira Board", board.Name, strconv.Itoa(board.ID)), jiraBoardCollectionDescription(board, config, jql, unsupported, membershipComplete), ql, workspaceID, createdByUserID, metadata)
+			if !ok {
+				continue
+			}
 		}
 
 		columns, backlogStatusIDs, columnUnsupported := h.jiraBoardColumns(config, statusMap)
@@ -149,7 +282,7 @@ func jiraCollectionName(prefix, name, fallbackID string) string {
 	return fmt.Sprintf("%s: %s", prefix, name)
 }
 
-func jiraFilterCollectionDescription(filter jira.JiraFilter, unsupported []string) string {
+func jiraFilterCollectionDescription(filter jira.JiraFilter, unsupported []string, membershipComplete bool) string {
 	parts := []string{"Imported from Jira saved filter."}
 	if strings.TrimSpace(filter.Description) != "" {
 		parts = append(parts, strings.TrimSpace(filter.Description))
@@ -157,13 +290,11 @@ func jiraFilterCollectionDescription(filter jira.JiraFilter, unsupported []strin
 	if strings.TrimSpace(filter.JQL) != "" {
 		parts = append(parts, "Original JQL:\n```jql\n"+strings.TrimSpace(filter.JQL)+"\n```")
 	}
-	if len(unsupported) > 0 {
-		parts = append(parts, "Unsupported JQL clauses not translated into Windshift QL:\n- "+strings.Join(unsupported, "\n- "))
-	}
+	parts = appendJiraUnsupportedJQLNote(parts, unsupported, membershipComplete)
 	return strings.Join(parts, "\n\n")
 }
 
-func jiraBoardCollectionDescription(board jira.JiraBoard, config *jira.JiraBoardConfiguration, jql string, unsupported []string) string {
+func jiraBoardCollectionDescription(board jira.JiraBoard, config *jira.JiraBoardConfiguration, jql string, unsupported []string, membershipComplete bool) string {
 	parts := []string{fmt.Sprintf("Imported from Jira %s board %d.", strings.TrimSpace(board.Type), board.ID)}
 	if config != nil && config.SubQuery != nil && strings.TrimSpace(config.SubQuery.Query) != "" {
 		parts = append(parts, "Board sub-query preserved for reference:\n```jql\n"+strings.TrimSpace(config.SubQuery.Query)+"\n```")
@@ -171,297 +302,21 @@ func jiraBoardCollectionDescription(board jira.JiraBoard, config *jira.JiraBoard
 	if strings.TrimSpace(jql) != "" {
 		parts = append(parts, "Original board/filter JQL:\n```jql\n"+strings.TrimSpace(jql)+"\n```")
 	}
-	if len(unsupported) > 0 {
-		parts = append(parts, "Unsupported JQL clauses not translated into Windshift QL:\n- "+strings.Join(unsupported, "\n- "))
-	}
+	parts = appendJiraUnsupportedJQLNote(parts, unsupported, membershipComplete)
 	return strings.Join(parts, "\n\n")
 }
 
-func translateJQLToWindshiftQL(jql string, workspaceID int) (ql string, unsupported []string) {
-	base := fmt.Sprintf("workspace_id = %d", workspaceID)
-	jql = strings.TrimSpace(jql)
-	if jql == "" {
-		return base, nil
+// appendJiraUnsupportedJQLNote records unsupported clauses and, when the
+// predicate tree is incomplete, that the imported collection is intentionally
+// non-executable until an administrator reviews it.
+func appendJiraUnsupportedJQLNote(parts, unsupported []string, membershipComplete bool) []string {
+	if len(unsupported) > 0 {
+		parts = append(parts, "Unsupported JQL clauses not translated into Windshift QL:\n- "+strings.Join(unsupported, "\n- "))
 	}
-	unsupported = []string{}
-	if match := jqlOrderByPattern.FindString(jql); match != "" {
-		unsupported = append(unsupported, strings.TrimSpace(match))
-		jql = strings.TrimSpace(jqlOrderByPattern.ReplaceAllString(jql, ""))
+	if !membershipComplete {
+		parts = append(parts, "This collection is intentionally empty and needs review: its Jira predicate tree could not be translated in full, so matching every workspace issue would be incorrect.")
 	}
-	clauses := splitJQLAndClauses(jql)
-	qlClauses := []string{base}
-	for _, clause := range clauses {
-		clause = strings.TrimSpace(clause)
-		if clause == "" {
-			continue
-		}
-		if translated, ok := translateJQLClause(clause); ok {
-			if translated != "" {
-				qlClauses = append(qlClauses, translated)
-			}
-			continue
-		}
-		unsupported = append(unsupported, clause)
-	}
-	return strings.Join(qlClauses, " AND "), unsupported
-}
-
-func splitJQLAndClauses(jql string) []string {
-	var clauses []string
-	var current strings.Builder
-	quote := rune(0)
-	depth := 0
-	runes := []rune(jql)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if quote != 0 {
-			current.WriteRune(r)
-			if r == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch r {
-		case '\'', '"':
-			quote = r
-			current.WriteRune(r)
-		case '(':
-			depth++
-			current.WriteRune(r)
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-			current.WriteRune(r)
-		default:
-			if depth == 0 && hasJQLKeywordAt(runes, i, "AND") {
-				clauses = append(clauses, current.String())
-				current.Reset()
-				i += len("AND") - 1
-				continue
-			}
-			current.WriteRune(r)
-		}
-	}
-	clauses = append(clauses, current.String())
-	return clauses
-}
-
-func hasJQLKeywordAt(runes []rune, idx int, keyword string) bool {
-	if idx+len(keyword) > len(runes) {
-		return false
-	}
-	for j, r := range keyword {
-		if !strings.EqualFold(string(runes[idx+j]), string(r)) {
-			return false
-		}
-	}
-	beforeOK := idx == 0 || isJQLBoundary(runes[idx-1])
-	afterIdx := idx + len(keyword)
-	afterOK := afterIdx >= len(runes) || isJQLBoundary(runes[afterIdx])
-	return beforeOK && afterOK
-}
-
-func isJQLBoundary(r rune) bool {
-	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '(' || r == ')'
-}
-
-func containsTopLevelJQLKeyword(value, keyword string) bool {
-	quote := rune(0)
-	depth := 0
-	runes := []rune(value)
-	for i, r := range runes {
-		if quote != 0 {
-			if r == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch r {
-		case '\'', '"':
-			quote = r
-		case '(':
-			depth++
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-		default:
-			if depth == 0 && hasJQLKeywordAt(runes, i, keyword) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func translateJQLClause(clause string) (string, bool) {
-	clause = strings.TrimSpace(clause)
-	if m := jqlOuterParensPattern.FindStringSubmatch(clause); len(m) == 2 {
-		clause = strings.TrimSpace(m[1])
-	}
-	if containsTopLevelJQLKeyword(clause, "OR") || containsTopLevelJQLKeyword(clause, "AND") {
-		return "", false
-	}
-	m := jqlSimpleClausePattern.FindStringSubmatch(clause)
-	if len(m) != 4 {
-		return "", false
-	}
-	field := normalizeJQLField(m[1])
-	op := normalizeJQLOperator(m[2])
-	rawValue := strings.TrimSpace(m[3])
-
-	if field == "project" {
-		if op == "=" || op == "IN" {
-			return "", true // represented by workspace_id in every imported collection
-		}
-		return "", false
-	}
-	qlField, valueMapper, ok := jqlFieldMapping(field)
-	if !ok {
-		return "", false
-	}
-	values, listOK := parseJQLValueList(rawValue)
-	if op == "IN" || op == "NOT IN" {
-		if !listOK || len(values) == 0 {
-			return "", false
-		}
-		mapped := make([]string, 0, len(values))
-		for _, value := range values {
-			if mv, ok := valueMapper(value); ok {
-				mapped = append(mapped, quoteQLValue(mv))
-			}
-		}
-		if len(mapped) == 0 {
-			return "", false
-		}
-		return fmt.Sprintf("%s %s (%s)", qlField, op, strings.Join(mapped, ", ")), true
-	}
-	if listOK {
-		return "", false
-	}
-	value := unquoteJQLValue(rawValue)
-	mapped, ok := valueMapper(value)
-	if !ok {
-		return "", false
-	}
-	if op == "~" {
-		return fmt.Sprintf("%s ~ %s", qlField, quoteQLValue(mapped)), true
-	}
-	return fmt.Sprintf("%s %s %s", qlField, op, quoteQLValue(mapped)), true
-}
-
-func normalizeJQLField(field string) string {
-	field = strings.ToLower(strings.TrimSpace(field))
-	field = strings.ReplaceAll(field, " ", "")
-	field = strings.ReplaceAll(field, "_", "")
-	return field
-}
-
-func normalizeJQLOperator(op string) string {
-	op = strings.ToUpper(jqlWhitespacePattern.ReplaceAllString(strings.TrimSpace(op), " "))
-	if op == "<>" {
-		return "!="
-	}
-	return op
-}
-
-func jqlFieldMapping(field string) (qlField string, valueMapper func(string) (string, bool), ok bool) {
-	identity := func(v string) (string, bool) { return strings.TrimSpace(v), strings.TrimSpace(v) != "" }
-	switch field {
-	case "status":
-		return "status", identity, true
-	case "statuscategory":
-		return "status_category", identity, true
-	case "priority":
-		return "priority", func(v string) (string, bool) { return jira.SuggestPriorityMapping(v), strings.TrimSpace(v) != "" }, true
-	case "issuetype", "type":
-		return "itemtypename", identity, true
-	case "summary":
-		return "title", identity, true
-	case "description":
-		return "description", identity, true
-	case "labels", "label":
-		return "labels", identity, true
-	case "fixversion", "fixversions", "fixversion/s":
-		return "milestonename", identity, true
-	case "component", "components":
-		return "labels", func(v string) (string, bool) {
-			v = strings.TrimSpace(v)
-			if v == "" {
-				return "", false
-			}
-			return "component:" + v, true
-		}, true
-	case "affectedversion", "affectedversions", "affectedversion/s":
-		return "labels", func(v string) (string, bool) {
-			v = strings.TrimSpace(v)
-			if v == "" {
-				return "", false
-			}
-			return "affects:" + v, true
-		}, true
-	case "key", "issuekey":
-		return "key", identity, true
-	}
-	return "", nil, false
-}
-
-func parseJQLValueList(raw string) ([]string, bool) {
-	raw = strings.TrimSpace(raw)
-	if !strings.HasPrefix(raw, "(") || !strings.HasSuffix(raw, ")") {
-		return nil, false
-	}
-	inner := strings.TrimSpace(raw[1 : len(raw)-1])
-	if inner == "" {
-		return nil, true
-	}
-	var values []string
-	var current strings.Builder
-	quote := rune(0)
-	for _, r := range inner {
-		if quote != 0 {
-			current.WriteRune(r)
-			if r == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch r {
-		case '\'', '"':
-			quote = r
-			current.WriteRune(r)
-		case ',':
-			values = append(values, unquoteJQLValue(current.String()))
-			current.Reset()
-		default:
-			current.WriteRune(r)
-		}
-	}
-	values = append(values, unquoteJQLValue(current.String()))
-	return values, true
-}
-
-func unquoteJQLValue(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 {
-		first, last := value[0], value[len(value)-1]
-		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
-			return strings.TrimSpace(value[1 : len(value)-1])
-		}
-	}
-	return value
-}
-
-func quoteQLValue(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return `""`
-	}
-	if jqlIdentifierSafe.MatchString(value) && !strings.Contains(value, ":") {
-		return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"`
-	}
-	return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"`
+	return parts
 }
 
 func (h *JiraImportHandler) ensureJiraCollection(jobID, jiraID, jiraKey, name, description, ql string, workspaceID, createdByUserID int, metadata map[string]any) (int, bool) {

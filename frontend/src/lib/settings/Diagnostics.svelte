@@ -15,7 +15,12 @@
   import RecurrenceVolumeSection from './diagnostics/RecurrenceVolumeSection.svelte';
   import DomainEventsSection from './diagnostics/DomainEventsSection.svelte';
   import SCMHealthSection from './diagnostics/SCMHealthSection.svelte';
+  import EmailIntakeSection from './diagnostics/EmailIntakeSection.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { capabilitiesStore } from '../stores/capabilities.svelte.js';
+  import AlertBox from '../components/AlertBox.svelte';
+
+  const runtimeTabs = new Set(['schedulers', 'domain-events', 'frac-index', 'runner-pools', 'database-pools', 'cache-memory']);
 
   let diagnosticGroups = $derived([
     { label: t('diagnostics.groups.overview'), tabs: [{ id: 'clock', label: t('diagnostics.tabs.clock') }] },
@@ -27,6 +32,7 @@
         { id: 'schedulers', label: t('diagnostics.tabs.schedulers') },
         { id: 'recurrence-volume', label: t('diagnostics.tabs.recurrence') },
         { id: 'domain-events', label: t('diagnostics.tabs.domainEvents') },
+        { id: 'email-intake', label: 'Email intake' },
       ],
     },
     { label: t('diagnostics.groups.data'), tabs: [{ id: 'frac-index', label: t('diagnostics.tabs.fracIndex') }] },
@@ -49,6 +55,7 @@
   })));
 
   const subtab = $derived($currentRoute.query?.subtab || 'clock');
+  const runtimeRestricted = $derived(runtimeTabs.has(subtab) && !capabilitiesStore.operatorAllows('runtime_diagnostics'));
   const activeGroup = $derived(
     diagnosticGroups.find((group) => group.tabs.some((tab) => tab.id === subtab)) ?? diagnosticGroups[0]
   );
@@ -61,14 +68,16 @@
       subtitle={t('diagnostics.subtitle')}
     />
 
-    <TabNav {tabs} basePath="/admin/diagnostics" defaultTab="clock" />
+    <TabNav {tabs} basePath="/admin/diagnostics" defaultTab="clock" testidPrefix="diagnostics-groups" ariaLabel={t('diagnostics.title')} />
 
     {#if activeGroup.tabs.length > 1}
-      <TabNav tabs={activeGroup.tabs} basePath="/admin/diagnostics" defaultTab={activeGroup.tabs[0].id} />
+      <TabNav tabs={activeGroup.tabs} basePath="/admin/diagnostics" defaultTab={activeGroup.tabs[0].id} testidPrefix="diagnostics-tabs" ariaLabel={activeGroup.label} />
     {/if}
 
     <div>
-      {#if subtab === 'clock'}
+      {#if runtimeRestricted}
+        <div data-testid="operator-controls-diagnostics-restricted"><AlertBox variant="info" message={t('operatorControls.restricted')} /></div>
+      {:else if subtab === 'clock'}
         <ServerClockSection />
       {:else if subtab === 'actions'}
         <ActionLogsSection />
@@ -92,6 +101,8 @@
         <DomainEventsSection />
       {:else if subtab === 'scm-health'}
         <SCMHealthSection />
+      {:else if subtab === 'email-intake'}
+        <EmailIntakeSection />
       {/if}
     </div>
   </div>

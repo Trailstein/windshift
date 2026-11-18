@@ -1,11 +1,21 @@
 <script>
-  import { authStore, workspacesStore, attachmentStatus } from '../stores';
+  import { authStore } from '../stores/auth.svelte.js';
+  import { workspacesStore } from '../stores/workspaces.svelte.js';
+  import { attachmentStatus } from '../stores/attachmentStatus.svelte.js';
   import { navigate } from '../router.js';
   import DropdownMenu from '../layout/DropdownMenu.svelte';
-  import { User, Home, Shield, Sun, Moon, Monitor, Download } from '@lucide/svelte';
+  import User from '@lucide/svelte/icons/user';
+  import Home from '@lucide/svelte/icons/home';
+  import Shield from '@lucide/svelte/icons/shield';
+  import Sun from '@lucide/svelte/icons/sun';
+  import Moon from '@lucide/svelte/icons/moon';
+  import Monitor from '@lucide/svelte/icons/monitor';
+  import Download from '@lucide/svelte/icons/download';
+  import Settings from '@lucide/svelte/icons/settings';
   import { themeStore } from '../stores/theme.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
-  import { api } from '../api';
+  import { userPreferences } from '../api/users.js';
+  import { hasDelegatedAdmin } from '../navigation/delegatedAdminNavigation.js';
   import { installAvailable, requestInstall } from '../mobile/installClient.js';
 
   let {
@@ -75,7 +85,7 @@
     if (themeStore.colorMode === mode) return;
     themeStore.setColorMode(mode);
     try {
-      await api.userPreferences.update({ color_mode: mode });
+      await userPreferences.update({ color_mode: mode });
     } catch (error) {
       console.warn('Failed to sync theme preference:', error);
     }
@@ -109,11 +119,13 @@
   triggerIcon={!showAvatar ? User : null}
   triggerIconClass="w-5 h-5"
   triggerClass={showAvatar
-    ? "w-full pl-1.5 pr-3 h-10 rounded flex items-center cursor-pointer nav-button overflow-hidden"
+    ? (expanded
+        ? "w-full pl-1.5 pr-3 h-10 rounded flex items-center cursor-pointer nav-button overflow-hidden"
+        : "w-full px-1.5 h-10 rounded flex items-center justify-center cursor-pointer nav-button overflow-hidden")
     : "w-full px-3 h-10 rounded flex items-center cursor-pointer nav-button"
   }
   triggerGap={showAvatar || expanded ? "gap-3" : ""}
-  triggerAlignment={showAvatar || expanded ? "start" : "center"}
+  triggerAlignment={expanded ? "start" : "center"}
   showChevron={false}
   triggerTestid="user-avatar-trigger"
   {isOpen}
@@ -147,7 +159,32 @@
       subtitle: t('components.userAvatar.securitySubtitle'),
       onClick: () => navigate('/security')
     },
-    { type: 'divider' }] : []),
+    { type: 'divider' },
+    ...($hasDelegatedAdmin ? [{
+      id: 'delegated-admin',
+      testid: 'delegated-admin-menu-item',
+      type: 'regular',
+      icon: Settings,
+      iconColor: '#3b82f6',
+      title: t('nav.delegatedAdmin'),
+      subtitle: t('nav.delegatedAdminSubtitle'),
+      onClick: () => navigate('/manage')
+    },
+    { type: 'divider' }] : [])] : []),
+    ...(minimal
+      ? [
+          {
+            id: 'mobile-settings',
+            testid: 'mobile-settings-menu-item',
+            type: 'regular',
+            icon: Settings,
+            iconColor: '#3b82f6',
+            title: t('mobile.settings.title'),
+            onClick: () => navigate('/m/settings'),
+          },
+          { type: 'divider' },
+        ]
+      : []),
     {
       id: 'theme',
       testid: 'theme-menu',

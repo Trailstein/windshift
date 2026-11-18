@@ -1,8 +1,9 @@
 <script>
   import { onMount } from 'svelte';
-  import { IconSettings, IconUsers } from '@tabler/icons-svelte-runes';
+  import IconSettings from '@tabler/icons-svelte-runes/icons/settings';
+  import IconUsers from '@tabler/icons-svelte-runes/icons/users';
   import { currentRoute } from '../../router.js';
-  import { api } from '../../api.js';
+  import { channels } from '../../api/channels.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast, successToast } from '../../stores/toasts.svelte.js';
   import { isSystemAdmin } from '../../stores/permissions.svelte.js';
@@ -10,8 +11,14 @@
   import ChannelAdminShell from './ChannelAdminShell.svelte';
   import ChannelAdminSettings from './ChannelAdminSettings.svelte';
   import ChannelPortalConfig from './ChannelPortalConfig.svelte';
+  import CustomerPolicyEditor from '../../customer/CustomerPolicyEditor.svelte';
   import ChannelManagersTab from '../../settings/ChannelManagersTab.svelte';
-  import { channelBasicFormData, parseChannelConfig, saveChannelSettings } from './channelAdmin.js';
+  import {
+    channelBasicFormData,
+    loadPortalConnectedMailboxes,
+    parseChannelConfig,
+    saveChannelSettings,
+  } from './channelAdmin.js';
 
   let channel = $state(null);
   let loading = $state(true);
@@ -35,7 +42,14 @@
     description: '',
     registration_mode: 'open',
     allowed_domains: '',
+    presentation: 'classic',
+    modules: null,
+    navigation: [],
+    default_module: '',
   });
+
+  // Email channels with an intake linked to this portal.
+  let connectedMailboxes = $state([]);
 
   let channelId = $derived(parseInt($currentRoute.path.match(/\/admin\/channels\/(\d+)\/portal/)?.[1]));
 
@@ -52,7 +66,7 @@
     const requestSequence = ++loadSequence;
     try {
       loading = true;
-      const loadedChannel = await api.channels.get(id);
+      const loadedChannel = await channels.get(id);
       if (loadedChannel.type !== 'portal' || loadedChannel.direction !== 'inbound') {
         throw new Error('This route requires an inbound portal channel');
       }
@@ -68,10 +82,15 @@
         title: config.portal_title || '',
         description: config.portal_description || '',
         registration_mode: config.portal_registration_mode === 'manual' ? 'manual' : 'open',
+        presentation: config.portal_presentation || 'classic',
+        modules: config.portal_modules ?? null,
+        navigation: config.portal_navigation || [],
+        default_module: config.portal_default_module || '',
         allowed_domains: Array.isArray(config.portal_allowed_domains)
           ? config.portal_allowed_domains.join(', ')
           : '',
       };
+      await loadConnectedMailboxes(id, requestSequence);
     } catch (err) {
       if (requestSequence !== loadSequence) return;
       console.error('Failed to load channel:', err);
@@ -79,6 +98,19 @@
       errorToast(err.message || t('channel.failedToLoad', 'Failed to load channel'));
     } finally {
       if (requestSequence === loadSequence) loading = false;
+    }
+  }
+
+  // Email channels linked to this portal. Best-effort: a load failure leaves
+  // the previous (or empty) list rather than blocking the settings page.
+  async function loadConnectedMailboxes(portalId, requestSequence) {
+    try {
+      const linked = await loadPortalConnectedMailboxes(portalId);
+      if (requestSequence !== loadSequence) return;
+      connectedMailboxes = linked;
+    } catch (err) {
+      console.error('Failed to load connected mailboxes:', err);
+      if (requestSequence === loadSequence) connectedMailboxes = [];
     }
   }
 
@@ -134,9 +166,12 @@
     {#if tabId === 'settings'}
       <ChannelAdminSettings bind:channelFormData {saving} onSave={handleSaveSettings}>
         <ChannelPortalConfig
+          {channelId}
           bind:this={portalConfigRef}
           bind:formData={portalFormData}
+          {connectedMailboxes}
         />
+        <CustomerPolicyEditor kind="portal" resourceId={channelId} />
       </ChannelAdminSettings>
     {:else if tabId === 'managers' && $isSystemAdmin}
       <div class="px-16 py-8">

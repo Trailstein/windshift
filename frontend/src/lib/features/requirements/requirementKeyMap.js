@@ -1,9 +1,9 @@
 import { get } from 'svelte/store';
-import { api } from '../../api.js';
+import { requirements } from '../../api/requirements.js';
 import { currentRoute, isMobileRoute } from '../../router.js';
 
 /**
- * @typedef {{ key: string, requirement_number: number, requirement_type?: string }} RequirementPageMeta
+ * @typedef {{ key?: string, requirement_number: number, requirement_type?: string }} RequirementPageMeta
  */
 
 /**
@@ -14,7 +14,7 @@ import { currentRoute, isMobileRoute } from '../../router.js';
 export async function buildRequirementKeyByPageId(workspaceId) {
   if (!workspaceId) return new Map();
   try {
-    const rows = await api.requirements.listKeys(workspaceId);
+    const rows = await requirements.listKeys(workspaceId);
     const map = new Map();
     for (const row of rows || []) {
       if (row?.page_id && row?.key) {

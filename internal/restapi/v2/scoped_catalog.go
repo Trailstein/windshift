@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"windshift/internal/contextkeys"
@@ -22,9 +23,11 @@ type catalogReader interface {
 	ListWorkspaceItemTypes(userID, workspaceID int) ([]services.ItemTypeResult, error)
 	ListWorkspaceWorkflows(userID, workspaceID int) ([]services.WorkflowResult, error)
 	ListWorkspacePriorities(userID, workspaceID int) ([]services.PriorityResult, error)
+	GetEffectiveConfig(userID, workspaceID int, itemTypeID *int) (*services.EffectiveConfigResult, error)
 	ListAssignableUsers(context.Context, int, int) ([]models.User, error)
 	ListUsers(int, services.CatalogPageParams) ([]models.User, int, error)
 	GetUser(userID, targetID int) (*models.User, error)
+	GetUserDisplayBatch(context.Context, int, []int) ([]models.User, error)
 	ListLabels(userID, workspaceID int) ([]models.Label, error)
 	GetLabel(userID, workspaceID, labelID int) (*models.Label, error)
 	ListItemTemplates(userID, workspaceID int, itemTypeID *int) (services.ItemTemplateListResult, error)
@@ -43,20 +46,22 @@ type itemTemplateApplication interface {
 	Delete(services.AuditActor, int, int) error
 }
 
-func registerScopedCatalogRoutes(builder *routeBuilder, catalog catalogReader, workspaces workspaceApplication, templates itemTemplateApplication) {
+func registerScopedCatalogRoutes(builder *routeBuilder, catalog catalogReader, workspaces workspaceApplication, templates itemTemplateApplication, localizer objectLocalizer) {
 	builder.Page("/workspaces", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaces(catalog))
 	builder.JSON(http.MethodPost, "/workspaces", http.StatusCreated, false, AuthAuthenticated, []string{"workspaces:write"}, createWorkspace(workspaces))
 	builder.Read("/workspace-templates", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceTemplates(catalog))
 	builder.Read("/workspaces/{workspace_id}", AuthAuthenticated, []string{"workspaces:read"}, getWorkspace(catalog))
 	builder.JSON(http.MethodPatch, "/workspaces/{workspace_id}", http.StatusOK, true, AuthAuthenticated, []string{"workspaces:write"}, updateWorkspace(workspaces))
 	builder.Command(http.MethodDelete, "/workspaces/{workspace_id}", AuthAuthenticated, []string{"workspaces:delete"}, deleteWorkspace(workspaces))
-	builder.Read("/workspaces/{workspace_id}/statuses", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceStatuses(catalog))
-	builder.Read("/workspaces/{workspace_id}/item-types", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceItemTypes(catalog))
-	builder.Read("/workspaces/{workspace_id}/workflows", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceWorkflows(catalog))
-	builder.Read("/workspaces/{workspace_id}/priorities", AuthAuthenticated, []string{"workspaces:read"}, listWorkspacePriorities(catalog))
+	builder.Read("/workspaces/{workspace_id}/statuses", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceStatuses(catalog, localizer))
+	builder.Read("/workspaces/{workspace_id}/item-types", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceItemTypes(catalog, localizer))
+	builder.Read("/workspaces/{workspace_id}/workflows", AuthAuthenticated, []string{"workspaces:read"}, listWorkspaceWorkflows(catalog, localizer))
+	builder.Read("/workspaces/{workspace_id}/priorities", AuthAuthenticated, []string{"workspaces:read"}, listWorkspacePriorities(catalog, localizer))
+	builder.Read("/workspaces/{workspace_id}/effective-config", AuthAuthenticated, []string{"workspaces:read"}, getEffectiveConfig(catalog, localizer))
 	builder.Read("/workspaces/{workspace_id}/assignable-users", AuthAuthenticated, []string{"users:read"}, listAssignableUsers(catalog))
 	builder.Page("/users", AuthAuthenticated, []string{"users:read"}, listUsers(catalog))
 	builder.Read("/users/{user_id}", AuthAuthenticated, []string{"users:read"}, getUser(catalog))
+	builder.JSON(http.MethodPost, "/users/display-batch", http.StatusOK, false, AuthAuthenticated, []string{"users:read"}, userDisplayBatch(catalog))
 	builder.Read("/workspaces/{workspace_id}/labels", AuthAuthenticated, []string{"items:read"}, listLabels(catalog))
 	builder.Read("/workspaces/{workspace_id}/labels/{label_id}", AuthAuthenticated, []string{"items:read"}, getLabel(catalog))
 	builder.RawResponse[itemTemplateListDocument](http.MethodGet, "/workspaces/{workspace_id}/item-templates", http.StatusOK, "application/json", AuthAuthenticated, []string{"item-templates:read"}, listItemTemplates(catalog))
@@ -81,6 +86,7 @@ type workspaceDTO struct {
 	Color                   string  `json:"color"`
 	AvatarURL               *string `json:"avatar_url"`
 	DefaultView             string  `json:"default_view"`
+	IsRestricted            bool    `json:"is_restricted,omitempty"`
 	ConfigurationSetID      *int64  `json:"configuration_set_id"`
 	CreatedAt               string  `json:"created_at"`
 	UpdatedAt               string  `json:"updated_at"`
@@ -103,17 +109,20 @@ type workspaceCreateRequest struct {
 	Description         string  `json:"description"`
 	Active              *bool   `json:"active"`
 	TimeProjectID       *int    `json:"time_project_id"`
-	IsPersonal          bool    `json:"is_personal"`
+	IsPersonal          bool    `json:"is_personal,omitempty"`
 	OwnerID             *int    `json:"owner_id"`
-	Icon                string  `json:"icon"`
-	Color               string  `json:"color"`
+	Icon                string  `json:"icon,omitempty"`
+	Color               string  `json:"color,omitempty"`
 	AvatarURL           *string `json:"avatar_url"`
-	DefaultView         string  `json:"default_view"`
+	DefaultView         string  `json:"default_view,omitempty"`
 	TemplateWorkspaceID *int    `json:"template_workspace_id"`
+	TemplatePack        string  `json:"template_pack,omitempty"`
+	RestrictedToCreator bool    `json:"restricted_to_creator"`
 }
 
 type workspacePatchRequest struct {
 	Name                    Optional[string] `json:"name"`
+	Key                     Optional[string] `json:"key"`
 	Description             Optional[string] `json:"description"`
 	Active                  Optional[bool]   `json:"active"`
 	TimeProjectID           Optional[int]    `json:"time_project_id"`
@@ -132,11 +141,28 @@ func listWorkspaces(catalog catalogReader) pageOperation[workspaceDTO] {
 		if err != nil {
 			return nil, Pagination{}, 0, err
 		}
+		// An explicit id set resolves exactly those rows in one read. The
+		// page size mirrors the requested set so the page is self-describing
+		// even when the caller omits page_size.
+		var ids []int
+		if strings.TrimSpace(r.URL.Query().Get("ids")) != "" {
+			ids, err = queryItemIDs(r, "ids", maxWorkspaceIDBatch)
+			if err != nil {
+				return nil, Pagination{}, 0, err
+			}
+			page.PageSize = len(ids)
+		}
+		// Server-side directory search over name, key, and description —
+		// the same fields the client-side filter matches, so results are
+		// consistent whether they come from cache or the server.
+		pageParams := catalogPage(page)
+		pageParams.Search = clampSearch(r.URL.Query().Get("search"))
+		pageParams.IDs = ids
 		user, err := principal(r)
 		if err != nil {
 			return nil, Pagination{}, 0, err
 		}
-		items, total, err := catalog.ListWorkspaces(user.ID, catalogPage(page))
+		items, total, err := catalog.ListWorkspaces(user.ID, pageParams)
 		if err != nil {
 			return nil, Pagination{}, 0, scopedReadError(err, "Workspace was not found")
 		}
@@ -147,6 +173,20 @@ func listWorkspaces(catalog catalogReader) pageOperation[workspaceDTO] {
 		return result, page, total, nil
 	}
 }
+
+// clampSearch trims surrounding whitespace and caps runaway queries instead
+// of erroring; an empty result matches everything.
+func clampSearch(raw string) string {
+	search := strings.TrimSpace(raw)
+	if len(search) > 200 {
+		return search[:200]
+	}
+	return search
+}
+
+// maxWorkspaceIDBatch bounds a direct workspace id resolve so one request
+// cannot name an unbounded set.
+const maxWorkspaceIDBatch = 200
 
 func listWorkspaceTemplates(catalog catalogReader) readOperation[[]workspaceTemplateDTO] {
 	return func(r *http.Request) ([]workspaceTemplateDTO, error) {
@@ -190,7 +230,8 @@ func createWorkspace(workspaces workspaceApplication) jsonOperation[workspaceCre
 			Name: input.Name, Key: input.Key, Description: input.Description, Active: input.Active,
 			TimeProjectID: input.TimeProjectID, IsPersonal: input.IsPersonal, OwnerID: input.OwnerID,
 			Icon: input.Icon, Color: input.Color, AvatarURL: input.AvatarURL, DefaultView: input.DefaultView,
-			TemplateWorkspaceID: input.TemplateWorkspaceID,
+			TemplateWorkspaceID: input.TemplateWorkspaceID, TemplatePack: input.TemplatePack,
+			RestrictedToCreator: &input.RestrictedToCreator,
 		})
 		if err != nil {
 			return workspaceDTO{}, workspaceMutationError(err)
@@ -209,7 +250,7 @@ func updateWorkspace(workspaces workspaceApplication) jsonOperation[workspacePat
 			return workspaceDTO{}, newError(http.StatusBadRequest, "invalid_request", "Only nullable workspace fields may be null")
 		}
 		params := services.UpdateWorkspaceParams{
-			ID: workspaceID, Name: optionalValue(input.Name),
+			ID: workspaceID, Name: optionalValue(input.Name), Key: optionalValue(input.Key),
 			Description: optionalValue(input.Description), Active: optionalValue(input.Active),
 			TimeProjectID: services.NullableUpdate[int]{Present: input.TimeProjectID.Set, Value: optionalNullableValue(input.TimeProjectID)},
 			Icon:          optionalValue(input.Icon), Color: optionalValue(input.Color),
@@ -256,14 +297,19 @@ func workspaceMutationError(err error) error {
 		return newError(http.StatusConflict, "conflict", "Workspace key already exists")
 	case errors.Is(err, services.ErrWorkspaceHasProtectedIntegrationLinks):
 		return newError(http.StatusConflict, "conflict", "Remove all protected integration links from this workspace before deleting it.")
-	case errors.Is(err, services.ErrInvalidWorkspaceTemplate), errors.Is(err, services.ErrWorkspaceTemplateTooLarge), errors.Is(err, services.ErrPersonalWorkspaceTemplate):
+	case errors.Is(err, services.ErrInvalidWorkspaceTemplate), errors.Is(err, services.ErrWorkspaceTemplateTooLarge), errors.Is(err, services.ErrPersonalWorkspaceTemplate),
+		errors.Is(err, services.ErrPersonalWorkspaceDeactivation), errors.Is(err, services.ErrWorkspaceKeyImmutable):
 		return newError(http.StatusUnprocessableEntity, "unprocessable_entity", err.Error())
+	case errors.Is(err, services.ErrWorkspacePackNotFound):
+		return newError(http.StatusUnprocessableEntity, "unknown_pack", "Template pack was not found")
+	case errors.Is(err, services.ErrWorkspacePackProvisioning):
+		return newError(http.StatusUnprocessableEntity, "pack_provisioning_failed", err.Error())
 	default:
 		return internalError(err)
 	}
 }
 
-func listWorkspaceStatuses(catalog catalogReader) readOperation[[]statusDTO] {
+func listWorkspaceStatuses(catalog catalogReader, localizer objectLocalizer) readOperation[[]statusDTO] {
 	return func(r *http.Request) ([]statusDTO, error) {
 		user, workspaceID, err := principalAndWorkspace(r)
 		if err != nil {
@@ -281,11 +327,86 @@ func listWorkspaceStatuses(catalog catalogReader) readOperation[[]statusDTO] {
 		for i := range items {
 			result[i] = statusFromResult(items[i])
 		}
+		if err := localizeCatalog(r, localizer, "status", &result); err != nil {
+			return nil, err
+		}
 		return result, nil
 	}
 }
 
-func listWorkspaceItemTypes(catalog catalogReader) readOperation[[]itemTypeDTO] {
+type effectiveScreensDTO struct {
+	Create int `json:"create"`
+	Edit   int `json:"edit"`
+	View   int `json:"view"`
+}
+
+type effectiveConfigDTO struct {
+	ConfigSetID       *int                     `json:"config_set_id"`
+	ConditionSetID    *int                     `json:"condition_set_id"`
+	ApprovalSetID     *int                     `json:"approval_set_id"`
+	Screens           effectiveScreensDTO      `json:"screens"`
+	ItemTypeIDs       []int                    `json:"item_type_ids"`
+	DefaultItemTypeID *int                     `json:"default_item_type_id"`
+	EditScreen        *screenDTO               `json:"edit_screen"`
+	ViewScreen        *screenDTO               `json:"view_screen"`
+	Priorities        []models.PriorityDisplay `json:"priorities"`
+}
+
+func effectiveConfigDTOFromResult(result *services.EffectiveConfigResult) effectiveConfigDTO {
+	dto := effectiveConfigDTO{
+		ConfigSetID:       result.ConfigSetID,
+		ConditionSetID:    result.ConditionSetID,
+		ApprovalSetID:     result.ApprovalSetID,
+		ItemTypeIDs:       result.ItemTypeIDs,
+		DefaultItemTypeID: result.DefaultItemTypeID,
+		Screens: effectiveScreensDTO{
+			Create: result.CreateScreenID,
+			Edit:   result.EditScreenID,
+			View:   result.ViewScreenID,
+		},
+		Priorities: result.Priorities,
+	}
+	if result.EditScreen != nil {
+		editScreen := screenDTOFromModel(result.EditScreen)
+		dto.EditScreen = &editScreen
+	}
+	if result.ViewScreen != nil {
+		viewScreen := screenDTOFromModel(result.ViewScreen)
+		dto.ViewScreen = &viewScreen
+	}
+	return dto
+}
+
+func getEffectiveConfig(catalog catalogReader, localizer objectLocalizer) readOperation[effectiveConfigDTO] {
+	return func(r *http.Request) (effectiveConfigDTO, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return effectiveConfigDTO{}, err
+		}
+		itemTypeID, err := optionalPositiveQuery(r, "item_type_id")
+		if err != nil {
+			return effectiveConfigDTO{}, err
+		}
+		result, err := catalog.GetEffectiveConfig(user.ID, workspaceID, itemTypeID)
+		if err != nil {
+			return effectiveConfigDTO{}, scopedReadError(err, "Workspace was not found")
+		}
+		dto := effectiveConfigDTOFromResult(result)
+		if err := localizeCatalog(r, localizer, "priority", &dto.Priorities); err != nil {
+			return effectiveConfigDTO{}, err
+		}
+		for _, screen := range []*screenDTO{dto.EditScreen, dto.ViewScreen} {
+			if screen != nil {
+				if err := localizeCatalog(r, localizer, "screen", screen); err != nil {
+					return effectiveConfigDTO{}, err
+				}
+			}
+		}
+		return dto, nil
+	}
+}
+
+func listWorkspaceItemTypes(catalog catalogReader, localizer objectLocalizer) readOperation[[]itemTypeDTO] {
 	return func(r *http.Request) ([]itemTypeDTO, error) {
 		user, workspaceID, err := principalAndWorkspace(r)
 		if err != nil {
@@ -299,11 +420,14 @@ func listWorkspaceItemTypes(catalog catalogReader) readOperation[[]itemTypeDTO] 
 		for i := range items {
 			result[i] = itemTypeFromResult(items[i])
 		}
+		if err := localizeCatalog(r, localizer, "item_type", &result); err != nil {
+			return nil, err
+		}
 		return result, nil
 	}
 }
 
-func listWorkspaceWorkflows(catalog catalogReader) readOperation[[]workflowDTO] {
+func listWorkspaceWorkflows(catalog catalogReader, localizer objectLocalizer) readOperation[[]workflowDTO] {
 	return func(r *http.Request) ([]workflowDTO, error) {
 		user, workspaceID, err := principalAndWorkspace(r)
 		if err != nil {
@@ -317,11 +441,14 @@ func listWorkspaceWorkflows(catalog catalogReader) readOperation[[]workflowDTO] 
 		for i := range items {
 			result[i] = workflowFromResult(items[i])
 		}
+		if err := localizeCatalog(r, localizer, "workflow", &result); err != nil {
+			return nil, err
+		}
 		return result, nil
 	}
 }
 
-func listWorkspacePriorities(catalog catalogReader) readOperation[[]priorityDTO] {
+func listWorkspacePriorities(catalog catalogReader, localizer objectLocalizer) readOperation[[]priorityDTO] {
 	return func(r *http.Request) ([]priorityDTO, error) {
 		user, workspaceID, err := principalAndWorkspace(r)
 		if err != nil {
@@ -334,6 +461,9 @@ func listWorkspacePriorities(catalog catalogReader) readOperation[[]priorityDTO]
 		result := make([]priorityDTO, len(items))
 		for i := range items {
 			result[i] = priorityFromResult(items[i])
+		}
+		if err := localizeCatalog(r, localizer, "priority", &result); err != nil {
+			return nil, err
 		}
 		return result, nil
 	}
@@ -399,6 +529,42 @@ func getUser(catalog catalogReader) readOperation[userSummaryDTO] {
 			return userSummaryDTO{}, scopedReadError(err, "User was not found")
 		}
 		return userSummaryFromModel(item), nil
+	}
+}
+
+const maxUserDisplayBatchIDs = 200
+
+type userDisplayBatchRequest struct {
+	IDs []int `json:"ids" maxItems:"200"`
+}
+
+func userDisplayBatch(catalog catalogReader) jsonOperation[userDisplayBatchRequest, []userSummaryDTO] {
+	return func(r *http.Request, request userDisplayBatchRequest) ([]userSummaryDTO, error) {
+		if len(request.IDs) == 0 || len(request.IDs) > maxUserDisplayBatchIDs {
+			return nil, newError(http.StatusBadRequest, "invalid_request", "ids must contain between 1 and 200 user ids")
+		}
+		seen := make(map[int]struct{}, len(request.IDs))
+		ids := make([]int, 0, len(request.IDs))
+		for _, id := range request.IDs {
+			if id <= 0 {
+				return nil, newError(http.StatusBadRequest, "invalid_request", "ids must contain positive integers")
+			}
+			if _, duplicate := seen[id]; duplicate {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		items, err := catalog.GetUserDisplayBatch(r.Context(), user.ID, ids)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		return userSummaries(items), nil
 	}
 }
 
@@ -599,7 +765,7 @@ func workspaceFromModel(workspace *models.Workspace) workspaceDTO {
 	return workspaceDTO{
 		ID: workspace.ID, Name: workspace.Name, Key: workspace.Key, Description: workspace.Description,
 		Active: workspace.Active, TimeProjectID: workspace.TimeProjectID, IsPersonal: workspace.IsPersonal,
-		OwnerID: workspace.OwnerID, IsTemplate: workspace.IsTemplate,
+		OwnerID: workspace.OwnerID, IsTemplate: workspace.IsTemplate, IsRestricted: workspace.IsRestricted,
 		InternalCommentsEnabled: workspace.InternalCommentsEnabled, Icon: workspace.Icon, Color: workspace.Color,
 		AvatarURL: workspace.AvatarURL, DefaultView: workspace.DefaultView, ConfigurationSetID: workspace.ConfigurationSetID,
 		CreatedAt: timestamp(workspace.CreatedAt), UpdatedAt: timestamp(workspace.UpdatedAt),

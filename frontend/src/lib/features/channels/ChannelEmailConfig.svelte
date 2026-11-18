@@ -1,12 +1,12 @@
 <script>
-  import { IconCheck } from '@tabler/icons-svelte-runes';
+  import IconCheck from '@tabler/icons-svelte-runes/icons/check';
   import { t } from '../../stores/i18n.svelte.js';
-  import { api } from '../../api.js';
+  import { errorToast } from '../../stores/toasts.svelte.js';
+  import { channels } from '../../api/channels.js';
   import Button from '../../components/Button.svelte';
   import Label from '../../components/Label.svelte';
-  import Checkbox from '../../components/Checkbox.svelte';
-  import WorkspaceSelector from '../../workspaces/WorkspaceSelector.svelte';
   import DescriptionText from '../../components/DescriptionText.svelte';
+  import ChannelIntakesSection from './ChannelIntakesSection.svelte';
   import Toggle from '../../components/Toggle.svelte';
   import { publicBaseURL } from '../../runtime/contextPath.js';
   import { isSystemAdmin } from '../../stores/permissions.svelte.js';
@@ -20,9 +20,13 @@
       oauth_provider_type: 'microsoft',
       oauth_client_id: '',
       oauth_client_secret: '',
+      oauth_client_secret_stored: false,
+      stored_oauth_provider_type: '',
+      stored_oauth_client_id: '',
       oauth_tenant_id: 'common',
       oauth_connected: false,
       oauth_email: '',
+      oauth_mailbox: '',
       connected_oauth_provider_type: '',
       connected_oauth_client_id: '',
       connected_oauth_tenant_id: '',
@@ -34,34 +38,59 @@
       workspace_id: null,
       item_type_id: null,
       mailbox: 'INBOX',
-      mark_as_read: true,
-      delete_after_process: false,
+      processing_disposition: 'mark_read',
+      rate_limit_per_hour: null,
       enabled: false
     }),
     workspaces = [],
-    itemTypes = [],
+    portals = [],
     loading = $bindable(false),
-    onLoadItemTypes = () => {},
     onSaveBeforeOAuth = async () => {},
-    onOAuthStartFailed = async () => {},
-    onToast = () => {}
+    onOAuthStartFailed = async () => {}
   } = $props();
+
+  // Older callers (and stored configs) carry the two legacy booleans instead of
+  // the single disposition. Derive it once so the select always has a value.
+  if (formData.processing_disposition === undefined) {
+    formData.processing_disposition = formData.delete_after_process
+      ? 'delete'
+      : formData.mark_as_read === false
+        ? 'leave'
+        : 'mark_read';
+  }
 
   let oauthIdentityChanged = $derived(
     formData.oauth_connected && (
       formData.oauth_provider_type !== formData.connected_oauth_provider_type ||
       formData.oauth_client_id.trim() !== formData.connected_oauth_client_id.trim() ||
+      formData.oauth_mailbox.trim() !== formData.connected_oauth_mailbox.trim() ||
       (formData.oauth_provider_type === 'microsoft' &&
         formData.oauth_tenant_id.trim() !== formData.connected_oauth_tenant_id.trim())
     )
   );
   let oauthIsConnected = $derived(formData.oauth_connected && !oauthIdentityChanged);
+  // The client identity the stored secret belongs to. The backend discards a
+  // stored secret when the provider or client ID changes without a new one, so
+  // the form must require re-entry in that case.
+  let oauthStoredIdentityChanged = $derived(
+    formData.oauth_provider_type !== formData.stored_oauth_provider_type ||
+    formData.oauth_client_id.trim() !== formData.stored_oauth_client_id.trim()
+  );
+  let oauthSecretAvailable = $derived(
+    !!formData.oauth_client_secret?.trim() ||
+    (formData.oauth_client_secret_stored && !oauthStoredIdentityChanged)
+  );
 
   async function startOAuthFlow() {
     if (!$isSystemAdmin || !channelId) return;
 
     if (!formData.oauth_client_id) {
-      onToast('Please enter OAuth client ID');
+      errorToast('Please enter OAuth client ID');
+      return;
+    }
+
+    if (!formData.oauth_mailbox?.trim()) {
+      errorToast(t('channel.oauthMailboxRequired'));
       return;
     }
 
@@ -69,7 +98,7 @@
     try {
       loading = true;
       restoreEnabled = await onSaveBeforeOAuth();
-      const result = await api.channels.startEmailOAuth(channelId, restoreEnabled);
+      const result = await channels.startEmailOAuth(channelId, restoreEnabled);
       if (result.auth_url) {
         window.location.href = result.auth_url;
       } else {
@@ -82,7 +111,7 @@
         console.error('Failed to restore email channel after OAuth start failure:', restoreError);
       }
       console.error('Failed to start OAuth:', error);
-      onToast('Failed to start OAuth: ' + (error.message || error));
+      errorToast('Failed to start OAuth: ' + (error.message || error));
     } finally {
       loading = false;
     }
@@ -100,29 +129,24 @@
       if (!formData.oauth_client_id?.trim()) {
         return { valid: false, message: t('channel.clientIdRequired') };
       }
-      if (!oauthIsConnected && !formData.oauth_client_secret?.trim()) {
+      if (!formData.oauth_mailbox?.trim()) {
+        return { valid: false, message: t('channel.oauthMailboxRequired') };
+      }
+      if (!oauthIsConnected && !oauthSecretAvailable) {
         return { valid: false, message: t('channel.clientSecretRequired') };
       }
-    }
-
-    if (!formData.workspace_id) {
-      return { valid: false, message: t('channel.targetWorkspaceRequired') };
-    }
-    if (!formData.item_type_id) {
-      return { valid: false, message: t('channel.itemTypeRequired') };
     }
 
     return { valid: true };
   }
 
   export function getConfig() {
+    // The channel config carries the connection plus the mailbox-level
+    // post-processing default. Routing (folder, target, request/item type, rate
+    // limit) and per-intake disposition overrides live on intakes.
     const baseConfig = {
       email_auth_method: formData.auth_method,
-      email_workspace_id: formData.workspace_id,
-      email_item_type_id: formData.item_type_id,
-      email_mailbox: formData.mailbox,
-      email_mark_as_read: formData.mark_as_read,
-      email_delete_after_process: formData.delete_after_process
+      email_processing_disposition: formData.processing_disposition || 'mark_read'
     };
 
     if (formData.auth_method === 'oauth') {
@@ -131,6 +155,7 @@
         email_oauth_provider_type: formData.oauth_provider_type,
         email_oauth_client_id: formData.oauth_client_id.trim(),
         email_oauth_client_secret: formData.oauth_client_secret || undefined,
+        email_oauth_mailbox: formData.oauth_mailbox.trim(),
         email_oauth_tenant_id: formData.oauth_provider_type === 'microsoft' ? formData.oauth_tenant_id.trim() : undefined
       };
     } else {
@@ -146,6 +171,18 @@
   }
 
   export function clearSecrets() {
+    const identityChanged =
+      formData.oauth_provider_type !== formData.stored_oauth_provider_type ||
+      formData.oauth_client_id.trim() !== formData.stored_oauth_client_id.trim();
+    if (formData.oauth_client_secret) {
+      // A typed secret was just persisted and belongs to the current identity.
+      formData.oauth_client_secret_stored = true;
+    } else if (identityChanged) {
+      // The backend drops a stored secret when the client identity changes.
+      formData.oauth_client_secret_stored = false;
+    }
+    formData.stored_oauth_provider_type = formData.oauth_provider_type;
+    formData.stored_oauth_client_id = formData.oauth_client_id.trim();
     formData.oauth_client_secret = '';
     formData.imap_password = '';
   }
@@ -237,9 +274,12 @@
               required
               labelColor="default"
               type="password"
-              placeholder={oauthIsConnected ? t('channel.leaveBlankToKeep') : 'Client secret value'}
+              placeholder={oauthIsConnected || oauthSecretAvailable ? t('channel.leaveBlankToKeep') : 'Client secret value'}
               bind:value={formData.oauth_client_secret}
             />
+            {#if formData.oauth_client_secret_stored && !oauthStoredIdentityChanged && !oauthIsConnected}
+              <DescriptionText>{t('channel.secretSaved')}</DescriptionText>
+            {/if}
           </div>
         </div>
 
@@ -256,6 +296,20 @@
             </DescriptionText>
           </div>
         {/if}
+
+        <div>
+          <TextField
+            label={t('channel.oauthMailbox')}
+            required
+            labelColor="default"
+            placeholder="support@example.com"
+            dataTestid="channel-oauth-mailbox"
+            bind:value={formData.oauth_mailbox}
+          />
+          <DescriptionText>
+            {t('channel.oauthMailboxHelp')}
+          </DescriptionText>
+        </div>
 
         <!-- Connection Status -->
         {#if oauthIsConnected}
@@ -284,7 +338,7 @@
                   {t('channel.saveAndConnect')}
                 </div>
               </div>
-              <Button variant="primary" onclick={startOAuthFlow} disabled={loading}>
+              <Button variant="primary" onclick={startOAuthFlow} disabled={loading} dataTestid="channel-oauth-connect">
                 {t('channel.connectMailbox')}
               </Button>
             </div>
@@ -360,73 +414,25 @@
       </div>
     {/if}
 
-    <!-- Item Creation -->
-    <div class="pt-4 border-t space-y-4" style="border-color: var(--ds-border);">
-      <h5 class="text-sm font-medium" style="color: var(--ds-text);">{t('channel.itemCreation')}</h5>
-
-      <div class="grid grid-cols-2 gap-4">
-        <div>
-          <Label color="default" required class="mb-2">{t('channel.targetWorkspace')}</Label>
-          <WorkspaceSelector
-            bind:value={formData.workspace_id}
-            {workspaces}
-            placeholder={t('channel.selectWorkspace')}
-            onSelect={(workspace) => {
-              formData.item_type_id = null;
-              onLoadItemTypes(formData.workspace_id);
-            }}
-          />
-        </div>
-        <div>
-          <SelectField
-            label={t('channel.itemType')}
-            required
-            labelColor="default"
-            disabled={!formData.workspace_id}
-            options={[{ value: null, label: t('channel.selectItemType') }, ...itemTypes.map(type => ({ value: type.id, label: type.name }))]}
-            bind:value={formData.item_type_id}
-          />
-          {#if !formData.workspace_id}
-            <DescriptionText>{t('channel.selectWorkspaceFirst')}</DescriptionText>
-          {/if}
-        </div>
-      </div>
+    <!-- Mailbox-level post-processing default; an intake may override it. -->
+    <div class="pt-4 border-t" style="border-color: var(--ds-border);">
+      <SelectField
+        label={t('channel.processingDisposition')}
+        labelColor="default"
+        id="email-processing-disposition"
+        options={[
+          { value: 'leave', label: t('channel.dispositionLeave') },
+          { value: 'mark_read', label: t('channel.dispositionMarkRead') },
+          { value: 'delete', label: t('channel.dispositionDelete') }
+        ]}
+        bind:value={formData.processing_disposition}
+      />
+      <DescriptionText>{t('channel.dispositionHelp')}</DescriptionText>
     </div>
 
-    <!-- Processing Options -->
-    <div class="pt-4 border-t space-y-4" style="border-color: var(--ds-border);">
-      <h5 class="text-sm font-medium" style="color: var(--ds-text);">{t('channel.processingOptions')}</h5>
-
-      <div>
-        <TextField
-          label={t('channel.mailbox')}
-          labelColor="default"
-          placeholder="INBOX"
-          bind:value={formData.mailbox}
-        />
-        <DescriptionText>{t('channel.mailboxHelp')}</DescriptionText>
-      </div>
-
-      <div class="space-y-3">
-        <div class="p-3 rounded" style="background-color: var(--ds-surface-raised);">
-          <Checkbox
-            bind:checked={formData.mark_as_read}
-            label={t('channel.markAsRead')}
-            hint={t('channel.markAsReadHelp')}
-            size="small"
-          />
-        </div>
-
-        <div class="p-3 rounded" style="background-color: var(--ds-surface-raised);">
-          <Checkbox
-            bind:checked={formData.delete_after_process}
-            label={t('channel.deleteAfterProcess')}
-            hint={t('channel.deleteAfterProcessHelp')}
-            size="small"
-          />
-        </div>
-      </div>
-    </div>
+    <!-- Intakes: routing is separate from the connection. One mailbox can feed
+         several intakes via distinct folders. -->
+    <ChannelIntakesSection {channelId} {workspaces} {portals} />
 
     <div class="flex items-center justify-between">
       <div>
@@ -439,7 +445,7 @@
             : t('channel.emailIsInactive', 'Email channel is currently disabled')}
         </div>
       </div>
-      <Toggle bind:checked={formData.enabled} />
+      <Toggle bind:checked={formData.enabled} dataTestid="channel-email-enable" />
     </div>
   </div>
 </div>

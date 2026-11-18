@@ -22,6 +22,7 @@ import (
 
 // IssueSyncService handles synchronization of GitHub Issues into Windshift items.
 type IssueSyncService struct {
+	httpClients *HTTPClientPool
 	db          database.Database
 	encryption  *sso.SecretEncryption
 	syncMu      sync.Mutex
@@ -38,8 +39,25 @@ func (s *IssueSyncService) SetUserService(us interface {
 }
 
 // NewIssueSyncService creates a new IssueSyncService.
-func NewIssueSyncService(db database.Database, encryption *sso.SecretEncryption) *IssueSyncService {
-	return &IssueSyncService{db: db, encryption: encryption}
+func NewIssueSyncService(db database.Database, encryption *sso.SecretEncryption, pools ...*HTTPClientPool) *IssueSyncService {
+	return &IssueSyncService{db: db, encryption: encryption, httpClients: clientPoolOrNew(pools)}
+}
+
+func (s *IssueSyncService) HasEnabledSyncConfig(ctx context.Context) (bool, error) {
+	var enabled bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM issue_sync_configs isc
+			JOIN workspace_repositories wr ON wr.id = isc.workspace_repository_id
+			JOIN workspace_scm_connections wsc ON wsc.id = wr.workspace_scm_connection_id
+			WHERE isc.sync_enabled = ? AND wr.is_active = ? AND wsc.enabled = ?
+		)
+	`, true, true, true).Scan(&enabled)
+	if err != nil {
+		return false, fmt.Errorf("check enabled issue sync configs: %w", err)
+	}
+	return enabled, nil
 }
 
 // SyncAll finds all enabled issue sync configs and syncs each one.
@@ -113,7 +131,7 @@ func (s *IssueSyncService) SyncAll(ctx context.Context) error {
 		return fmt.Errorf("iterate issue sync configs: %w", err)
 	}
 
-	credResolver := &CredentialResolver{db: s.db, encryption: s.encryption}
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 
 	for _, j := range jobs {
 		provider, err := credResolver.GetProviderForConnection(ctx, j.connectionID)
@@ -431,7 +449,7 @@ func (s *IssueSyncService) PushStatusToGitHub(ctx context.Context, itemID, newSt
 	// is the signal to the next inbound sync to skip one cycle (loopback
 	// prevention), so we only set it if we actually issue the GitHub PATCH.
 	// Setting it earlier and bailing on preflight would wedge the item.
-	credResolver := &CredentialResolver{db: s.db, encryption: s.encryption}
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
 	if err != nil {
 		slog.Error("resolve provider for status pushback", "config_id", configID, "error", err)
@@ -498,7 +516,7 @@ func (s *IssueSyncService) PushCommentToGitHub(ctx context.Context, itemID, comm
 		return
 	}
 
-	credResolver := &CredentialResolver{db: s.db, encryption: s.encryption}
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
 	if err != nil {
 		slog.Error("resolve provider for comment pushback", "error", err)
@@ -562,7 +580,7 @@ func (s *IssueSyncService) PushCommentUpdateToGitHub(ctx context.Context, commen
 		}
 	}
 
-	credResolver := &CredentialResolver{db: s.db, encryption: s.encryption}
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
 	if err != nil {
 		slog.Error("resolve provider for comment update pushback", "error", err)
@@ -672,7 +690,7 @@ func (s *IssueSyncService) syncComments(ctx context.Context, provider IssueProvi
 	// Live-update publish (WI-483): GitHub-sourced comments committed; refresh
 	// the item's comment list for anyone viewing it.
 	if commentsChanged {
-		services.PublishItemChange(itemID, services.ItemChangeComment)
+		services.PublishItemChange(itemID)
 	}
 }
 
@@ -961,7 +979,7 @@ func (s *IssueSyncService) TriggerSync(ctx context.Context, configID int) error 
 		config.DefaultPriorityID = &v
 	}
 
-	credResolver := &CredentialResolver{db: s.db, encryption: s.encryption}
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
 	if err != nil {
 		return fmt.Errorf("resolve provider: %w", err)
@@ -1156,7 +1174,7 @@ func (s *IssueSyncService) resolveProviderForRepo(ctx context.Context, workspace
 		return nil, "", fmt.Errorf("lookup repo: %w", err)
 	}
 
-	credResolver := &CredentialResolver{db: s.db, encryption: s.encryption}
+	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
 	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
 	if err != nil {
 		return nil, "", err

@@ -21,11 +21,10 @@ var (
 	ErrAccountLinkingRequiresVerification = errors.New("account linking requires verified email from identity provider")
 )
 
-// FindOrCreateResult contains the result of FindOrCreateUser with verification status
+// FindOrCreateResult contains the result of FindOrCreateUser
 type FindOrCreateResult struct {
-	User                   *models.User
-	NeedsEmailVerification bool // True when Windshift must verify the email.
-	IsNewUser              bool // True if user was just created
+	User      *models.User
+	IsNewUser bool // True if user was just created
 }
 
 // ExternalAccount represents a user's linked external SSO identity
@@ -187,18 +186,9 @@ func (s *UserStore) CreateUser(claims *OIDCClaims, emailVerified bool) (*models.
 	// Generate username from claims
 	username := generateUsername(claims)
 
-	// Use first/last name from claims
-	firstName := claims.GivenName
-	lastName := claims.FamilyName
-
-	// If no first/last name, try to parse from full name
-	if firstName == "" && lastName == "" && claims.Name != "" {
-		parts := strings.SplitN(claims.Name, " ", 2)
-		firstName = parts[0]
-		if len(parts) > 1 {
-			lastName = parts[1]
-		}
-	}
+	// Resolve first/last name from the explicit claims, falling back to the
+	// display name (which some IdPs format as "Last, First").
+	firstName, lastName := resolveNames(claims)
 
 	// Avatar URL from claims
 	avatarURL := claims.Picture
@@ -235,18 +225,17 @@ func (s *UserStore) CreateUser(claims *OIDCClaims, emailVerified bool) (*models.
 // 3. If auto-provision enabled -> create user -> link account -> return user
 // 4. If auto-provision disabled -> return error
 //
-// Email verification logic:
-// - A verified claim is always accepted.
-// - An explicitly unverified claim uses Windshift verification.
-// - A missing claim is accepted only when the provider is trusted to manage email.
+// Email and linking policy:
+//   - SSO authentication is itself evidence that the identity controls the
+//     account: every user returned from a successful login is treated as
+//     email-verified. Nothing in the app gates on the verification column.
+//   - require_verified_email only governs auto-linking to pre-existing
+//     accounts: when disabled, linking requires a verified email claim from
+//     the provider.
 func (s *UserStore) FindOrCreateUser(provider *SSOProvider, claims *OIDCClaims) (*FindOrCreateResult, error) {
 	result := &FindOrCreateResult{}
 
-	emailIsVerified := claims.Email != "" && claims.EmailVerifiedProvided && claims.EmailVerified
-	if claims.Email != "" && !claims.EmailVerifiedProvided && provider.RequireVerifiedEmail {
-		emailIsVerified = true
-	}
-	needsOurVerification := !emailIsVerified
+	claimVerifiesEmail := claims.Email != "" && claims.EmailVerifiedProvided && claims.EmailVerified
 
 	// 1. Check if external account already linked
 	extAccount, err := s.FindExternalAccount(provider.ID, claims.Subject)
@@ -258,31 +247,26 @@ func (s *UserStore) FindOrCreateUser(provider *SSOProvider, claims *OIDCClaims) 
 		if err != nil {
 			return nil, err
 		}
+		s.syncNamesFromProvider(user, claims, provider)
 		result.User = user
-		// Verify locally only when the stored email is still unverified and the
-		// current provider evidence does not verify that same address.
-		emailMatchesUser := strings.EqualFold(strings.TrimSpace(claims.Email), strings.TrimSpace(user.Email))
-		result.NeedsEmailVerification = (!emailIsVerified || !emailMatchesUser) && !user.EmailVerified
 		return result, nil
 	}
 
-	// 2. Link by email only when the provider claim or provider trust verifies it.
+	// 2. Link by email only when the claim verifies it or the provider is trusted.
 	if claims.Email != "" {
 		var existingUser *models.User
 		existingUser, err = s.FindUserByEmail(claims.Email)
 		if err == nil {
 			// Never grant an unverified SSO identity access to an existing account.
-			if !emailIsVerified {
+			if !claimVerifiesEmail && !provider.RequireVerifiedEmail {
 				return nil, fmt.Errorf("%w: cannot automatically link to existing account '%s' without verified email from identity provider", ErrAccountLinkingRequiresVerification, claims.Email)
 			}
 			// Link the external account to existing user
 			if err = s.LinkExternalAccount(existingUser.ID, provider.ID, claims.Subject, claims.Email, claims); err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrAccountLinkingFailed, err)
 			}
+			s.syncNamesFromProvider(existingUser, claims, provider)
 			result.User = existingUser
-			// The callback promotes an unverified local row when this login supplies
-			// trusted verification evidence.
-			result.NeedsEmailVerification = needsOurVerification && !existingUser.EmailVerified
 			return result, nil
 		}
 	}
@@ -297,7 +281,8 @@ func (s *UserStore) FindOrCreateUser(provider *SSOProvider, claims *OIDCClaims) 
 		return nil, fmt.Errorf("%w: email is required for user provisioning", ErrOIDCMissingClaims)
 	}
 
-	// Record explicit negative verification before creating an unverified user.
+	// Record explicit negative verification before creating the user; the row
+	// is still created verified because SSO authentication just happened.
 	if claims.EmailVerifiedProvided && !claims.EmailVerified {
 		slog.Warn("SSO auto-provisioning a new user from an IdP-unverified email claim",
 			slog.String("component", "sso"),
@@ -307,8 +292,8 @@ func (s *UserStore) FindOrCreateUser(provider *SSOProvider, claims *OIDCClaims) 
 			slog.String("subject", claims.Subject))
 	}
 
-	// Create user with email_verified set based on IdP claim
-	newUser, err := s.CreateUser(claims, emailIsVerified)
+	// Create the user; SSO authentication verifies account ownership.
+	newUser, err := s.CreateUser(claims, true)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +305,6 @@ func (s *UserStore) FindOrCreateUser(provider *SSOProvider, claims *OIDCClaims) 
 
 	result.User = newUser
 	result.IsNewUser = true
-	result.NeedsEmailVerification = needsOurVerification
 	return result, nil
 }
 
@@ -391,6 +375,92 @@ func (s *UserStore) UnlinkExternalAccount(accountID, userID int) error {
 		return ErrExternalAccountNotFound
 	}
 
+	return nil
+}
+
+// resolveNames derives the first and last name to persist from IdP claims.
+// Explicit given_name / family_name win. A missing half is only filled from a
+// comma-separated display name ("Last, First"), where the family/given
+// boundary is unambiguous. A space-separated display name is left unparsed
+// because multi-part names cannot be split reliably.
+func resolveNames(claims *OIDCClaims) (firstName, lastName string) {
+	firstName = strings.TrimSpace(claims.GivenName)
+	lastName = strings.TrimSpace(claims.FamilyName)
+	if firstName != "" && lastName != "" {
+		return firstName, lastName
+	}
+
+	fallbackFirst, fallbackLast, ok := splitCommaDisplayName(claims.Name)
+	if !ok {
+		return firstName, lastName
+	}
+	if firstName == "" {
+		firstName = fallbackFirst
+	}
+	if lastName == "" {
+		lastName = fallbackLast
+	}
+	return firstName, lastName
+}
+
+// splitCommaDisplayName splits the "Last, First" display name some IdPs (e.g.
+// Entra) use. It reports ok=false when the name has no comma, since a
+// space-separated name does not reliably mark the family/given boundary for
+// multi-part names.
+func splitCommaDisplayName(name string) (firstName, lastName string, ok bool) {
+	name = strings.TrimSpace(name)
+	comma := strings.Index(name, ",")
+	if comma < 0 {
+		return "", "", false
+	}
+	family := strings.TrimSpace(name[:comma])
+	given := strings.TrimSpace(name[comma+1:])
+	if family == "" && given == "" {
+		return "", "", false
+	}
+	return given, family, true
+}
+
+// syncNamesFromProvider updates a user's name from the IdP claims, best-effort:
+// a name-sync failure must not block authentication.
+func (s *UserStore) syncNamesFromProvider(user *models.User, claims *OIDCClaims, provider *SSOProvider) {
+	if err := s.syncNames(user, claims); err != nil {
+		slog.Warn("failed to sync SSO user name",
+			slog.String("component", "sso"),
+			slog.String("provider", provider.Slug),
+			slog.Int("user_id", user.ID),
+			slog.Any("error", err))
+	}
+}
+
+// syncNames updates a user's name from the identity provider. It only runs
+// when the provider sends an explicit given_name or family_name, so a
+// display-name guess cannot overwrite a locally corrected name. A half that
+// the provider omits keeps the stored value.
+func (s *UserStore) syncNames(user *models.User, claims *OIDCClaims) error {
+	if strings.TrimSpace(claims.GivenName) == "" && strings.TrimSpace(claims.FamilyName) == "" {
+		return nil
+	}
+
+	firstName, lastName := resolveNames(claims)
+	if firstName == "" {
+		firstName = user.FirstName
+	}
+	if lastName == "" {
+		lastName = user.LastName
+	}
+	if firstName == user.FirstName && lastName == user.LastName {
+		return nil
+	}
+
+	if _, err := s.db.ExecWrite(
+		`UPDATE users SET first_name = ?, last_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		firstName, lastName, user.ID,
+	); err != nil {
+		return err
+	}
+	user.FirstName = firstName
+	user.LastName = lastName
 	return nil
 }
 

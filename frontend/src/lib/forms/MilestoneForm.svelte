@@ -1,5 +1,7 @@
 <script>
-  import { Calendar, Target } from '@lucide/svelte';
+  import DatePicker from '../pickers/DatePicker.svelte';
+  import Calendar from '@lucide/svelte/icons/calendar';
+  import Target from '@lucide/svelte/icons/target';
   import { t } from '../stores/i18n.svelte.js';
   import { formatDateWithOptions } from '../utils/dateFormatter.js';
   import MilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
@@ -100,6 +102,7 @@
       showToolbar={false}
       readonly={false}
       itemId={null}
+      allowImageUpload={false}
     />
   </div>
 
@@ -116,8 +119,9 @@
     >
       {#snippet children({ close: closePopover })}
         <div class="p-3">
-          <Input
-            type="date"
+          <DatePicker
+            inline
+            dataTestid="milestone-target-date"
             bind:value={form.values.target_date}
             onchange={() => {
               form.touchField('target_date');

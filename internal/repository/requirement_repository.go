@@ -189,6 +189,8 @@ type RequirementListFilter struct {
 type RequirementListRow struct {
 	Requirement     models.Requirement
 	PageTitle       string
+	PageParentID    *int
+	PageDepth       int
 	PageArchivedAt  *time.Time
 	LinkedItemCount int
 	LinkedTestCount int
@@ -368,7 +370,7 @@ func (r *RequirementRepository) ListByPageIDs(workspaceID int, pageIDs []int) ([
 	}
 	clause, args := inPlaceholders(pageIDs)
 	query := `
-		SELECT ` + requirementAliasedColumns + `, p.title, p.archived_at,
+		SELECT ` + requirementAliasedColumns + `, p.title, p.parent_id, p.depth, p.archived_at,
 			` + requirementLinkedItemCountSubquery + ` AS linked_item_count,
 			` + requirementLinkedTestCountSubquery + ` AS linked_test_count
 		FROM requirements r
@@ -397,7 +399,7 @@ func (r *RequirementRepository) ListByPageIDs(workspaceID int, pageIDs []int) ([
 // ListByWorkspace returns requirements in a workspace with optional filters.
 func (r *RequirementRepository) ListByWorkspace(workspaceID int, filter RequirementListFilter) ([]RequirementListRow, error) {
 	query := `
-		SELECT ` + requirementAliasedColumns + `, p.title, p.archived_at,
+		SELECT ` + requirementAliasedColumns + `, p.title, p.parent_id, p.depth, p.archived_at,
 			` + requirementLinkedItemCountSubquery + ` AS linked_item_count,
 			` + requirementLinkedTestCountSubquery + ` AS linked_test_count
 		FROM requirements r
@@ -494,18 +496,19 @@ func scanRequirement(s rowScanner) (*models.Requirement, error) {
 
 func scanRequirementListRow(rows *sql.Rows) (RequirementListRow, error) {
 	var row RequirementListRow
-	var ownerID, updatedBy sql.NullInt64
+	var ownerID, updatedBy, parentID sql.NullInt64
 	var archivedAt sql.NullTime
 	if err := rows.Scan(
 		&row.Requirement.ID, &row.Requirement.PageID, &row.Requirement.WorkspaceID,
 		&row.Requirement.RequirementNumber, &row.Requirement.RequirementType, &row.Requirement.Status,
 		&ownerID, &row.Requirement.CreatedBy, &row.Requirement.CreatedAt, &updatedBy, &row.Requirement.UpdatedAt,
-		&row.PageTitle, &archivedAt, &row.LinkedItemCount, &row.LinkedTestCount,
+		&row.PageTitle, &parentID, &row.PageDepth, &archivedAt, &row.LinkedItemCount, &row.LinkedTestCount,
 	); err != nil {
 		return RequirementListRow{}, err
 	}
 	assignNullableInt(&row.Requirement.OwnerID, ownerID)
 	assignNullableInt(&row.Requirement.UpdatedBy, updatedBy)
+	assignNullableInt(&row.PageParentID, parentID)
 	if archivedAt.Valid {
 		row.PageArchivedAt = &archivedAt.Time
 	}

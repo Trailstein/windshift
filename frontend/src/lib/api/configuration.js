@@ -25,46 +25,34 @@ export const configurationSets = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  // Workspace-scoped assignment (WI-1359): workspace admins pick the set their
+  // workspace uses; pass null to unassign. Server touches only the join rows.
+  assignToWorkspace: (workspaceId, configurationSetId) =>
+    fetchAPI(`/workspaces/${workspaceId}/configuration-set`, {
+      method: 'PUT',
+      body: JSON.stringify({ configuration_set_id: configurationSetId }),
+    }),
   // Direct download URL for the export endpoint. Browsers carry the session
   // cookie automatically; bind this to an <a download> rather than calling
   // fetchAPI so the response streams to a file.
   exportUrl: (id) => `${API_BASE}/configuration-sets/${id}/export`,
-  // Multipart upload of an exported configuration-set bundle. Bypasses
-  // fetchAPI because that helper sets Content-Type: application/json — for
-  // multipart we need the browser to write its own boundary.
-  import: async (file) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    const response = await fetch(`${API_BASE}/configuration-sets/import`, {
+  // Apply an exported configuration-set template. The caller may override the
+  // embedded configuration set name first, which is what turns import into the
+  // clone path. Returns { data, warnings } for the manager's toast handling.
+  import: async (template) => {
+    const document = await fetchAPIV2('/configuration-sets/import', {
       method: 'POST',
-      body: fd,
-      credentials: 'same-origin',
+      body: JSON.stringify(template),
     });
-    const text = await response.text();
-    let body = null;
-    try {
-      body = text ? JSON.parse(text) : null;
-    } catch {
-      // Non-JSON error body: surface raw text below.
-    }
-    if (!response.ok) {
-      const err = /** @type {any} */ (
-        new Error((body && (body.error || body.message)) || text || 'Import failed')
-      );
-      // Carry structured details so the UI can render the unresolved-refs list.
-      err.status = response.status;
-      err.code = body?.code;
-      err.details = body?.details || {};
-      throw err;
-    }
-    return body;
+    const payload = document?.data ?? {};
+    return { data: payload.configuration_set, warnings: payload.warnings ?? [] };
   },
 };
 
 export const screens = {
   ...createCrudClient('/screens'),
   getAllWithFields: () => fetchAPI('/screens?include_fields=true'),
-  getFields: (id) => fetchAPI(`/screens/${id}/fields`),
+  getFields: (id, requestOptions = {}) => fetchAPI(`/screens/${id}/fields`, requestOptions),
   updateFields: (id, data) =>
     fetchAPI(`/screens/${id}/fields`, {
       method: 'PUT',
@@ -72,8 +60,16 @@ export const screens = {
     }),
 };
 
+export const catalogs = {
+  // One request for every global reference catalog. Custom fields are
+  // optional: the server returns null plus custom_fields_error when the
+  // caller may not read them or the reader failed.
+  getGlobalBootstrap: (requestOptions = {}) =>
+    fetchV2Data('/catalogs/global-bootstrap', requestOptions),
+};
+
 export const customFields = {
-  ...createCrudClient('/custom-fields', { adminBasePath: '/admin/custom-fields', readV2: true }),
+  ...createCrudClient('/custom-fields', { v2: true }),
   getOverview: async (requestOptions = {}) => {
     const document = await fetchAPIV2('/custom-fields', requestOptions);
     return {
@@ -82,7 +78,7 @@ export const customFields = {
     };
   },
   updateSettings: (data) =>
-    fetchAPI('/admin/custom-fields/settings', {
+    fetchV2Data('/custom-fields/settings', {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
@@ -94,6 +90,37 @@ export const itemTemplates = createCrudClient('/item-templates', {
   parentPath: '/workspaces',
   v2: true,
 });
+
+export const cannedResponses = {
+  getAll: (workspaceId, includeArchived = false) =>
+    fetchV2Data(
+      `/workspaces/${workspaceId}/canned-responses${includeArchived ? '?include_archived=true' : ''}`
+    ),
+  get: (workspaceId, responseId) =>
+    fetchV2Data(`/workspaces/${workspaceId}/canned-responses/${responseId}`),
+  create: (workspaceId, data) =>
+    fetchV2Data(`/workspaces/${workspaceId}/canned-responses`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: data.name,
+        body: data.body,
+        is_private: Boolean(data.is_private),
+      }),
+    }),
+  update: (workspaceId, responseId, data) =>
+    fetchV2Data(`/workspaces/${workspaceId}/canned-responses/${responseId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/merge-patch+json' },
+      body: JSON.stringify(data),
+    }),
+  delete: (workspaceId, responseId) =>
+    fetchV2Data(`/workspaces/${workspaceId}/canned-responses/${responseId}`, { method: 'DELETE' }),
+  preview: (workspaceId, responseId, itemId = 0) =>
+    fetchV2Data(`/workspaces/${workspaceId}/canned-responses/${responseId}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ item_id: itemId }),
+    }),
+};
 
 export const priorities = createCrudClient('/priorities', { v2: true });
 
@@ -113,10 +140,12 @@ export const links = {
   // ({ "<id>": { outgoing, incoming } }) for many items in one request. Used by
   // board/roadmap dependency badges so a board render is one request instead of
   // one per card. Callers chunk to the 200-item cap; the server accepts up to 500.
-  getForItems: async (ids, { includeCustomFields = false } = {}) => {
+  getForItems: async (ids, options = {}) => {
+    const { includeCustomFields = false, ...requestOptions } = options;
     const customFields = includeCustomFields ? '&include_custom_fields=true' : '';
     const document = await fetchAPIV2(
-      `/links/batch?ids=${ids.join(',')}&page_size=100${customFields}`
+      `/links/batch?ids=${ids.join(',')}&page_size=100${customFields}`,
+      requestOptions
     );
     return Object.fromEntries((document?.data ?? []).map((group) => [group.item_id, group]));
   },
