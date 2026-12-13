@@ -104,6 +104,7 @@ export default {
     showingAllCases: 'Alle testcases weergegeven',
     selectedFolder: 'Geselecteerde map',
     allTests: 'Alle tests',
+    folders: 'Mappen',
     addFolder: 'Map toevoegen',
     editFolder: 'Map bewerken',
     expandFolder: 'Map uitklappen',
@@ -118,7 +119,7 @@ export default {
       'Beschrijf de voorwaarden waaraan moet worden voldaan voordat deze testcase wordt uitgevoerd...',
     testCaseStepsInfo:
       'Na het aanmaken van deze testcase kun je afzonderlijke teststappen toevoegen met specifieke acties, gegevens en verwachte resultaten voor een precieze uitvoering.',
-    pressToOpenSteps: 'Druk op een gemarkeerde toets om stappen te openen',
+    pressToOpenSteps: 'Typ een gemarkeerde code om stappen of een scenario te openen',
     // Labels management
     manageLabels: 'Labels beheren',
     clickLabelsToAssign: 'Klik op labels om ze aan deze testcase toe te wijzen of te verwijderen',

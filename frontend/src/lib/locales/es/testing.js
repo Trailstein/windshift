@@ -99,6 +99,7 @@ export default {
     showingAllCases: 'Mostrando todos los casos de prueba',
     selectedFolder: 'Carpeta seleccionada',
     allTests: 'Todas las pruebas',
+    folders: 'Carpetas',
     addFolder: 'Agregar carpeta',
     editFolder: 'Editar carpeta',
     expandFolder: 'Expandir carpeta',
@@ -113,7 +114,7 @@ export default {
       'Describa las condiciones que deben cumplirse antes de ejecutar este caso de prueba...',
     testCaseStepsInfo:
       'Despues de crear este caso de prueba, puede agregar pasos individuales con acciones, datos y resultados esperados especificos para una ejecucion de prueba precisa.',
-    pressToOpenSteps: 'Presione una tecla resaltada para abrir los pasos',
+    pressToOpenSteps: 'Escriba un código resaltado para abrir los pasos o un escenario',
     // Labels management
     manageLabels: 'Administrar etiquetas',
     clickLabelsToAssign:

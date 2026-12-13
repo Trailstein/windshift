@@ -1,7 +1,5 @@
 <script>
   import { BasePicker } from '.';
-  import { onMount } from 'svelte';
-  import { tests } from '../api/tests/index.js';
   import { t } from '../stores/i18n.svelte.js';
 
   let {
@@ -9,42 +7,13 @@
     placeholder = '',
     class: className = '',
     disabled = false,
-    workspaceId = null,
+    labels = [],
+    loading = false,
     onSelect = () => {},
     onCancel = () => {}
   } = $props();
 
   const resolvedPlaceholder = $derived(placeholder || t('pickers.allLabels'));
-
-  let labels = $state([]);
-  let loading = $state(false);
-  let error = $state(null);
-
-  // Load labels on mount and when workspaceId changes
-  onMount(() => loadLabels());
-
-  $effect(() => {
-    if (workspaceId) {
-      loadLabels();
-    }
-  });
-
-  async function loadLabels() {
-    if (!workspaceId) return;
-
-    loading = true;
-    error = null;
-    try {
-      const response = await tests.testLabels.getAll(workspaceId);
-      labels = response || [];
-    } catch (err) {
-      console.error('Failed to load test labels:', err);
-      error = err.message || 'Failed to load labels';
-      labels = [];
-    } finally {
-      loading = false;
-    }
-  }
 
   function handleSelect(label) {
     onSelect({
@@ -62,7 +31,9 @@
   bind:value
   items={labels}
   {loading}
-  {error}
+  inputTestid="test-case-label-filter"
+  optionTestid={option => `test-case-label-option-${option.value}`}
+  ariaLabel={resolvedPlaceholder}
   placeholder={resolvedPlaceholder}
   {disabled}
   class={className}

@@ -24,17 +24,20 @@
   import { parseScenarioSpec } from '../features/testing/bddSpec.js';
   import { formatAuthenticatedDateTime as formatDateTimeLocale } from '../utils/authenticatedDateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
 
   let {
     isOpen = $bindable(false),
     testCaseId = null,
     workspaceId = null,
     embedded = false,
+    listQuery = '',
     backLabel = null,
     onclose = null
   } = $props();
 
   let loading = $state(false);
+  const canManage = $derived(workspacePermissions.canManageTests(workspaceId));
   let error = $state(null);
   let testCase = $state(null);
   let testSteps = $state([]);
@@ -231,12 +234,12 @@
       <div class="space-y-6">
         <!-- Action Buttons -->
         <div class="flex flex-wrap gap-3">
-          {#if !isBdd}
+          {#if !isBdd && canManage}
             <Button
               variant="primary"
               icon={Edit}
               size="medium"
-              href={`${workspaceTestsBasePath}/cases/${testCase.id}/steps`}
+              href={`${workspaceTestsBasePath}/cases/${testCase.id}/steps${listQuery}`}
               onclick={closeOnPlainClick}
             >
               {t('testCase.editTestSteps')}
@@ -311,15 +314,17 @@
             {#if testSteps.length === 0}
               <EmptyState icon={ClipboardList} title={t('testCase.noStepsDefined')} description={t('testCase.noStepsHelp')}>
                 {#snippet action()}
-                  <Button
-                    variant="primary"
-                    icon={Edit}
-                    size="medium"
-                    href={`${workspaceTestsBasePath}/cases/${testCase.id}/steps`}
-                    onclick={closeOnPlainClick}
-                  >
-                    {t('testCase.addSteps')}
-                  </Button>
+                  {#if canManage}
+                    <Button
+                      variant="primary"
+                      icon={Edit}
+                      size="medium"
+                      href={`${workspaceTestsBasePath}/cases/${testCase.id}/steps${listQuery}`}
+                      onclick={closeOnPlainClick}
+                    >
+                      {t('testCase.addSteps')}
+                    </Button>
+                  {/if}
                 {/snippet}
               </EmptyState>
             {:else}

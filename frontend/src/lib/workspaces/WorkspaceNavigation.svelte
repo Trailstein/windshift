@@ -1,5 +1,5 @@
 <script>
-  import { onMount, untrack } from 'svelte';
+  import { getContext, onMount, untrack } from 'svelte';
   import Plus from '@tabler/icons-svelte-runes/icons/plus';
   import ArrowLeft from '@tabler/icons-svelte-runes/icons/arrow-left';
   import CheckSquare from '@tabler/icons-svelte-runes/icons/square-check';
@@ -26,6 +26,7 @@
   import Tooltip from '../components/Tooltip.svelte';
   import BackButton from '../components/BackButton.svelte';
   import PagesNavSidebar from '../features/pages/PagesNavSidebar.svelte';
+  import { TEST_CASE_NAVIGATION } from '../features/testing/testCaseNavigation.js';
   import WorkspaceAdminNav from './WorkspaceAdminNav.svelte';
   import { i18n, t } from '../stores/i18n.svelte.js';
   import { workspaceGradientIndex, applyToAllViews, loadWorkspaceGradient, getGradientStyle } from '../stores/workspaceGradient.svelte.js';
@@ -85,6 +86,9 @@
 
   // Permission-based visibility
   const canViewTests = $derived.by(() => workspacePermissions.canViewTests(workspaceId));
+  const testCaseNavigation = getContext(TEST_CASE_NAVIGATION);
+  const showTests = $derived($moduleSettings.test_management_enabled && canViewTests && !currentCollectionId && !$currentWorkspace?.is_personal);
+  const inTests = $derived(showTests && activeTestNavId !== null);
   const canManageActions = $derived.by(() => workspacePermissions.canManageActions(workspaceId));
   const canAdmin = $derived.by(() => workspacePermissions.canAdminWorkspace(workspaceId));
   const visibleSettingsItems = $derived.by(() =>
@@ -397,6 +401,7 @@
     <a
       href={item.href}
       data-testid={item.testId}
+      aria-current={item.isActive ? 'page' : undefined}
       class="ws-nav-item w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm flex items-center gap-2 workspace-nav-item no-underline"
       class:active={item.isActive}
     >
@@ -412,6 +417,7 @@
     <a
       href={item.href}
       data-testid={item.testId}
+      aria-current={item.isActive ? 'page' : undefined}
       class="ws-nav-item w-10 h-10 rounded flex items-center justify-center transition-colors no-underline"
       class:active={item.isActive}
       aria-label={item.label}
@@ -461,6 +467,17 @@
   </div>
 {/snippet}
 
+{#snippet testLinks(collapsed)}
+  {#each visibleTestNavItems as view (view.id)}
+    {@const link = { href: getTestNavigationUrl(view.id), label: viewLabel(view), tooltip: viewTooltip(view), icon: view.icon, isActive: activeTestNavId === view.id, testId: `workspace-nav-${view.id}` }}
+    {#if collapsed}
+      {@render collapsedNavIcon(link)}
+    {:else}
+      {@render navLink(link)}
+    {/if}
+  {/each}
+{/snippet}
+
 {#snippet collapsedSidebarContent()}
   {#if isSettingsView}
     <!-- Collapsed admin rail: back arrow + a module icon per settings page. -->
@@ -470,6 +487,12 @@
       {#each visibleSettingsItems as item (item.id)}
         {@render collapsedNavIcon({ href: workspaceSettingsRoute(workspaceId, item.id), testId: `workspace-admin-nav-${item.id}`, label: t(item.labelKey), icon: item.icon, isActive: $currentRoute.view === item.view })}
       {/each}
+    </div>
+  {:else if inTests}
+    <div class="flex flex-col items-center space-y-1" data-testid="workspace-tests-navigation">
+      {@render collapsedNavIcon({ href: `/workspaces/${workspaceId}`, testId: 'workspace-back-link', label: t('workspaceSettings.backToWorkspace'), icon: ArrowLeft, isActive: false })}
+      {@render sectionDivider()}
+      {@render testLinks(true)}
     </div>
   {:else if $currentWorkspace?.is_personal}
     <div class="flex flex-col items-center space-y-1 mt-6">
@@ -485,11 +508,9 @@
         {@render collapsedNavIcon({ href: getNavigationUrl(view.id), label: viewLabel(view), icon: view.icon, isActive: $currentRoute.view === `workspace-${view.id}` })}
       {/each}
 
-      {#if $moduleSettings.test_management_enabled && canViewTests && !currentCollectionId}
+      {#if showTests}
         {@render sectionDivider()}
-        {#each visibleTestNavItems as view (view.id)}
-          {@render collapsedNavIcon({ href: getTestNavigationUrl(view.id), label: viewLabel(view), icon: view.icon, isActive: activeTestNavId === view.id })}
-        {/each}
+        {@render testLinks(true)}
       {/if}
 
       {@render sectionDivider()}
@@ -530,6 +551,23 @@
     scrollTestid="workspace-navigation-scroll"
   >
     {@render collapsedSidebarContent()}
+  </ScrollableSidebar>
+{:else if inTests}
+  <ScrollableSidebar
+    class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r py-4"
+    style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
+    data-testid="workspace-tests-sidebar"
+    aria-label={t('commandPalette.commands.tests.label')}
+    header={drilldownSidebarHeader}
+    footer={sidebarResizeHandle}
+    scrollTestid="workspace-tests-scroll"
+  >
+    <nav class="px-4 space-y-1" data-testid="workspace-tests-navigation">
+      {@render testLinks(false)}
+    </nav>
+    {#if $currentRoute.view === 'test-cases' && testCaseNavigation?.folders}
+      {@render testCaseNavigation.folders()}
+    {/if}
   </ScrollableSidebar>
 {:else if isSettingsView}
   <!-- Workspace admin navigation with a link back to the default view. -->
@@ -604,7 +642,7 @@
         </div>
       {/if}
 
-      {#if $moduleSettings.test_management_enabled && canViewTests && !currentCollectionId}
+      {#if showTests}
         <div class="mt-4 pt-4 border-t space-y-1" style="border-color: var(--ds-border);">
           <button
             type="button"
@@ -620,9 +658,7 @@
 
           {#if testsExpanded}
             <div id="workspace-tests-navigation" class="space-y-1" data-testid="workspace-tests-navigation">
-              {#each visibleTestNavItems as view (view.id)}
-                {@render navLink({ href: getTestNavigationUrl(view.id), label: viewLabel(view), tooltip: viewTooltip(view), icon: view.icon, isActive: activeTestNavId === view.id })}
-              {/each}
+              {@render testLinks(false)}
             </div>
           {/if}
         </div>

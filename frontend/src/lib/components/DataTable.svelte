@@ -18,6 +18,7 @@
     data = [],
     keyField = 'id',
     loading = false,
+    dense = false,
     emptyMessage = '',
     emptyDescription = '',
     emptyIcon = null,
@@ -110,8 +111,7 @@
   let theadClass = '';
   let tbodyClass = 'divide-y';
   let trClass = 'transition-colors duration-150';
-  let thClass = 'px-6 py-4 text-xs font-medium tracking-wide';
-  let tdClass = 'px-6 py-4';
+  const tdClass = $derived(dense ? 'px-3 py-2.5 text-sm' : 'px-6 py-4');
   
   function getColumnWidth(column) {
     // If width contains %, px, rem, etc., return as inline style
@@ -139,12 +139,14 @@
     return column.align || 'text-start';
   }
   
-  function getColumnPadding(column) {
+  function getColumnPadding(column, header = false) {
     // Use less padding for narrow icon columns
     // Only reduce padding for pixel widths less than 60, not percentages
     if (column.key === 'icon' || (column.width && column.width.includes('px') && parseInt(column.width) < 60)) {
-      return 'px-2 py-4';
+      if (dense) return 'px-2 py-2.5';
+      if (!header) return 'px-2 py-4';
     }
+    if (dense && header) return 'px-3 py-3';
     return tdClass;
   }
   
@@ -190,7 +192,7 @@
               <th
                 data-testid={`table-column-${column.key}`}
                 aria-sort={column.sortable ? (sortKey === column.key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}
-                class="{thClass} {getColumnAlign(column)} {getColumnWidth(column)} {column.sortable ? 'group cursor-pointer select-none' : ''}"
+                class="{getColumnPadding(column, true)} text-xs font-medium tracking-wide {getColumnAlign(column)} {getColumnWidth(column)} {column.sortable ? 'group cursor-pointer select-none' : ''}"
                 style="color: var(--ds-text); {getColumnWidthStyle(column)} {column.headerStyle || ''}"
                 onclick={() => toggleSort(column)}
               >

@@ -102,6 +102,7 @@ export default {
     showingAllCases: 'Tutti i casi di test',
     selectedFolder: 'Cartella selezionata',
     allTests: 'Tutti i test',
+    folders: 'Cartelle',
     addFolder: 'Aggiungi cartella',
     editFolder: 'Modifica cartella',
     expandFolder: 'Espandi cartella',
@@ -116,7 +117,7 @@ export default {
       'Descrivi le condizioni da soddisfare prima di eseguire questo caso di test...',
     testCaseStepsInfo:
       'Dopo aver creato il caso di test, potrai aggiungere singoli passaggi con azioni, dati e risultati attesi specifici per un’esecuzione precisa.',
-    pressToOpenSteps: 'Premi un tasto evidenziato per aprire i passaggi',
+    pressToOpenSteps: 'Digita un codice evidenziato per aprire i passaggi o uno scenario',
     // Labels management
     manageLabels: 'Gestisci etichette',
     clickLabelsToAssign: 'Fai clic sulle etichette per assegnarle o rimuoverle da questo caso di test',

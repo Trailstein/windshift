@@ -93,6 +93,7 @@ export default {
     showingAllCases: 'Zeige alle Testfälle',
     selectedFolder: 'Ausgewählter Ordner',
     allTests: 'Alle Tests',
+    folders: 'Ordner',
     addFolder: 'Ordner hinzufügen',
     editFolder: 'Ordner bearbeiten',
     expandFolder: 'Ordner ausklappen',
@@ -107,7 +108,7 @@ export default {
       'Beschreiben Sie die Bedingungen, die erfüllt sein müssen, bevor dieser Testfall ausgeführt wird...',
     testCaseStepsInfo:
       'Nach dem Erstellen dieses Testfalls können Sie einzelne Testschritte mit spezifischen Aktionen, Daten und erwarteten Ergebnissen für eine präzise Testausführung hinzufügen.',
-    pressToOpenSteps: 'Drücken Sie eine hervorgehobene Taste, um Schritte zu öffnen',
+    pressToOpenSteps: 'Geben Sie einen hervorgehobenen Code ein, um Schritte oder ein Szenario zu öffnen',
     manageLabels: 'Labels verwalten',
     clickLabelsToAssign: 'Klicken Sie auf Labels, um sie diesem Testfall zuzuweisen/zu entfernen',
     closeLabelsModal: 'Label-Dialog schließen',

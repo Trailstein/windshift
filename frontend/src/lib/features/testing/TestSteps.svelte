@@ -19,8 +19,11 @@
   import { toHotkeyString } from '../../utils/keyboardShortcuts.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { caseListQuery } from './testCaseNavigation.js';
 
   let { workspaceId = null } = $props();
+  const canManage = $derived(workspacePermissions.canManageTests(workspaceId));
 
   let testCase = $state(null);
   let testSteps = $state([]);
@@ -44,7 +47,7 @@
     { key: 'action', label: t('testing.action'), slot: 'step_action' },
     { key: 'data', label: t('testing.data'), slot: 'step_data' },
     { key: 'expected', label: t('testing.expectedResult'), slot: 'step_expected' },
-    { key: 'actions', label: '' }
+    ...(canManage ? [{ key: 'actions', label: '' }] : [])
   ]);
 
   // Get testCaseId from route params
@@ -67,6 +70,10 @@
 
     try {
       await loadTestCase(id);
+      if (testCase?.format === 'bdd') {
+        navigate(`${getTestBasePath()}/cases/${id}${caseListQuery($currentRoute.query)}`, { replace: true });
+        return;
+      }
       await loadTestSteps(id);
     } catch (err) {
       console.error('Failed to load data:', err);
@@ -95,7 +102,7 @@
   }
 
   function goBack() {
-    navigate(getTestBasePath());
+    navigate(`${getTestBasePath()}${caseListQuery($currentRoute.query)}`);
   }
 
   function getTestBasePath() {
@@ -135,7 +142,7 @@
   }
 
   async function handleStepSubmit() {
-    if (!stepFormData.action.trim()) return;
+    if (!canManage || !stepFormData.action.trim()) return;
     
     try {
       if (editingStep) {
@@ -225,7 +232,7 @@
       {#snippet actions()}
         <div class="flex items-center gap-3">
           <BackButton onclick={goBack} testid="test-steps-back" label={t('testing.backToTestCases')} />
-          {#if !showStepForm}
+          {#if canManage && !showStepForm}
             <Button
               variant="primary"
               onclick={showAddStepForm}
@@ -337,7 +344,7 @@
       data={testSteps}
       keyField="id"
       emptyMessage={t('testing.noTestStepsYet')}
-      emptyDescription={t('testing.addFirstTestStep')}
+      emptyDescription={canManage ? t('testing.addFirstTestStep') : ''}
       emptyIcon={IconClipboardList}
       actionItems={buildStepDropdownItems}
       rowAttrs={(step) => ({ 'data-testid': `test-step-row-${step.id}` })}

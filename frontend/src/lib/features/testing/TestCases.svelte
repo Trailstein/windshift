@@ -1,17 +1,20 @@
 <script>
-  import { onMount } from 'svelte';
+  import { getContext, onMount, untrack } from 'svelte';
   import IconFolder from '@tabler/icons-svelte-runes/icons/folder';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import ChevronsUp from '@lucide/svelte/icons/chevrons-up';
+  import Minus from '@lucide/svelte/icons/minus';
   import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
   import IconEdit from '@tabler/icons-svelte-runes/icons/edit';
   import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
   import IconTags from '@tabler/icons-svelte-runes/icons/tags';
   import IconGripVertical from '@tabler/icons-svelte-runes/icons/grip-vertical';
   import IconFileCheck from '@tabler/icons-svelte-runes/icons/file-check';
-  import IconChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
-  import IconChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
-  import IconDots from '@tabler/icons-svelte-runes/icons/dots';
-  import IconListCheck from '@tabler/icons-svelte-runes/icons/list-check';
-  import DropdownMenu from '../../layout/DropdownMenu.svelte';
+  import TestFolderNavigation from './TestFolderNavigation.svelte';
+  import { buildFolderTree, flattenFolderTree } from './testFolderTree.js';
+  import { TEST_CASE_NAVIGATION, caseListQuery } from './testCaseNavigation.js';
+  import { VIRTUAL_SCROLL_CONTEXT } from '../../virtualization/types';
   import { tests } from '../../api/tests/index.js';
   import EmptyState from '../../components/EmptyState.svelte';
   import Input from '../../components/Input.svelte';
@@ -25,17 +28,17 @@
   import Label from '../../components/Label.svelte';
   import FormField from '../../components/FormField.svelte';
   import GherkinField from './GherkinField.svelte';
-  import Card from '../../components/Card.svelte';
+  import DataTable from '../../components/DataTable.svelte';
+  import StateDisplay from '../../components/StateDisplay.svelte';
   import Panel from '../../components/Panel.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
   import DialogFooter from '../../dialogs/DialogFooter.svelte';
   import PageHeader from '../../layout/PageHeader.svelte';
-  import Tooltip from '../../components/Tooltip.svelte';
-  import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+  import { draggable } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
   import { toHotkeyString, getShortcutDisplay, matchesShortcut, isTypingInField } from '../../utils/keyboardShortcuts.js';
-  import { currentRoute, navigate } from '../../router.js';
+  import { currentRoute, navigate, updateQueryParams } from '../../router.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { surfaceError } from '../../stores/toasts.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
@@ -53,8 +56,19 @@
   const testFolders = writable([]);
   const testCases = writable([]);
   const testLabels = writable([]);
-  let selectedFolder = $state(null);
-  let allCount = $state(0);
+  let loadingLabels = $state(false);
+  const navigation = getContext(TEST_CASE_NAVIGATION);
+  const scrollRoot = getContext(VIRTUAL_SCROLL_CONTEXT);
+  const selectedFolder = $derived(Number($currentRoute.query.folder) || null);
+  const selectedLabelFilterId = $derived(Number($currentRoute.query.label) || null);
+  const search = $derived($currentRoute.query.q || '');
+  const listQuery = $derived(caseListQuery($currentRoute.query));
+  const filtered = $derived(Boolean(search || selectedLabelFilterId));
+  let allCount = $state(null);
+  let loading = $state(true);
+  let loadFailed = $state(false);
+  let movingCase = $state(null);
+  let moveTarget = $state('');
 
   let showFolderForm = $state(false);
   let showCaseForm = $state(false);
@@ -65,9 +79,8 @@
   let selectedTestCase = $state(null);
   let selectedTestCaseLabels = $state([]);
   let labelSearchQuery = $state('');
-  let selectedLabelFilterId = $state(null);
   const derivedFolderTree = $derived.by(() => buildFolderTree($testFolders));
-  let collapsedFolders = $state(new Set());
+  const dialogOpen = $derived(showCaseForm || showFolderForm || showLabelsModal || !!movingCase);
 
   // Shortcut mode for steps navigation (S + the code displayed on each row)
   let stepsShortcutMode = $state(false);
@@ -86,11 +99,8 @@
   const visibleTestCases = $derived($testCases.slice(0, renderedTestCaseLimit));
   const hiddenTestCaseCount = $derived($testCases.length - visibleTestCases.length);
   const stepsShortcutCodes = $derived(createStepsShortcutCodes(visibleTestCases.length));
+  const shortcutById = $derived(new Map(visibleTestCases.map((item, index) => [item.id, stepsShortcutCodes[index]])));
 
-  // Focus management
-  let titleInputRef = null;
-  let folderNameInputRef = null;
-  
   let folderFormData = $state({
     name: '',
     description: '',
@@ -112,10 +122,10 @@
 
   // Priority options for test cases
   const priorityOptions = $derived([
-    { value: 'low', label: t('testing.priorityLow'), color: '#6B7280' },
-    { value: 'medium', label: t('testing.priorityMedium'), color: '#3B82F6' },
-    { value: 'high', label: t('testing.priorityHigh'), color: '#F59E0B' },
-    { value: 'critical', label: t('testing.priorityCritical'), color: '#EF4444' }
+    { value: 'low', label: t('testing.priorityLow'), icon: ArrowDown, color: 'var(--ds-text-subtle)' },
+    { value: 'medium', label: t('testing.priorityMedium'), icon: Minus, color: 'var(--ds-status-info-text)' },
+    { value: 'high', label: t('testing.priorityHigh'), icon: ArrowUp, color: 'var(--ds-status-warning-text)' },
+    { value: 'critical', label: t('testing.priorityCritical'), icon: ChevronsUp, color: 'var(--ds-status-danger-text)' }
   ]);
 
   // Status options for test cases
@@ -124,12 +134,6 @@
     { value: 'inactive', label: t('common.inactive') },
     { value: 'draft', label: t('testing.draft') }
   ]);
-
-  // Helper to get priority color
-  function getPriorityColor(priority) {
-    const option = priorityOptions.find(p => p.value === priority);
-    return option ? option.color : '#6B7280';
-  }
 
   // Helper to convert seconds to hours and minutes
   function secondsToHoursMinutes(seconds) {
@@ -158,27 +162,29 @@
     description: ''
   });
 
-  // React to route changes for folder selection
-  $effect(() => {
-    const route = $currentRoute;
-    const folderId = getFolderIdFromRoute(route);
-    if (folderId !== selectedFolder) {
-      testCaseSearchQuery = '';
-      selectedFolder = folderId;
-      loadTestCases(folderId);
-    }
-  });
-
   onMount(() => {
-    (async () => {
-      await loadFolders();
-      await loadTestCases(selectedFolder);
-      await loadLabels();
-    })();
+    if (navigation) navigation.folders = folderNavigation;
+    loadFolders();
+    loadLabels();
     return () => {
+      if (navigation?.folders === folderNavigation) navigation.folders = null;
       clearTimeout(stepsShortcutTimeout);
       clearTimeout(testCaseSearchTimeout);
+      testCaseLoadRequest++;
     };
+  });
+
+  $effect(() => {
+    const query = listQuery;
+    const folder = selectedFolder;
+    untrack(() => {
+      clearTimeout(testCaseSearchTimeout);
+      testCaseSearchQuery = search;
+      exitStepsShortcutMode();
+      const position = navigation?.position;
+      const restore = position?.workspaceId === workspaceId && position?.query === query;
+      loadTestCases(folder, { restoreCount: restore ? position.count : 0 });
+    });
   });
 
   useEventListener(() => document, 'keydown', handleStepsKeyboard);
@@ -186,10 +192,11 @@
 
   async function loadFolders() {
     try {
-      const folders = await tests.testFolders.getAll(workspaceId, { page_size: 200 });
+      const [folders, countResult] = await Promise.all([
+        tests.testFolders.getAll(workspaceId),
+        tests.testCases.count(workspaceId)
+      ]);
       testFolders.set(folders || []);
-
-      const countResult = await tests.testCases.count(workspaceId);
       allCount = countResult?.count || 0;
     } catch (error) {
       surfaceError(error, { context: 'loadFolders' });
@@ -206,39 +213,59 @@
     loadTestCases(selectedFolder, { append: true });
   }
 
-  async function loadTestCases(folderId = null, { append = false } = {}) {
-    const requestId = append ? testCaseLoadRequest : ++testCaseLoadRequest;
-    if (append) loadingMoreTestCases = true;
+  async function loadTestCases(folderId = null, { append = false, restoreCount = 0 } = {}) {
+    const requestId = ++testCaseLoadRequest;
+    loadingMoreTestCases = append;
+    loading = !append;
+    loadFailed = false;
     try {
       const params = folderId === null ? { all: true } : { folder_id: folderId };
       params.limit = TEST_CASE_BATCH_SIZE;
       params.offset = append ? $testCases.length : 0;
-      params.q = testCaseSearchQuery.trim();
+      params.q = search;
       params.label_id = selectedLabelFilterId;
-      const cases = await tests.testCases.getAll(workspaceId, params);
-      if (requestId !== testCaseLoadRequest) return;
-      const nextCases = cases || [];
-      testCases.set(append ? [...$testCases, ...nextCases] : nextCases);
-      hasMoreTestCases = nextCases.length === TEST_CASE_BATCH_SIZE;
-      if (!append) renderedTestCaseLimit = RENDER_WINDOW_STEP;
+      const nextCases = append ? [...$testCases] : [];
+      do {
+        const page = await tests.testCases.getAll(workspaceId, params) || [];
+        if (requestId !== testCaseLoadRequest) return;
+        nextCases.push(...page);
+        params.offset = nextCases.length;
+        hasMoreTestCases = page.length === TEST_CASE_BATCH_SIZE;
+      } while (hasMoreTestCases && nextCases.length < restoreCount);
+      testCases.set(nextCases);
+      if (!append) renderedTestCaseLimit = Math.max(RENDER_WINDOW_STEP, restoreCount);
     } catch (error) {
-      surfaceError(error, { context: 'loadTestCases' });
+      if (requestId !== testCaseLoadRequest) return;
+      if (append) surfaceError(error, { context: 'loadTestCases' });
+      else loadFailed = true;
     } finally {
-      if (requestId === testCaseLoadRequest) loadingMoreTestCases = false;
+      if (requestId === testCaseLoadRequest) {
+        loading = false;
+        loadingMoreTestCases = false;
+      }
     }
   }
 
   function handleTestCaseSearchInput() {
     clearTimeout(testCaseSearchTimeout);
-    testCaseSearchTimeout = setTimeout(() => loadTestCases(selectedFolder), 300);
+    testCaseSearchTimeout = setTimeout(() => updateQueryParams({ q: testCaseSearchQuery.trim() || null }), 300);
+  }
+
+  function clearFilters() {
+    clearTimeout(testCaseSearchTimeout);
+    testCaseSearchQuery = '';
+    updateQueryParams({ q: null, label: null });
   }
 
   async function loadLabels() {
+    loadingLabels = true;
     try {
       const labels = await tests.testLabels.getAll(workspaceId);
       testLabels.set(labels || []);
     } catch (error) {
       surfaceError(error, { context: 'loadLabels' });
+    } finally {
+      loadingLabels = false;
     }
   }
 
@@ -252,12 +279,6 @@
       parent_id: getDefaultParentSelection(),
       sort_order: 0
     };
-    // Focus the name input after modal opens
-    setTimeout(() => {
-      if (folderNameInputRef) {
-        folderNameInputRef.focus();
-      }
-    }, 100);
   }
 
   function showEditFolderForm(folder) {
@@ -270,12 +291,6 @@
       parent_id: folder.parent_id != null ? String(folder.parent_id) : '',
       sort_order: folder.sort_order || 0
     };
-    // Focus the name input after modal opens
-    setTimeout(() => {
-      if (folderNameInputRef) {
-        folderNameInputRef.focus();
-      }
-    }, 100);
   }
 
   function getDefaultParentSelection() {
@@ -304,18 +319,10 @@
       format: 'steps',
       gherkin: ''
     };
-
-    // Auto-focus the title field after the modal renders
-    setTimeout(() => {
-      if (titleInputRef) {
-        titleInputRef.focus();
-      }
-    }, 100);
   }
 
   async function showEditCaseForm(testCase) {
     if (!canManageTests) return;
-    showCaseForm = true;
     editingCase = testCase;
     caseFormError = null;
     // The list payload omits BDD content; fetch the detail for the source.
@@ -326,8 +333,10 @@
         bdd = detail?.bdd || null;
       } catch (err) {
         surfaceError(err, { context: 'loadBddContent' });
+        return;
       }
     }
+    if (editingCase?.id !== testCase.id) return;
     const { hours, minutes } = secondsToHoursMinutes(testCase.estimated_duration || 0);
     caseFormData = {
       title: testCase.title,
@@ -339,13 +348,7 @@
       format: testCase.format || 'steps',
       gherkin: bdd?.gherkin || ''
     };
-
-    // Auto-focus the title field after the modal renders
-    setTimeout(() => {
-      if (titleInputRef) {
-        titleInputRef.focus();
-      }
-    }, 100);
+    showCaseForm = true;
   }
 
   async function handleFolderSubmit() {
@@ -387,7 +390,7 @@
           parseInt(String(caseFormData.estimated_hours)) || 0,
           parseInt(String(caseFormData.estimated_minutes)) || 0
         ),
-        folder_id: selectedFolder
+        folder_id: editingCase ? editingCase.folder_id : selectedFolder
       };
 
       if (isBdd) {
@@ -431,10 +434,8 @@
     try {
       await tests.testFolders.delete(workspaceId, id);
       await loadFolders();
-      if (selectedFolder === id) {
-        selectedFolder = null;
-        await loadTestCases();
-      }
+      if (selectedFolder === id) updateQueryParams({ folder: null });
+      else await loadTestCases(selectedFolder);
     } catch (error) {
       surfaceError(error, { context: 'deleteFolder' });
     }
@@ -457,18 +458,6 @@
       surfaceError(error, { context: 'deleteTestCase' });
     }
   }
-
-  async function selectFolder(folderId) {
-    if (selectedFolder === folderId) {
-      updateFolderQueryParam(folderId);
-      return;
-    }
-    testCaseSearchQuery = '';
-    selectedFolder = folderId;
-    updateFolderQueryParam(folderId);
-    await loadTestCases(folderId);
-  }
-
 
   // Label Management
   async function openLabelsModal(testCase) {
@@ -572,6 +561,16 @@
         title: t('common.edit'),
         onClick: () => showEditCaseForm(testCase)
       },
+      ...($testFolders.some(folder => folder.id !== testCase.folder_id) ? [{
+        id: 'move',
+        testid: `test-case-move-${testCase.id}`,
+        icon: IconFolder,
+        title: t('common.move'),
+        onClick: () => {
+          movingCase = testCase;
+          moveTarget = '';
+        }
+      }] : []),
       { type: 'divider' },
       {
         id: 'delete',
@@ -597,7 +596,7 @@
   // Custom keyboard handler for steps navigation (S + the displayed code)
   function handleStepsKeyboard(event) {
     // Ignore if typing in input field (INPUT, TEXTAREA, SELECT, or contenteditable)
-    if (isTypingInField(event)) {
+    if (isTypingInField(event) || dialogOpen || loading || loadFailed || !visibleTestCases.length || event.defaultPrevented) {
       return;
     }
 
@@ -615,7 +614,8 @@
       if (matchIndex !== -1) {
         const testCase = visibleTestCases[matchIndex];
         exitStepsShortcutMode();
-        navigate(`/workspaces/${workspaceId}/tests/cases/${testCase.id}/steps`);
+        rememberPosition(testCase);
+        navigate(casePath(testCase, true));
         return;
       }
 
@@ -637,77 +637,6 @@
     }
   }
 
-  function buildFolderTree(folders = []) {
-    const folderMap = new Map();
-    (folders || []).forEach(folder => {
-      folderMap.set(folder.id, {
-        ...folder,
-        children: [],
-        total_case_count: folder.test_case_count || 0
-      });
-    });
-
-    folderMap.forEach(folder => {
-      if (folder.parent_id && folderMap.has(folder.parent_id)) {
-        folderMap.get(folder.parent_id).children.push(folder);
-      }
-    });
-
-    const roots = [];
-    folderMap.forEach(folder => {
-      if (!folder.parent_id || !folderMap.has(folder.parent_id)) {
-        roots.push(folder);
-      }
-    });
-
-    const sortNodes = (nodes) => {
-      nodes.sort((a, b) => {
-        const orderDiff = (a.sort_order || 0) - (b.sort_order || 0);
-        if (orderDiff !== 0) return orderDiff;
-        return a.name.localeCompare(b.name);
-      });
-      nodes.forEach(child => sortNodes(child.children));
-    };
-
-    const computeTotals = (node) => {
-      const childTotal = node.children.reduce((sum, child) => sum + computeTotals(child), 0);
-      node.total_case_count = (node.test_case_count || 0) + childTotal;
-      return node.total_case_count;
-    };
-
-    sortNodes(roots);
-    roots.forEach(node => computeTotals(node));
-    return roots;
-  }
-
-  function flattenFolderTree(tree = [], collapsed = new Set()) {
-    const result = [];
-    const traverse = (nodes, depth = 0) => {
-      nodes.forEach(node => {
-        result.push({ node, depth });
-        if (node.children && node.children.length > 0 && !collapsed.has(node.id)) {
-          traverse(node.children, depth + 1);
-        }
-      });
-    };
-    traverse(tree, 0);
-    return result;
-  }
-
-  function toggleFolderCollapse(folderId) {
-    if (collapsedFolders.has(folderId)) {
-      collapsedFolders.delete(folderId);
-    } else {
-      collapsedFolders.add(folderId);
-    }
-    // Reassign to trigger reactivity
-    collapsedFolders = new Set(collapsedFolders);
-  }
-
-  function isFolderCollapsed(folderId) {
-    return collapsedFolders.has(folderId);
-  }
-
   function getFolderPath(folderId, folders = []) {
     if (folderId === null || folderId === undefined) {
       return null;
@@ -721,461 +650,218 @@
     return folder.name;
   }
 
-  function getFolderDisplayCount(folder, depth) {
-    if (depth === 0) {
-      return folder.total_case_count ?? folder.test_case_count ?? 0;
-    }
-    return folder.test_case_count ?? 0;
+  const moveOptions = $derived(flattenFolderTree(derivedFolderTree)
+    .filter(({ node }) => node.id !== movingCase?.folder_id)
+    .map(({ node }) => ({ value: node.id, label: getFolderPath(node.id, $testFolders) })));
+
+  function casePath(item, procedure = false) {
+    const suffix = procedure && item.format !== 'bdd' ? '/steps' : '';
+    return `/workspaces/${workspaceId}/tests/cases/${item.id}${suffix}${listQuery}`;
   }
 
-  function getFolderIndent(depth = 0) {
-    const base = 12;
-    const step = 16;
-    return `${base + depth * step}px`;
+  function rememberPosition(item, event = null) {
+    if (!navigation || event?.metaKey || event?.ctrlKey || event?.shiftKey || event?.altKey) return;
+    navigation.position = {
+      workspaceId, query: listQuery, id: item.id,
+      count: visibleTestCases.length, top: scrollRoot?.element?.scrollTop || 0
+    };
   }
 
-  function getFolderIdFromRoute(route) {
-    if (!route || !route.path || !route.path.includes('/tests')) {
-      return null;
-    }
-    const rawValue = route.query?.folder;
-    if (rawValue === undefined || rawValue === '' || rawValue === 'unassigned') {
-      return null;
-    }
-    const parsed = Number(rawValue);
-    return Number.isNaN(parsed) ? null : parsed;
+  function restorePosition(element, id) {
+    const position = navigation?.position;
+    if (position?.workspaceId !== workspaceId || position.query !== listQuery || position.id !== id) return;
+    navigation.position = null;
+    element.focus({ preventScroll: true });
+    scrollRoot?.element?.scrollTo({ top: position.top, behavior: 'instant' });
   }
 
-  async function applyFolderSelectionFromRoute(folderId) {
-    testCaseSearchQuery = '';
-    selectedFolder = folderId;
-    await loadTestCases(folderId);
+  function dragCase(element, item) {
+    return {
+      destroy: draggable({
+        element,
+        getInitialData: () => ({ type: 'test-case', id: item.id, folderId: item.folder_id, workspaceId })
+      })
+    };
   }
 
-  function updateFolderQueryParam(folderId) {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    const url = new URL(window.location.href);
-    const currentFolderParam = url.searchParams.get('folder');
-    if (folderId === null || folderId === undefined) {
-      if (!url.searchParams.has('folder')) {
-        return;
-      }
-      url.searchParams.delete('folder');
-    } else {
-      const nextValue = String(folderId);
-      if (currentFolderParam === nextValue) {
-        return;
-      }
-      url.searchParams.set('folder', nextValue);
-    }
-    const nextSearch = url.searchParams.toString();
-    const nextPath = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
-    const currentPathWithSearch = `${window.location.pathname}${window.location.search}`;
-    if (nextPath !== currentPathWithSearch) {
-      navigate(nextPath);
-    }
-  }
-
-  const flattenedFolders = $derived.by(() => flattenFolderTree(derivedFolderTree, collapsedFolders));
-  const rootFolderOptions = $derived.by(() => ($testFolders || [])
-    .filter(folder => folder.parent_id === null || folder.parent_id === undefined)
-    .sort((a, b) => {
-      const orderDiff = (a.sort_order || 0) - (b.sort_order || 0);
-      if (orderDiff !== 0) return orderDiff;
-      return a.name.localeCompare(b.name);
-    }));
-  const folderSubtitle = $derived.by(() => selectedFolder === null
-    ? t('testing.showingAllCases')
-    : t('testing.showingFolderCases', { folder: getFolderPath(selectedFolder, $testFolders) || t('testing.selectedFolder') }));
-  $effect(() => {
-    if ($currentRoute.path && $currentRoute.path.includes('/tests')) {
-      const folderFromRoute = getFolderIdFromRoute($currentRoute);
-      if (folderFromRoute !== selectedFolder) {
-        applyFolderSelectionFromRoute(folderFromRoute);
-      }
-    }
-  });
-
-  // Drag and drop functions
-  async function handleTestCaseMove(testCaseId, targetFolderId) {
+  async function moveCase(id, folderId) {
+    if (!canManageTests || !id || !folderId) return;
     try {
-      // Use the dedicated move endpoint that only requires folder_id
-      const result = await tests.testCases.move(workspaceId, testCaseId, {
-        folder_id: targetFolderId,
-        sort_order: 1000  // Default sort order for moved items
-      });
-
-      await loadTestCases(selectedFolder);
-      await loadFolders();
+      await tests.testCases.move(workspaceId, id, { folder_id: Number(folderId), sort_order: 1000 });
+      movingCase = null;
+      await Promise.all([loadTestCases(selectedFolder), loadFolders()]);
     } catch (error) {
       surfaceError(error, { context: 'moveTestCase' });
     }
   }
 
-  // Svelte action to make test case rows draggable
-  function makeDraggable(element, { testCase }) {
-    // Find the drag handle within the element
-    const dragHandle = element.querySelector('.drag-handle');
-    
-    if (!dragHandle) {
-      console.warn('Drag handle not found');
-      return { destroy: () => {} };
-    }
-
-    const cleanup = draggable({
-      element: dragHandle,
-      getInitialData: () => ({
-        type: 'test-case',
-        testCaseId: testCase.id,
-        testCaseTitle: testCase.title,
-        currentFolderId: testCase.folder_id ?? null
-      }),
-      onDragStart: () => {
-        element.style.opacity = '0.5';
-      },
-      onDrop: () => {
-        element.style.opacity = '1';
-      }
-    });
-
-    return {
-      destroy: cleanup
-    };
-  }
-
-  // Svelte action to make folder buttons drop targets
-  function makeDropTarget(element, { folderId }) {
-    let isDropTarget = false;
-    
-    const cleanup = dropTargetForElements({
-      element,
-      canDrop: ({ source }) => source.data.type === 'test-case',
-      onDragEnter: () => {
-        isDropTarget = true;
-        element.style.backgroundColor = 'var(--ds-interactive-subtle)';
-        element.style.borderColor = 'var(--ds-interactive)';
-      },
-      onDragLeave: () => {
-        isDropTarget = false;
-        element.style.backgroundColor = '';
-        element.style.borderColor = '';
-      },
-      onDrop: ({ source }) => {
-        isDropTarget = false;
-        element.style.backgroundColor = '';
-        element.style.borderColor = '';
-
-        const testCaseId = source.data.testCaseId;
-        const currentFolderId = source.data.currentFolderId;
-
-        // Only move if dropping on a different folder
-        if (currentFolderId !== folderId) {
-          handleTestCaseMove(testCaseId, folderId);
-        }
-      }
-    });
-
-    return {
-      destroy: cleanup
-    };
-  }
+  let contentWidth = $state(0);
+  const compact = $derived(contentWidth > 0 && contentWidth < 720);
+  const columns = $derived([
+    ...(canManageTests && !compact ? [{ key: 'drag', label: '', width: '36px', slot: 'drag' }] : []),
+    { key: 'title', label: t('common.title'), slot: 'caseTitle' },
+    ...(!compact ? [
+      { key: 'priority', label: t('common.priority'), slot: 'priority', width: '12%' },
+      { key: 'labels', label: t('common.labels'), slot: 'labels', width: '24%' }
+    ] : []),
+    { key: 'procedure', label: t('testing.caseFormat'), slot: 'procedure', width: '1%' },
+    ...(canManageTests ? [{ key: 'actions', label: '', width: '44px' }] : [])
+  ]);
 </script>
 
-<div class="min-h-screen flex flex-col p-6" style="background-color: var(--ds-surface);">
+{#snippet folderNavigation()}
+  <TestFolderNavigation
+    {workspaceId} tree={derivedFolderTree} {selectedFolder} {allCount}
+    canManage={canManageTests} {dialogOpen}
+    oncreate={showAddFolderForm} onedit={showEditFolderForm} ondelete={deleteFolder}
+    onmove={moveCase}
+    onselect={(folder) => {
+      if (folder !== selectedFolder) updateQueryParams({ folder, q: null }, { push: true });
+    }}
+  />
+{/snippet}
+
+{#snippet priority(item)}
+  {@const option = priorityOptions.find(p => p.value === item.priority) || priorityOptions[1]}
+  {@const PriorityIcon = option.icon}
+  <span class="inline-flex items-center gap-1.5 text-ds-text-subtle text-sm">
+    <PriorityIcon size={15} color={option.color} />{option.label}
+  </span>
+{/snippet}
+
+{#snippet labels(item)}
+  <div class="flex flex-wrap items-center gap-1">
+    {#each (item.labels || []).slice(0, 2) as label (label.id)}
+      <Lozenge customBg={label.color} customText="var(--ds-text)" customBorder="transparent" rounded="rounded-full">
+        <span class="max-w-28 truncate" title={label.name}>{label.name}</span>
+      </Lozenge>
+    {/each}
+    {#if item.labels?.length > 2}
+      <span class="text-xs text-ds-text-subtle" title={item.labels.slice(2).map(label => label.name).join(', ')}>+{item.labels.length - 2}</span>
+    {/if}
+  </div>
+{/snippet}
+
+<div class="min-h-full p-4 sm:p-6 bg-ds-surface" bind:clientWidth={contentWidth}>
   <PageHeader
     title={t('testing.testCases')}
-    subtitle={folderSubtitle}
+    subtitle={getFolderPath(selectedFolder, $testFolders) || (selectedFolder ? t('testing.selectedFolder') : t('testing.allTests'))}
+    count={loading || loadFailed ? null : `${visibleTestCases.length}${hasMoreTestCases || hiddenTestCaseCount ? '+' : ''}`}
+    marginClass="mb-5"
   >
     {#snippet actions()}
-      <div class="flex items-center gap-3">
-        <div class="w-48">
-          <LabelCombobox
-            bind:value={selectedLabelFilterId}
-            placeholder={t('testing.allLabels')}
-            {workspaceId}
-            onSelect={({ value }) => {
-              selectedLabelFilterId = value;
-              loadTestCases(selectedFolder);
-            }}
-          />
-        </div>
-        {#if canManageTests}
-          <Button
-            onclick={showAddCaseForm}
-            variant="primary"
-            icon={IconPlus}
-            size="medium"
-            keyboardHint={getShortcutDisplay('testCases', 'addTestCase')}
-            hotkeyConfig={{ key: toHotkeyString('testCases', 'addTestCase'), guard: () => !showCaseForm && !showFolderForm }}
-            dataTestid="test-case-create-button"
-          >
-            {t('testing.addTestCase')}
-          </Button>
-        {/if}
-      </div>
+      {#if canManageTests}
+        <Button
+          onclick={showAddCaseForm} variant="primary" icon={IconPlus}
+          keyboardHint={getShortcutDisplay('testCases', 'addTestCase')}
+          hotkeyConfig={{ key: toHotkeyString('testCases', 'addTestCase'), guard: () => !dialogOpen }}
+          dataTestid="test-case-create-button"
+        >
+          {t('testing.addTestCase')}
+        </Button>
+      {/if}
     {/snippet}
   </PageHeader>
-
-  <div class="flex flex-1 -mx-6 -mb-6">
-  <!-- Left Sidebar - Folders -->
-  <div class="w-72 flex-shrink-0 border-r px-4 py-6" style="border-color: var(--ds-border);">
-    <div class="space-y-1">
-        <!-- All Tests -->
-        <div class="group relative">
-          <button
-            data-testid="test-folder-all"
-            onclick={() => selectFolder(null)}
-            class="folder-btn w-full flex items-center py-2 pr-3 text-sm transition-all cursor-pointer rounded-lg"
-            class:active={selectedFolder === null}
-            style="padding-left: 12px;"
-          >
-            <span class="inline-block w-5 mr-1"></span>
-            <IconListCheck size="16" class="mr-2 flex-shrink-0" data-testid="test-folder-all-icon" />
-            <span class="flex-1 text-left">{t('testing.allTests')}</span>
-            <span data-testid="test-folder-all-count" class="text-xs min-w-[20px] text-right" style="color: var(--ds-text-subtle);">
-              {allCount}
-            </span>
-          </button>
-        </div>
-
-        <!-- Regular Folders -->
-        {#each flattenedFolders as { node: folder, depth } (folder.id)}
-          {@const isFolderActive = selectedFolder === folder.id}
-          <div class="group relative">
-            <button
-              data-testid={`test-folder-${folder.id}`}
-              onclick={() => selectFolder(folder.id)}
-              class="folder-btn w-full flex items-center py-2 pr-3 text-sm transition-all cursor-pointer rounded-lg"
-              class:active={isFolderActive}
-              style={`padding-left: ${getFolderIndent(depth)};`}
-              use:makeDropTarget={{ folderId: folder.id }}
-            >
-              {#if folder.children && folder.children.length > 0}
-                <div
-                  role="button"
-                  tabindex="0"
-                  data-testid={`test-folder-${folder.id}-toggle`}
-                  class="mr-1 inline-flex h-5 w-5 items-center justify-center cursor-pointer"
-                  style="color: var(--ds-icon-subtle);"
-                  aria-label={isFolderCollapsed(folder.id) ? t('testing.expandFolder') : t('testing.collapseFolder')}
-                  onclick={(e) => { e.stopPropagation(); toggleFolderCollapse(folder.id); }}
-                  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleFolderCollapse(folder.id); } }}
-                >
-                  {#if isFolderCollapsed(folder.id)}
-                    <IconChevronRight size="16" />
-                  {:else}
-                    <IconChevronDown size="16" />
-                  {/if}
-                </div>
-              {:else}
-                <span class="inline-block w-5 mr-1"></span>
-              {/if}
-              <IconFolder size="16" class="mr-2 flex-shrink-0" data-testid={`test-folder-${folder.id}-icon`} />
-              <Tooltip content={folder.name} class="flex-1 min-w-0 text-left">
-                {#snippet children()}
-                  <span class="block truncate">
-                    {#if depth > 0}
-                      <span class="mr-1" style="color: var(--ds-text-subtlest);">↳</span>
-                    {/if}
-                    {folder.name}
-                  </span>
-                {/snippet}
-              </Tooltip>
-              <div class="flex items-center gap-1">
-                {#if canManageTests && selectedFolder === folder.id}
-                  <Tooltip content={t('testing.editFolder')}>
-                    <div
-                      onclick={(e) => { e.stopPropagation(); showEditFolderForm(folder); }}
-                      class="folder-action-edit p-1 cursor-pointer rounded"
-                      role="button"
-                      tabindex="0"
-                      aria-label={t('testing.editFolder')}
-                      onkeydown={(e) => e.key === 'Enter' && showEditFolderForm(folder)}
-                    >
-                      <IconEdit size="12" />
-                    </div>
-                  </Tooltip>
-                  <Tooltip content={t('testing.deleteFolder')}>
-                    <div
-                      onclick={(e) => { e.stopPropagation(); deleteFolder(folder.id); }}
-                      class="folder-action-danger p-1 cursor-pointer rounded"
-                      role="button"
-                      tabindex="0"
-                      aria-label={t('testing.deleteFolder')}
-                      onkeydown={(e) => e.key === 'Enter' && deleteFolder(folder.id)}
-                    >
-                      <IconTrash size="12" />
-                    </div>
-                  </Tooltip>
-                {/if}
-                <span class="text-xs min-w-[20px] text-right" style="color: var(--ds-text-subtle);">
-                  {getFolderDisplayCount(folder, depth)}
-                </span>
-              </div>
-            </button>
-          </div>
-        {/each}
-        
-        <!-- Add Folder Button -->
-        <div class="pt-2">
-          {#if canManageTests}
-            <Button
-              onclick={showAddFolderForm}
-              variant="ghost"
-              icon={IconPlus}
-              size="small"
-              keyboardHint={getShortcutDisplay('testCases', 'addFolder')}
-              hotkeyConfig={{ key: toHotkeyString('testCases', 'addFolder'), guard: () => !showCaseForm && !showFolderForm }}
-              class="w-full justify-start"
-            >
-              {t('testing.addFolder')}
-            </Button>
-          {/if}
-        </div>
-      </div>
-    </div>
-
-  <!-- Right Content - Test Cases -->
-  <div class="flex-1 min-w-0 px-10 py-6">
-    <div class="mb-4 max-w-md">
-      <SearchInput
-        bind:value={testCaseSearchQuery}
-        placeholder={t('testing.searchTestCases')}
-        on_input={handleTestCaseSearchInput}
+  <div class="mb-4 flex flex-wrap items-center gap-3">
+    <SearchInput
+      bind:value={testCaseSearchQuery} class="min-w-40 flex-1 max-w-md"
+      placeholder={t('testing.searchTestCases')} dataTestid="test-case-search"
+      on_input={handleTestCaseSearchInput}
+    />
+    <div class="w-48 max-w-full">
+      <LabelCombobox
+        value={selectedLabelFilterId} placeholder={t('testing.allLabels')} labels={$testLabels} loading={loadingLabels}
+        onSelect={({ value }) => updateQueryParams({ label: value, q: testCaseSearchQuery.trim() || null })}
       />
     </div>
-    {#if $testCases.length > 0 && ($testCases.length !== visibleTestCases.length || testCaseSearchQuery.trim())}
-      <div class="px-4 py-2 text-xs" style="color: var(--ds-text-subtle);" data-testid="test-case-count">
-        {t('common.showingOfTotal', { count: visibleTestCases.length, total: $testCases.length })}
-      </div>
+    {#if filtered || testCaseSearchQuery}
+      <Button variant="ghost" onclick={clearFilters} dataTestid="test-case-clear-filters">
+        {t('milestones.clearFilters')}
+      </Button>
     {/if}
-    <Card variant="flat" padding="none" class="overflow-hidden">
-    <table class="min-w-full text-sm">
-      <thead style="border-bottom: 1px solid var(--ds-border);">
-            <tr>
-              <th class="px-2 py-3 w-10"></th>
-              <th class="px-4 py-3 text-left text-xs font-medium tracking-wide" style="color: var(--ds-text);">{t('common.title')}</th>
-              <th class="px-4 py-3 text-left text-xs font-medium tracking-wide" style="color: var(--ds-text);">{t('common.labels')}</th>
-              <th class="px-4 py-3 text-right text-xs font-medium tracking-wide" style="color: var(--ds-text);">{t('common.actions')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each visibleTestCases as testCase, index}
-              <tr
-                class="hover:bg-[var(--ds-surface-raised-hovered)] transition-colors draggable-test-case"
-                style="border-top: 1px solid var(--ds-border);"
-                data-test-case-id={testCase.id}
-                data-testid={`test-case-row-${testCase.id}`}
-                use:makeDraggable={{ testCase }}
-                ondblclick={() => showEditCaseForm(testCase)}
-              >
-                <td class="px-2 py-3 text-center">
-                  <div class="drag-handle cursor-grab active:cursor-grabbing flex justify-center items-center" style="color: var(--ds-text-subtle);">
-                    <IconGripVertical size="16" />
-                  </div>
-                </td>
-                <td class="px-4 py-3 text-sm" style="color: {testCase.status === 'inactive' ? 'var(--ds-text-disabled)' : 'var(--ds-text)'};">
-                  <div class="flex items-center gap-2">
-                    <!-- Priority badge -->
-                    <Lozenge customBg={getPriorityColor(testCase.priority || 'medium')} text={testCase.priority || 'medium'} />
-                    <!-- Status badge for draft -->
-                    {#if testCase.status === 'draft'}
-                      <Lozenge color="gray" text={t('testing.draft')} />
-                    {/if}
-                    <span class={testCase.status === 'inactive' ? 'line-through' : ''}>{testCase.title}</span>
-                    <!-- Duration badge -->
-                    {#if formatDuration(testCase.estimated_duration)}
-                      <span class="text-xs" style="color: var(--ds-text-subtle);">
-                        ({formatDuration(testCase.estimated_duration)})
-                      </span>
-                    {/if}
-                  </div>
-                  {#if testCase.preconditions}
-                    <DescriptionText as="div">
-                      {t('testing.preconditions')}: {testCase.preconditions}
-                    </DescriptionText>
-                  {/if}
-                </td>
-                <td class="px-4 py-3 text-sm">
-                  <div class="flex flex-wrap gap-1">
-                    {#if testCase.labels && testCase.labels.length > 0}
-                      {#each testCase.labels as label}
-                        <Lozenge customBg={label.color} text={label.name} rounded="rounded-full" />
-                      {/each}
-                    {:else}
-                      <span class="text-xs" style="color: var(--ds-text-subtle);">{t('testing.noLabels')}</span>
-                    {/if}
-                  </div>
-                </td>
-                <td class="px-4 py-3 text-sm text-right">
-                  <div class="flex gap-2 items-center justify-end">
-                    <a
-                      href={`/workspaces/${workspaceId}/tests/cases/${testCase.id}/steps`}
-                      data-testid={`test-case-steps-${testCase.id}`}
-                      class="steps-chip inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded transition-colors"
-                    >
-                      {t('testing.steps')}
-                      <kbd
-                        data-testid={`test-case-steps-shortcut-${testCase.id}`}
-                        class="px-1 py-0.5 text-[10px] rounded"
-                        style={stepsShortcutMode
-                          ? 'background-color: var(--ds-interactive); border: 1px solid var(--ds-interactive); color: var(--ds-text-inverse); font-weight: var(--ds-weight-medium);'
-                          : 'background-color: var(--ds-surface-raised); border: 1px solid var(--ds-border); color: var(--ds-text-subtle);'}
-                      >
-                        {stepsShortcutMode ? stepsShortcutCodes[index] : 'S'}
-                      </kbd>
-                    </a>
-                    {#if canManageTests}
-                      <DropdownMenu
-                        triggerIcon={IconDots}
-                        showChevron={false}
-                        iconOnly={true}
-                        triggerClass="p-1.5 rounded transition-colors hover:bg-[var(--ds-background-neutral-hovered)]"
-                        triggerStyle="color: var(--ds-text-subtle);"
-                        placement="bottom"
-                        triggerLabel={t('testing.testCaseActions')}
-                        triggerTooltip={t('testing.testCaseActions')}
-                        items={buildTestCaseActions(testCase)}
-                      />
-                    {/if}
-                  </div>
-                </td>
-              </tr>
-            {:else}
-              <tr>
-                <td colspan="4">
-                  <EmptyState
-                    icon={IconFileCheck}
-                    title={t('testing.noTestCasesFound')}
-                    description={testCaseSearchQuery
-                      ? t('common.noResults')
-                      : selectedLabelFilterId
-                        ? t('testing.noTestCasesWithLabel')
-                        : t('testing.createFirstTestCase')}
-                  />
-                </td>
-              </tr>
-            {/each}
-      </tbody>
-    </table>
-    </Card>
+  </div>
+
+  {#if loading}
+    <StateDisplay type="loading" message={t('common.loading')} />
+  {:else if loadFailed}
+    <StateDisplay type="error" title={t('testing.failedToLoadTests')} onRetry={() => loadTestCases(selectedFolder)} />
+  {:else if !visibleTestCases.length}
+    <EmptyState
+      icon={IconFileCheck}
+      title={filtered ? t('common.noResults') : t('testing.noTestCasesFound')}
+      description={!filtered && canManageTests ? t('testing.createFirstTestCase') : ''}
+    />
+  {:else}
+    <DataTable
+      dense {columns} data={visibleTestCases} {priority} {labels}
+      actionItems={canManageTests ? buildTestCaseActions : null}
+      actionLabel={t('testing.testCaseActions')}
+      actionTriggerTestid={item => `test-case-actions-${item.id}`}
+      rowAttrs={item => ({ 'data-testid': `test-case-row-${item.id}`, 'data-test-case-id': item.id })}
+    >
+      {#snippet drag(item)}
+        <span class="flex cursor-grab justify-center text-ds-text-subtlest active:cursor-grabbing"
+          data-testid={`test-case-drag-${item.id}`} use:dragCase={item}>
+          <IconGripVertical size={16} />
+        </span>
+      {/snippet}
+      {#snippet caseTitle(item)}
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <a
+            href={casePath(item)} data-testid={`test-case-title-${item.id}`} use:restorePosition={item.id}
+            onclick={event => rememberPosition(item, event)}
+            class="font-medium text-ds-text hover:underline [overflow-wrap:anywhere]"
+            class:line-through={item.status === 'inactive'}
+          >{item.title}</a>
+          {#if item.status === 'draft' || item.status === 'inactive'}
+            <Lozenge color="gray" text={item.status === 'draft' ? t('testing.draft') : t('common.inactive')} />
+          {/if}
+          {#if item.estimated_duration}
+            <span class="text-xs text-ds-text-subtle">{formatDuration(item.estimated_duration)}</span>
+          {/if}
+        </div>
+        {#if compact}
+          <div class="mt-1 flex flex-wrap gap-1">{@render priority(item)}{@render labels(item)}</div>
+        {/if}
+      {/snippet}
+      {#snippet procedure(item)}
+        <a
+          href={casePath(item, true)} data-testid={`test-case-steps-${item.id}`}
+          onclick={event => rememberPosition(item, event)}
+          class="steps-chip inline-flex items-center gap-2 rounded px-2 py-1 text-xs whitespace-nowrap"
+        >
+          {item.format === 'bdd' ? t('testing.scenario') : t('testing.steps')}
+          <kbd
+            data-testid={`test-case-steps-shortcut-${item.id}`}
+            class="rounded border px-1 text-xs" class:shortcut-active={stepsShortcutMode}
+          >{stepsShortcutMode ? shortcutById.get(item.id) : 'S'}</kbd>
+        </a>
+      {/snippet}
+    </DataTable>
     {#if hasMoreTestCases || hiddenTestCaseCount > 0}
       <div class="flex justify-center py-6">
-        <Button
-          variant="default"
-          size="small"
-          disabled={loadingMoreTestCases}
-          onclick={showMoreTestCases}
-        >
-          {loadingMoreTestCases ? t('common.loadingMore') : t('common.loadMore')}
-        </Button>
+        <Button size="small" loading={loadingMoreTestCases} onclick={showMoreTestCases}>{t('common.loadMore')}</Button>
       </div>
     {/if}
-  </div>
-  </div>
+  {/if}
 </div>
+
+{#if movingCase}
+  <Modal isOpen maxWidth="max-w-md" onclose={() => movingCase = null}
+    onSubmit={() => moveCase(movingCase.id, moveTarget)} submitDisabled={!moveTarget}>
+    <ModalHeader title={t('common.move')} subtitle={movingCase.title} />
+    <div class="p-6">
+      <FormField label={t('testCase.folder')} required>
+        <Select id="test-case-move-folder" bind:value={moveTarget} searchable options={moveOptions} dataTestid="test-case-move-folder" />
+      </FormField>
+    </div>
+    <DialogFooter
+      cancelLabel={t('common.cancel')} confirmLabel={t('common.move')} disabled={!moveTarget}
+      onCancel={() => movingCase = null} onConfirm={() => moveCase(movingCase.id, moveTarget)}
+      confirmTestid="test-case-move-confirm"
+    />
+  </Modal>
+{/if}
 
 <!-- Steps shortcut mode indicator -->
 {#if stepsShortcutMode}
@@ -1206,7 +892,7 @@
         />
       </FormField>
       <FormField label={t('testing.parentFolderOptional')} helper={t('testing.subfoldersNestingNote')}>
-        <Select bind:value={folderFormData.parent_id} size="small" options={[{ value: '', label: t('testing.topLevelFolder') }, ...rootFolderOptions.map(option => ({ value: option.id, label: option.name, disabled: editingFolder && option.id === editingFolder.id }))]} />
+        <Select bind:value={folderFormData.parent_id} size="small" options={[{ value: '', label: t('testing.topLevelFolder') }, ...derivedFolderTree.map(option => ({ value: option.id, label: option.name, disabled: editingFolder && option.id === editingFolder.id }))]} />
       </FormField>
       <FormField label={t('common.description')}>
         <Textarea
@@ -1546,35 +1232,15 @@
 </Modal>
 
 <style>
-  .folder-btn {
+  kbd {
     color: var(--ds-text-subtle);
+    background: var(--ds-surface);
+    border-color: var(--ds-border);
   }
-
-  .folder-btn:hover:not(.active) {
-    background: var(--ds-background-neutral-hovered);
-    color: var(--ds-text);
-  }
-
-  .folder-btn.active {
-    background: var(--ds-background-selected);
-    color: var(--ds-text);
-    font-weight: var(--ds-weight-medium);
-  }
-
-  .folder-action-edit {
-    color: var(--ds-icon-subtle);
-  }
-
-  .folder-action-edit:hover {
-    color: var(--ds-interactive);
-  }
-
-  .folder-action-danger {
-    color: var(--ds-icon-subtle);
-  }
-
-  .folder-action-danger:hover {
-    color: var(--ds-danger);
+  kbd.shortcut-active {
+    color: var(--ds-text-inverse);
+    background: var(--ds-interactive);
+    border-color: var(--ds-interactive);
   }
 
   .steps-chip {
