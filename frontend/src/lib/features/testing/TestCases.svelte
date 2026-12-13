@@ -1,5 +1,6 @@
 <script>
   import { getContext, onMount, untrack } from 'svelte';
+  import { createAttachmentKey } from 'svelte/attachments';
   import IconFolder from '@tabler/icons-svelte-runes/icons/folder';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -37,6 +38,8 @@
   import DialogFooter from '../../dialogs/DialogFooter.svelte';
   import PageHeader from '../../layout/PageHeader.svelte';
   import { draggable } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
+  import { setCustomNativeDragPreview } from '@atlaskit/pragmatic-drag-and-drop/element/set-custom-native-drag-preview';
+  import { pointerOutsideOfPreview } from '@atlaskit/pragmatic-drag-and-drop/element/pointer-outside-of-preview';
   import { toHotkeyString, getShortcutDisplay, matchesShortcut, isTypingInField } from '../../utils/keyboardShortcuts.js';
   import { currentRoute, navigate, updateQueryParams } from '../../router.js';
   import { t } from '../../stores/i18n.svelte.js';
@@ -675,13 +678,31 @@
     scrollRoot?.element?.scrollTo({ top: position.top, behavior: 'instant' });
   }
 
-  function dragCase(element, item) {
-    return {
-      destroy: draggable({
-        element,
-        getInitialData: () => ({ type: 'test-case', id: item.id, folderId: item.folder_id, workspaceId })
-      })
+  const dragAttachment = createAttachmentKey();
+
+  function caseRowAttrs(item) {
+    const attrs = {
+      'data-testid': `test-case-row-${item.id}`,
+      'data-test-case-id': item.id
     };
+    if (!canManageTests) return attrs;
+    attrs[dragAttachment] = element => draggable({
+      element,
+      getInitialData: () => ({ type: 'test-case', id: item.id, folderId: item.folder_id, workspaceId }),
+      onGenerateDragPreview: ({ nativeSetDragImage }) => {
+        setCustomNativeDragPreview({
+          nativeSetDragImage,
+          getOffset: pointerOutsideOfPreview({ x: '12px', y: '8px' }),
+          render: ({ container }) => {
+            container.className = 'max-w-xs truncate rounded-lg border border-ds-border bg-ds-surface-raised px-3 py-2 text-sm text-ds-text shadow-md';
+            container.textContent = item.title;
+          }
+        });
+      },
+      onDragStart: () => element.setAttribute('data-dragging', ''),
+      onDrop: () => element.removeAttribute('data-dragging')
+    });
+    return attrs;
   }
 
   async function moveCase(id, folderId) {
@@ -742,7 +763,7 @@
   </div>
 {/snippet}
 
-<div class="min-h-full p-4 sm:p-6 bg-ds-surface" bind:clientWidth={contentWidth}>
+<div class="test-cases min-h-full p-4 sm:p-6 bg-ds-surface" bind:clientWidth={contentWidth}>
   <PageHeader
     title={t('testing.testCases')}
     subtitle={getFolderPath(selectedFolder, $testFolders) || (selectedFolder ? t('testing.selectedFolder') : t('testing.allTests'))}
@@ -797,18 +818,19 @@
       actionItems={canManageTests ? buildTestCaseActions : null}
       actionLabel={t('testing.testCaseActions')}
       actionTriggerTestid={item => `test-case-actions-${item.id}`}
-      rowAttrs={item => ({ 'data-testid': `test-case-row-${item.id}`, 'data-test-case-id': item.id })}
+      rowAttrs={caseRowAttrs}
     >
       {#snippet drag(item)}
-        <span class="flex cursor-grab justify-center text-ds-text-subtlest active:cursor-grabbing"
-          data-testid={`test-case-drag-${item.id}`} use:dragCase={item}>
-          <IconGripVertical size={16} />
+        <span class="-mx-2 -my-2.5 flex min-h-12 cursor-grab select-none items-center justify-center text-ds-text-subtle active:cursor-grabbing"
+          data-testid={`test-case-drag-${item.id}`}>
+          <IconGripVertical size={16} class="pointer-events-none" />
         </span>
       {/snippet}
       {#snippet caseTitle(item)}
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <a
             href={casePath(item)} data-testid={`test-case-title-${item.id}`} use:restorePosition={item.id}
+            draggable={canManageTests ? 'false' : undefined}
             onclick={event => rememberPosition(item, event)}
             class="font-medium text-ds-text hover:underline [overflow-wrap:anywhere]"
             class:line-through={item.status === 'inactive'}
@@ -1232,6 +1254,14 @@
 </Modal>
 
 <style>
+  .test-cases :global(tbody:has(tr[data-dragging])) {
+    pointer-events: none;
+  }
+
+  .test-cases :global(tr[data-dragging]) {
+    opacity: 0.5;
+  }
+
   kbd {
     color: var(--ds-text-subtle);
     background: var(--ds-surface);

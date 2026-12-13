@@ -72,6 +72,7 @@
   );
   const activeTestNavId = $derived.by(() => getActiveTestNavId($currentRoute));
   const isSettingsView = $derived(SETTINGS_VIEWS.includes($currentRoute.view));
+  const isPagesView = $derived(['workspace-pages', 'workspace-pages-archived'].includes($currentRoute.view));
   // Collection-scoped views filtered by the scope's enabled-views setting.
   const visibleWorkspaceViews = $derived.by(() => {
     const enabled = new Set(viewSettingsStore.enabledViewIds(workspaceId, currentCollectionId));
@@ -456,13 +457,12 @@
 {/snippet}
 
 {#snippet drilldownSidebarHeader()}
-  <div class="px-4 pb-3">
+  <div class="flex pb-1 {isPagesView ? 'px-1' : 'px-4'}">
     <BackButton
       href={`/workspaces/${workspaceId}`}
       label={t('workspaceSettings.backToWorkspace')}
-      size="small"
       testid="workspace-back-link"
-      class="mt-0.5"
+      class="w-full rounded-lg px-3 py-2 hover:bg-ds-background-neutral-hovered [&>svg]:shrink-0 {isPagesView ? 'gap-3' : ''}"
     />
   </div>
 {/snippet}
@@ -582,7 +582,7 @@
   >
     <WorkspaceAdminNav {workspaceId} />
   </ScrollableSidebar>
-{:else if $currentRoute.view === 'workspace-pages' || $currentRoute.view === 'workspace-pages-archived'}
+{:else if isPagesView}
   <!-- Pages drilldown uses the page tree beneath its back link. -->
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r flex flex-col py-4"
