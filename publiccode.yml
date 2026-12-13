@@ -50,7 +50,7 @@ description:
       - Test management, time tracking, knowledge base and asset register
       - Jira importer and GitHub, GitLab, Gitea and Forgejo integrations
     screenshots:
-      - .github/assets/screenshots/hero-board-framed.webp
+      - .github/assets/screenshots/hero-board-2x.webp
       - .github/assets/screenshots/hero-dashboard.webp
 
 legal:
