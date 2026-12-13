@@ -19,8 +19,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-board-framed.webp">
-    <img src=".github/assets/screenshots/hero-board-framed-dark.webp" alt="A Windshift board showing work moving from open to in progress and done" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-board-2x.webp">
+    <img src=".github/assets/screenshots/hero-board-2x-dark.webp" alt="Cloud Infrastructure board with Open, In Progress, and Done columns. Each card shows priority, due date, and assignee." width="100%">
   </picture>
 </p>
 
@@ -106,7 +106,7 @@ It ships as a single Go binary with the Svelte frontend built in, SQLite by defa
 
 **Internationalization**
 
-- Fourteen built-in languages: English, Deutsch, Español, Français, Italiano, Nederlands, Polski, Português (Brasil), العربية, فارسی, Русский, Українська, 简体中文, and 한국어, with right-to-left support for Arabic and Persian.
+- Fifteen built-in languages: English, Deutsch, Español, Français, Italiano, Nederlands, Polski, Português (Brasil), العربية, فارسی, Русский, Українська, 简体中文, 日本語, and 한국어, with right-to-left support for Arabic and Persian.
 
 </details>
 
@@ -155,8 +155,8 @@ Booking and worklog corrections require `time:write`. Item edits, watch changes,
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-backlog-framed.webp">
-    <img src=".github/assets/screenshots/hero-backlog-framed-dark.webp" alt="Backlog grouped into sprints, with items ready to schedule" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-backlog-2x.webp">
+    <img src=".github/assets/screenshots/hero-backlog-2x-dark.webp" alt="Backlog split between the active Sprint 14 and the planned Sprint 15" width="100%">
   </picture>
 </p>
 
@@ -164,8 +164,8 @@ Booking and worklog corrections require `time:write`. Item edits, watch changes,
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-tree-framed.webp">
-    <img src=".github/assets/screenshots/hero-tree-framed-dark.webp" alt="Hierarchy tree view showing epics, stories, and sub-tasks" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-tree-2x.webp">
+    <img src=".github/assets/screenshots/hero-tree-2x-dark.webp" alt="The Regional failover epic expanded to show a routing story and its three subtasks" width="100%">
   </picture>
 </p>
 
@@ -173,8 +173,8 @@ Booking and worklog corrections require `time:write`. Item edits, watch changes,
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-roadmap-framed.webp">
-    <img src=".github/assets/screenshots/hero-roadmap-framed-dark.webp" alt="Roadmap timeline with bars spanning start and due dates" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-roadmap-2x.webp">
+    <img src=".github/assets/screenshots/hero-roadmap-2x-dark.webp" alt="Roadmap showing when regional failover, traffic monitoring, and certificate rotation work overlaps" width="100%">
   </picture>
 </p>
 
@@ -182,8 +182,8 @@ Booking and worklog corrections require `time:write`. Item edits, watch changes,
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-milestone-framed.webp">
-    <img src=".github/assets/screenshots/hero-milestone-framed-dark.webp" alt="Milestone detail with completion progress and work items" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-milestone-2x.webp">
+    <img src=".github/assets/screenshots/hero-milestone-2x-dark.webp" alt="Edge Platform 2.0 milestone with a progress chart and work items grouped by status" width="100%">
   </picture>
 </p>
 
@@ -191,8 +191,8 @@ Booking and worklog corrections require `time:write`. Item edits, watch changes,
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-item-detail-framed.webp">
-    <img src=".github/assets/screenshots/hero-item-detail-framed-dark.webp" alt="Work item with rich description, fields, and discussion" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-item-detail-2x.webp">
+    <img src=".github/assets/screenshots/hero-item-detail-2x-dark.webp" alt="Regional failover work item with acceptance criteria, scheduling details, and a discussion of the first staging run" width="100%">
   </picture>
 </p>
 
@@ -200,21 +200,21 @@ Booking and worklog corrections require `time:write`. Item edits, watch changes,
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-test-run-framed.webp">
-    <img src=".github/assets/screenshots/hero-test-run-framed-dark.webp" alt="Test run with per-case results and success rate" width="100%">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-test-run-2x.webp">
+    <img src=".github/assets/screenshots/hero-test-run-2x-dark.webp" alt="Regression run with three passing tests and one failure during certificate rotation" width="100%">
   </picture>
 </p>
 
 ## Language support
 
-<p align="center"><strong>Available in many languages · Beschikbaar in het Nederlands · Disponibile in molte lingue · Dostępne w wielu językach · متوفر بالعديد من اللغات · 支持多种语言<br>Доступно на многих языках · Доступно багатьма мовами · 다양한 언어로 사용 가능</strong></p>
+<p align="center"><strong>Available in many languages · Beschikbaar in het Nederlands · Disponibile in molte lingue · Dostępne w wielu językach · متوفر بالعديد من اللغات · 支持多种语言<br>Доступно на многих языках · Доступно багатьма мовами · 多言語に対応 · 다양한 언어로 사용 가능</strong></p>
 
-Windshift ships with fourteen built-in languages: English, Deutsch, Español, Français, Italiano, Nederlands, Polski, Português (Brasil), العربية, فارسی, Русский, Українська, 简体中文, and 한국어, including right-to-left support for Arabic and Persian.
+Windshift ships with fifteen built-in languages: English, Deutsch, Español, Français, Italiano, Nederlands, Polski, Português (Brasil), العربية, فارسی, Русский, Українська, 简体中文, 日本語, and 한국어, including right-to-left support for Arabic and Persian.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-rtl-ar-framed.webp">
-    <img src=".github/assets/screenshots/hero-rtl-ar-framed-dark.webp" alt="A Windshift work item rendered in Arabic, showing the fully mirrored right-to-left interface">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/hero-rtl-ar-2x.webp">
+    <img src=".github/assets/screenshots/hero-rtl-ar-2x-dark.webp" alt="Arabic work item about a weekly notification summary, with right-to-left text and the details panel on the left" width="100%">
   </picture>
 </p>
 

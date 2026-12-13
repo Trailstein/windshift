@@ -104,6 +104,7 @@ export default {
     showingAllCases: 'Wyświetlanie wszystkich przypadków testowych',
     selectedFolder: 'Wybrany folder',
     allTests: 'Wszystkie testy',
+    folders: 'Foldery',
     addFolder: 'Dodaj folder',
     editFolder: 'Edytuj folder',
     expandFolder: 'Rozwiń folder',
@@ -118,7 +119,7 @@ export default {
       'Opisz warunki, które muszą być spełnione przed uruchomieniem tego przypadku testowego...',
     testCaseStepsInfo:
       'Po utworzeniu tego przypadku testowego możesz dodać poszczególne kroki testowe z konkretnymi działaniami, danymi i oczekiwanymi wynikami dla precyzyjnego wykonania testu.',
-    pressToOpenSteps: 'Naciśnij podświetlony klawisz, aby otworzyć kroki',
+    pressToOpenSteps: 'Wpisz wyróżniony kod, aby otworzyć kroki lub scenariusz',
     // Zarządzanie etykietami
     manageLabels: 'Zarządzaj etykietami',
     clickLabelsToAssign: 'Klikaj etykiety, aby przypisać je do tego przypadku testowego lub je usunąć',

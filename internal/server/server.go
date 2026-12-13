@@ -1370,9 +1370,6 @@ func (s *Server) initialize() error {
 		repository.NewItemRepository(s.db),
 	)
 	scmSyncService.SetApprovalService(approvalService)
-	// Outbound "@agent" PR-comment continuation trigger (WI-426): the sync poller
-	// hands detected comments to the binding service to continue the PR. Nil-safe
-	// when the coding-agent harness is disabled (bindingSvc may be nil).
 	if bindingSvc != nil {
 		scmSyncService.SetContinuationStarter(bindingSvc)
 	}
@@ -2285,7 +2282,7 @@ func (s *Server) initialize() error {
 			// static entry points have stable filenames whose contents can change
 			// between builds, so force revalidation.
 			immutableAssets := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				w.Header().Set("Cache-Control", HashedAssetCacheControl(distFS, r.URL.Path))
 				fileServer.ServeHTTP(w, r)
 			})
 			revalidatingAssets := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

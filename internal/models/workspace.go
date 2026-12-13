@@ -36,6 +36,7 @@ type Workspace struct {
 	// and Administrator role holders instead of the open-workspace Everyone
 	// fallback.
 	RestrictAssigneesToMembers bool      `json:"restrict_assignees_to_members"`
+	AgentPRTriggerToken        string    `json:"-"`
 	CreatedAt                  time.Time `json:"created_at"`
 	UpdatedAt                  time.Time `json:"updated_at"`
 	// Joined fields for API responses
@@ -44,6 +45,13 @@ type Workspace struct {
 	OwnerName             string `json:"owner_name,omitempty"` // Name of workspace owner for API responses
 	ConfigurationSetID    *int64 `json:"configuration_set_id,omitempty"`
 	TimeProjectCategories []int  `json:"time_project_categories,omitempty"` // Restricted time project categories for this workspace
+}
+
+func (w Workspace) EffectiveAgentPRTriggerToken() string {
+	if w.AgentPRTriggerToken == "" {
+		return DefaultAgentTriggerToken
+	}
+	return w.AgentPRTriggerToken
 }
 
 // WorkspaceTemplateSummary is the picker-facing summary of a workspace marked

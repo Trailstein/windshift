@@ -20,8 +20,10 @@
   import DataTable from '../../components/DataTable.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import TestManagementHeader from './TestManagementHeader.svelte';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
 
   let { workspaceId = null } = $props();
+  const styles = useGradientStyles();
 
   const testSets = writable([]);
   const testTemplates = writable([]);
@@ -213,7 +215,7 @@
 
 </script>
 
-<div class="min-h-screen flex flex-col p-6" style="background-color: var(--ds-surface);">
+<div class="min-h-full flex flex-col p-4 sm:p-6" data-testid="test-templates">
   <TestManagementHeader
     {workspaceId}
     title={t('testing.testRunTemplates')}
@@ -275,6 +277,8 @@
   <div class="flex-1">
     <DataTable
       columns={templateColumns}
+      class="rounded-xl border shadow-sm"
+      style={styles.tableStyle()}
       data={filteredTemplates}
       keyField="id"
       actionItems={templateActions}

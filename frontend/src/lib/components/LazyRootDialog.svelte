@@ -3,7 +3,9 @@
   import Button from './Button.svelte';
   import ModalBackdrop from './ModalBackdrop.svelte';
   import Spinner from './Spinner.svelte';
+  import StateDisplay from './StateDisplay.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { isBrowserOffline, loadRootChunk, reloadPage } from '../utils/lazyLoadRecovery.js';
 
   let {
     loader,
@@ -11,12 +13,7 @@
     label = 'dialog',
     isOpen = $bindable(false),
   } = $props();
-  let retryVersion = $state(0);
-
-  const loadPromise = $derived.by(() => {
-    retryVersion;
-    return loader();
-  });
+  const loadPromise = $derived.by(() => loadRootChunk(loader));
 </script>
 
 {#await loadPromise}
@@ -44,13 +41,7 @@
   {@const Component = loadedModule.default}
   <Component {...componentProps} bind:isOpen />
 {:catch}
-  <ModalBackdrop
-    show={true}
-    opacity={0.4}
-    closeOnClick={false}
-    closeOnEscape={false}
-    ariaLabelledBy="{dialogId}-error"
-  >
+  <ModalBackdrop show={true} opacity={0.4} closeOnClick={false} closeOnEscape={false}>
     <div
       class="mx-2 max-w-sm rounded-lg px-6 py-5 text-center"
       style="background-color: var(--ds-surface-raised); color: var(--ds-text); box-shadow: var(--ds-shadow-raised);"
@@ -58,19 +49,23 @@
       data-testid="root-dialog-error"
       data-root-label={label}
     >
-      <h1 id="{dialogId}-error" class="mb-2 text-lg font-medium">
-        {t('errors.failedToLoad')}
-      </h1>
-      <p class="mb-4 text-sm" style="color: var(--ds-text-subtle);">
-        {t('errors.NETWORK_ERROR')}
-      </p>
-      <!-- shortcut-guard-exempt: retrying a failed lazy import is a recovery action, not a form submission. -->
-      <Button
-        variant="primary"
-        size="large"
-        dataTestid="root-dialog-retry"
-        onclick={() => retryVersion++}
-      >{t('common.retry')}</Button>
+      <StateDisplay
+        type="error"
+        title={t('errors.failedToLoad')}
+        message={isBrowserOffline() ? t('errors.NETWORK_ERROR') : t('errors.loadFailedReloadHint')}
+      >
+        {#snippet action()}
+          <!-- shortcut-guard-exempt: reloading after a failed chunk load is a recovery action, not a form submission. -->
+          <Button
+            variant="primary"
+            size="large"
+            dataTestid="root-dialog-reload"
+            onclick={reloadPage}
+          >
+            {t('common.reload')}
+          </Button>
+        {/snippet}
+      </StateDisplay>
     </div>
   </ModalBackdrop>
 {/await}

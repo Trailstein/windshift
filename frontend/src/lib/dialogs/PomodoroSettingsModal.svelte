@@ -1,5 +1,6 @@
 <script>
   const dialogId = $props.id();
+  import { untrack } from 'svelte';
   import Clock from '@lucide/svelte/icons/clock';
   import FileText from '@lucide/svelte/icons/file-text';
   import Play from '@lucide/svelte/icons/play';
@@ -53,9 +54,7 @@
   ]);
 
   $effect(() => {
-    if (show && !loaded && !loading) {
-      load();
-    }
+    if (show && !loaded && !untrack(() => loading)) void load();
   });
 
   $effect(() => {
@@ -132,7 +131,7 @@
   }
 
   async function save() {
-    if (saving || loading) return;
+    if (saving || loading || !loaded) return;
     saving = true;
     error = '';
     status = '';
@@ -258,7 +257,7 @@
 
     <div class="flex justify-end gap-3 border-t px-6 py-4" style="border-color: var(--ds-border);">
       <Button variant="default" size="small" onclick={close}>{t('time.pomodoro.cancel')}</Button>
-      <Button variant="primary" size="small" onclick={save} loading={saving} disabled={loading}>{t('time.pomodoro.saveSettings')}</Button>
+      <Button variant="primary" size="small" onclick={save} loading={saving} disabled={!loaded || loading}>{t('time.pomodoro.saveSettings')}</Button>
     </div>
   </div>
 </ModalBackdrop>

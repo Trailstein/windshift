@@ -922,6 +922,13 @@ export default {
     },
   },
   "workspaceAgents": {
+    "prCommand": {
+      "example": "在关联的 PR 下评论“{command} 修复测试”，即可请负责该 PR 的代理继续工作。",
+      "edit": "编辑工作区 PR 命令",
+      "label": "工作区 PR 命令",
+      "help": "适用于此工作区中的所有编码代理。以 /、! 或 @ 开头，后跟最多 32 个字母、数字、连字符或下划线。",
+      "mention": "以 @ 开头的命令可能会通知 Git 平台上无关的用户。"
+    },
     "availability": {
       "archived": "已归档",
       "draft": "草稿",

@@ -1,3 +1,5 @@
+import { MAIN_APP_TEST_VIEWS } from '../pages/mainAppRoutes.js';
+
 /**
  * Which appearance the shell paints on the stationary background pane for a
  * route view.
@@ -17,6 +19,8 @@
 
 /** @type {PaneAppearance} */
 const WORKSPACE = { source: 'workspace' };
+/** @type {PaneAppearance} */
+const WORKSPACE_BACKGROUND = { source: 'workspace', contextVars: false };
 /** @type {PaneAppearance} */
 const WORKSPACE_NO_DOTS = { source: 'workspace', dotGrid: false };
 /** @type {PaneAppearance} */
@@ -43,6 +47,8 @@ const VIEW_APPEARANCE = {
   'workspace-board-config': WORKSPACE_NO_DOTS,
   'collection-board-config': WORKSPACE_NO_DOTS,
   'workspace-queue': WORKSPACE,
+  ...Object.fromEntries(Array.from(MAIN_APP_TEST_VIEWS, (view) => [view, WORKSPACE_BACKGROUND])),
+  'test-cases': WORKSPACE,
   'workspace-look-and-feel': WORKSPACE_PLAIN,
   homepage: DASHBOARD,
 };

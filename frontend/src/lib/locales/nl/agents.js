@@ -2,6 +2,13 @@
 
 export default {
   workspaceAgents: {
+    prCommand: {
+      example: 'Plaats de reactie ‘{command} herstel de tests’ op een gekoppelde PR om de verantwoordelijke agent verder te laten werken.',
+      edit: 'PR-opdracht voor de werkruimte bewerken',
+      label: 'PR-opdracht voor de werkruimte',
+      help: 'Geldt voor alle programmeeragenten in deze werkruimte. Begin met /, ! of @, gevolgd door maximaal 32 letters, cijfers, koppeltekens of onderstrepingstekens.',
+      mention: 'Een opdracht met @ kan een andere gebruiker op het Git-platform een melding sturen.',
+    },
     availability: {
       ready: 'Gereed',
       offline: 'Offline · werk in wachtrij',

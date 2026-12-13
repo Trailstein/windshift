@@ -236,6 +236,7 @@ export default {
     "failedToSave": "ذخیره نشد",
     "failedToDelete": "حذف نشد",
     "failedToLoad": "بارگیری نشد",
+    "loadFailedReloadHint": "احتمالاً نسخه تازه‌ای منتشر شده است. برای ادامه صفحه را دوباره بارگذاری کنید.",
     "failedToUpdate": "به روز رسانی انجام نشد"
   },
   "validation": {

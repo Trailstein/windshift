@@ -9,6 +9,7 @@
   import StateDisplay from '../components/StateDisplay.svelte';
   import EmailVerificationBanner from '../features/notifications/EmailVerificationBanner.svelte';
   import CollectionNavigation from '../features/collections/CollectionNavigation.svelte';
+  import { TEST_CASE_NAVIGATION } from '../features/testing/testCaseNavigation.js';
   import MainSidebar from '../layout/MainSidebar.svelte';
   import SidebarResizeHandle from '../layout/SidebarResizeHandle.svelte';
   import { paneAppearanceForView } from '../layout/viewAppearance.js';
@@ -101,6 +102,8 @@
   let createModalParentContext = $state(null);
   let showEmailVerificationBanner = $state(false);
   let mobileWorkspaceNavOpen = $state(false);
+  const testCaseNavigation = $state({ folders: null, position: null });
+  setContext(TEST_CASE_NAVIGATION, testCaseNavigation);
   let mainScrollElement = $state(null);
   setContext(VIRTUAL_SCROLL_CONTEXT, {
     get element() { return mainScrollElement; },
@@ -432,6 +435,10 @@
   let previousRoutePath = $state(null);
   $effect(() => {
     const routePath = $currentRoute.path;
+    mobileWorkspaceNavOpen = false;
+    if (!['test-cases', 'test-case-detail', 'test-steps'].includes($currentRoute.view)) {
+      testCaseNavigation.position = null;
+    }
     if (previousRoutePath !== null && previousRoutePath !== routePath) {
       closeAllSidebarSurfaces();
     }
@@ -525,11 +532,12 @@
           variant="default"
           size="small"
           icon={Menu}
-          title={mobileWorkspaceNavOpen ? 'Close workspace navigation' : 'Open workspace navigation'}
+          title={mobileWorkspaceNavOpen ? t('aria.closeWorkspaceNavigation') : t('aria.mainNavigation')}
+          ariaExpanded={mobileWorkspaceNavOpen}
           dataTestid="mobile-workspace-nav-trigger"
           onclick={() => mobileWorkspaceNavOpen = !mobileWorkspaceNavOpen}
         >
-          Workspace
+          {MAIN_APP_TEST_VIEWS.has($currentRoute.view) ? t('commandPalette.commands.tests.label') : t('common.workspace')}
         </Button>
         {#if mobileWorkspaceNavOpen}
           <button
@@ -782,14 +790,17 @@
     .workspace-context-nav {
       position: fixed;
       z-index: 45;
-      top: 3rem;
+      top: 6.5rem;
+      height: auto;
       bottom: 0;
       left: 4rem;
+      visibility: hidden;
       transform: translateX(-100%);
       transition: transform var(--duration-normal, 200ms) var(--ease-smooth, ease);
     }
 
     .workspace-context-nav.mobile-open {
+      visibility: visible;
       transform: translateX(0);
     }
 

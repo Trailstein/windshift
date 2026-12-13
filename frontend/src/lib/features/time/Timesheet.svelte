@@ -5,6 +5,7 @@
   import X from '@lucide/svelte/icons/x';
   import { time } from '../../api/time.js';
   import { timeEntryStore } from '../../stores/timeEntryStore.svelte.js';
+  import { surfaceError } from '../../stores/toasts.svelte.js';
   import { BasePicker } from '../../pickers';
   import Button from '../../components/Button.svelte';
   import Checkbox from '../../components/Checkbox.svelte';
@@ -43,6 +44,8 @@
   let weekWorklogs = $state([]);
   let prevWeekWorklogs = $state([]);
   let loading = $state(false);
+  let weekGeneration = 0;
+  let saving = $state(false);
   let currentWeekStart = $state(/** @type {string | null} */ (null));
   let pinnedProjectIds = $state(loadPinnedProjects());
   let showWeekends = $state(loadShowWeekends());
@@ -223,7 +226,9 @@
       }
       const row = rowMap.get(key);
       for (const [dateKey, minutes] of worklogDaySplits.get(wl.id)) {
-        row.days.set(dateKey, (row.days.get(dateKey) || 0) + minutes);
+        if (fullWeekDays.includes(dateKey)) {
+          row.days.set(dateKey, (row.days.get(dateKey) || 0) + minutes);
+        }
       }
     }
 
@@ -289,6 +294,7 @@
   // Load week data (always full Mon-Sun + previous week for visibility rules)
   async function loadWeekWorklogs() {
     if (fullWeekDays.length === 0 || !prevWeekStart) return;
+    const generation = ++weekGeneration;
     loading = true;
     try {
       const prevEnd = addDaysToKey(prevWeekStart, 6);
@@ -297,14 +303,16 @@
         time.worklogs.getAll({ date_from: fullWeekDays[0], date_to: fullWeekDays[6], timezone: reportTimezone }),
         time.worklogs.getAll({ date_from: prevWeekStart, date_to: prevEnd, timezone: reportTimezone }),
       ]);
+      if (generation !== weekGeneration) return;
       weekWorklogs = current || [];
       prevWeekWorklogs = prev || [];
     } catch (err) {
+      if (generation !== weekGeneration) return;
       console.error('Failed to load week worklogs:', err);
       weekWorklogs = [];
       prevWeekWorklogs = [];
     } finally {
-      loading = false;
+      if (generation === weekGeneration) loading = false;
     }
   }
 
@@ -328,21 +336,22 @@
   }
 
   async function handleModalSave(event) {
+    if (saving) return;
+    saving = true;
     try {
-      const data = event.detail;
-      await time.worklogs.create(data);
-      await loadWeekWorklogs();
+      await time.worklogs.create(event.detail);
     } catch (error) {
-      console.error('Failed to save worklog:', error);
+      surfaceError(error, { context: 'saveWorklog' });
+      return;
     } finally {
-      showModal = false;
-      modalProjectId = null;
-      modalItemId = null;
-      modalDate = null;
+      saving = false;
     }
+    handleModalCancel();
+    await loadWeekWorklogs();
   }
 
   function handleModalCancel() {
+    if (saving) return;
     showModal = false;
     modalProjectId = null;
     modalItemId = null;
@@ -538,6 +547,7 @@
     defaultItemId={modalItemId}
     defaultDate={modalDate}
     defaultStartTime={getCurrentTime()}
+    {saving}
     {projects}
     {customers}
     {workItems}

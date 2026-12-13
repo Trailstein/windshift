@@ -261,6 +261,7 @@ export default {
     // Network errors
     NETWORK_ERROR: 'خطأ في الشبكة. يرجى التحقق من اتصالك.',
     TIMEOUT: 'انتهت مهلة الطلب. يرجى المحاولة مرة أخرى.',
+    loadFailedReloadHint: 'ربما تم نشر إصدار جديد. أعد تحميل الصفحة للمتابعة.',
 
     // Generic
     UNKNOWN: 'حدث خطأ غير معروف.',

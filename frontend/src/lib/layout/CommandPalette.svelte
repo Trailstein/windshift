@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { createCombobox, melt } from '@melt-ui/svelte';
   import { homepage, search } from '../api/misc.js';
   import { contextCommands } from '../utils/contextCommands.js';
@@ -293,9 +294,7 @@
   let searchInputRef = $state(null);
 
   $effect(() => {
-    if (isOpen) {
-      loadData();
-    }
+    if (isOpen) void untrack(loadData);
   });
 
   $effect(() => {

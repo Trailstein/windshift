@@ -30,8 +30,10 @@
   import DescriptionText from '../../components/DescriptionText.svelte';
   import { formatDateSimple } from '../../utils/dateFormatter.js';
   import TestManagementHeader from './TestManagementHeader.svelte';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
 
   let { workspaceId = null, testSetId = null } = $props();
+  const styles = useGradientStyles();
 
   // Set mutations require test.manage; starting a run creates one, which
   // requires test.execute (both denied server-side with 404 otherwise).
@@ -243,7 +245,7 @@
   }
 </script>
 
-<div class="min-h-screen flex flex-col p-6" style="background-color: var(--ds-surface);">
+<div class="min-h-full flex flex-col p-4 sm:p-6" data-testid="test-sets">
   <TestManagementHeader
     {workspaceId}
     title={t('testing.testPlans')}
@@ -398,6 +400,8 @@
   <div class="flex-1">
     <DataTable
       columns={testSetColumns}
+      class="rounded-xl border shadow-sm"
+      style={styles.tableStyle()}
       data={filteredTestSets}
       keyField="id"
       actionItems={testSetActions}

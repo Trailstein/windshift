@@ -18,6 +18,7 @@
   import PageHeader from '../../layout/PageHeader.svelte';
   import SectionHeader from '../../layout/SectionHeader.svelte';
   import { t } from '../../stores/i18n.svelte.js';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
 
   let template = $state(null);
@@ -29,6 +30,7 @@
   let editDescription = $state('');
 
   let workspaceId = $derived($currentRoute.params.id);
+  const appearance = useGradientStyles();
   let templateId = $derived($currentRoute.params.templateId);
 
   function testPath(suffix = '') {
@@ -172,13 +174,13 @@
   }
 </script>
 
-<div class="min-h-screen flex flex-col p-6" style="background-color: var(--ds-surface);">
-  <div class="flex-1">
+<div class="min-h-full p-4 sm:p-6" data-testid="test-template-detail">
+  <Card rounded="xl" padding="none" class="p-4 sm:p-6" glass={appearance.hasCustomBackground}>
     {#if loading}
       <StateDisplay type="loading" message={t('common.loading')} size="lg" />
     {:else if template}
       <!-- Header -->
-      <BackButton onclick={goBack} label={t('testing.testRunTemplates')} class="mb-4" />
+      <BackButton onclick={goBack} label={t('testing.testRunTemplates')} testid="test-template-detail-back" class="mb-4" />
       {#if editMode}
         <div class="flex items-center justify-between gap-4 mb-8">
           <div class="flex-1 max-w-2xl">
@@ -407,5 +409,5 @@
         {/snippet}
       </EmptyState>
     {/if}
-  </div>
+  </Card>
 </div>

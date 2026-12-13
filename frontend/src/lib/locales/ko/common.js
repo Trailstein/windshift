@@ -236,6 +236,7 @@ export default {
     "failedToSave": "저장하지 못했습니다",
     "failedToDelete": "삭제하지 못했습니다",
     "failedToLoad": "불러오지 못했습니다",
+    "loadFailedReloadHint": "새 버전이 배포되었을 수 있습니다. 계속하려면 페이지를 새로 고치세요.",
     "failedToUpdate": "수정하지 못했습니다"
   },
   "validation": {

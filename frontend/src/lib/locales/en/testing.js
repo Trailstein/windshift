@@ -104,6 +104,7 @@ export default {
     showingAllCases: 'Showing all test cases',
     selectedFolder: 'Selected folder',
     allTests: 'All Tests',
+    folders: 'Folders',
     addFolder: 'Add folder',
     editFolder: 'Edit Folder',
     expandFolder: 'Expand folder',
@@ -118,7 +119,7 @@ export default {
       'Describe the conditions that must be met before running this test case...',
     testCaseStepsInfo:
       'After creating this test case, you can add individual test steps with specific actions, data, and expected results for precise test execution.',
-    pressToOpenSteps: 'Press a highlighted key to open steps',
+    pressToOpenSteps: 'Type a highlighted code to open steps or a scenario',
     // Labels management
     manageLabels: 'Manage Labels',
     clickLabelsToAssign: 'Click labels to assign/remove them from this test case',

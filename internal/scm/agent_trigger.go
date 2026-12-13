@@ -1,54 +1,14 @@
 package scm
 
 import (
-	"regexp"
 	"strings"
 
 	"windshift/internal/models"
+	"windshift/internal/services"
 )
 
-// agentMentionRE finds the trigger token as a whole word, case-insensitively.
-// "@agentic" does not match. Markdown context and email shape are checked
-// separately so a quoted, coded, or addressed token is not a request.
-var agentMentionRE = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(models.DefaultAgentTriggerToken) + `\b`)
-
-// hasAgentTrigger reports whether body contains an agent mention that should
-// start a continuation. Fenced code (``` or ~~~, through EOF if unclosed),
-// blockquote lines, and inline code spans are ignored. The token must not be
-// an email local-part or a domain.
-func hasAgentTrigger(body string) bool {
-	visible := stripTriggerNoise(body)
-	for _, loc := range agentMentionRE.FindAllStringIndex(visible, -1) {
-		if agentMentionIsRequest(visible, loc[0], loc[1]) {
-			return true
-		}
-	}
-	return false
-}
-
-// agentMentionIsRequest reports whether the mention is a request rather than
-// an address. "@agent.example" is a domain; "please @agent." is the end of a
-// sentence.
-func agentMentionIsRequest(text string, start, end int) bool {
-	if start > 0 && isEmailPrefixByte(text[start-1]) {
-		return false
-	}
-	if end < len(text) && text[end] == '.' && end+1 < len(text) && isASCIIAlnum(text[end+1]) {
-		return false
-	}
-	return true
-}
-
-func isEmailPrefixByte(b byte) bool {
-	return isASCIIWord(b) || b == '.' || b == '+' || b == '-'
-}
-
-func isASCIIWord(b byte) bool {
-	return isASCIIAlnum(b) || b == '_'
-}
-
-func isASCIIAlnum(b byte) bool {
-	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+func hasAgentTrigger(body string, trigger services.AgentPRTrigger) bool {
+	return !strings.Contains(body, models.AgentCommentMarker) && trigger.Matches(stripTriggerNoise(body))
 }
 
 // stripTriggerNoise drops text that cannot be a request: fenced code blocks,

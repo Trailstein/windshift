@@ -96,6 +96,10 @@ func aggregateWorklogs(deps Deps) Handler {
 		if err := enforceWorklogReportRange(fromRaw, toRaw, location); err != nil {
 			return err
 		}
+		mine, err := optionalBoolQuery(r, "mine")
+		if err != nil {
+			return err
+		}
 		accessible, err := deps.TimeAccess.GetAccessibleProjects(user.ID)
 		if err != nil {
 			return internalError(err)
@@ -109,7 +113,9 @@ func aggregateWorklogs(deps Deps) Handler {
 		if err := applyWorklogFilters(r, user, &filter); err != nil {
 			return err
 		}
-		if err := scopeWorklogReader(deps, user.ID, &filter); err != nil {
+		if mine {
+			filter.ViewerID = &user.ID
+		} else if err := scopeWorklogReader(deps, user.ID, &filter); err != nil {
 			return err
 		}
 		result, err := deps.Worklogs.Aggregate(r.Context(), filter, location.String())

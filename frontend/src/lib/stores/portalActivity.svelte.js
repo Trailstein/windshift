@@ -54,17 +54,8 @@ function selectView(view) {
   showRequests = view === 'requests';
   showDrafts = view === 'drafts';
   showApprovals = view === 'approvals';
-  if (view !== 'requests') {
-    // Invalidate any in-flight detail read so leaving the view cannot
-    // restore the old selection later.
-    requestDetailLoadId += 1;
-    selectedRequest = null;
-  }
-  if (view !== 'approvals') {
-    approvalDetailLoadId += 1;
-    selectedApproval = null;
-    selectedApprovalRequest = null;
-  }
+  if (view !== 'requests') clearRequestDetail();
+  if (view !== 'approvals') clearApprovalDetail();
 }
 
 async function loadRequests() {
@@ -135,8 +126,7 @@ async function addAttachment(file) {
 }
 
 async function viewRequest(request) {
-  // A list selection supersedes any in-flight deep-link detail load.
-  requestDetailLoadId += 1;
+  clearRequestDetail();
   selectedRequest = request;
   navigate(`/portal/${context.getSlug()}?view=requests&id=${request.id}`);
   await Promise.all([loadComments(request.id), loadAttachments(request.id)]);
@@ -145,7 +135,8 @@ async function viewRequest(request) {
 async function loadAndViewRequest(requestId) {
   const slug = context.getSlug();
   if (!slug) return;
-  const loadId = ++requestDetailLoadId;
+  clearRequestDetail();
+  const loadId = requestDetailLoadId;
   try {
     let request = await portal.getRequestDetail(slug, requestId);
     if (loadId !== requestDetailLoadId) return;
@@ -192,14 +183,19 @@ async function addComment() {
   }
 }
 
-function closeRequestDetail() {
+function clearRequestDetail() {
   requestDetailLoadId += 1;
   attachmentsLoadId += 1;
   commentsLoadId += 1;
   selectedRequest = null;
+  loadingComments = false;
   comments = [];
   newComment = '';
   attachments = [];
+}
+
+function closeRequestDetail() {
+  clearRequestDetail();
   navigate(`/portal/${context.getSlug()}?view=requests`);
 }
 
@@ -209,18 +205,14 @@ function setShowRequests(value) {
     if (isAuthenticated()) void loadRequests();
   } else {
     showRequests = false;
-    requestDetailLoadId += 1;
-    selectedRequest = null;
+    clearRequestDetail();
   }
 }
 
 async function toggleRequests() {
   context.closeProfileMenu();
   if (showRequests) {
-    showRequests = false;
-    requestDetailLoadId += 1;
-    selectedRequest = null;
-    comments = [];
+    setShowRequests(false);
     navigate(`/portal/${context.getSlug()}`);
     return;
   }
@@ -301,6 +293,7 @@ async function loadApprovals() {
 async function loadAndViewApproval(approvalId, _replaceState = true) {
   const slug = context.getSlug();
   if (!slug) return;
+  if (String(selectedApproval?.id) !== String(approvalId)) clearApprovalDetail();
   const loadId = ++approvalDetailLoadId;
   loadingApprovalDetail = true;
   try {
@@ -330,6 +323,7 @@ async function loadAndViewApproval(approvalId, _replaceState = true) {
 }
 
 async function viewApproval(approval) {
+  clearApprovalDetail();
   selectedApproval = approval;
   navigate(`/portal/${context.getSlug()}?view=approvals&id=${approval.id}`);
   await loadAndViewApproval(approval.id, false);
@@ -338,18 +332,21 @@ async function viewApproval(approval) {
 async function decideApproval(decision) {
   const slug = context.getSlug();
   if (!selectedApproval || !slug) return;
+  const approvalId = selectedApproval.id;
   if (decision !== 'comment') {
     const ok = await confirm({
       message: `${decision === 'approve' ? 'Approve' : 'Reject'} this request?`,
       confirmText: decision === 'approve' ? 'Approve' : 'Reject',
     });
-    if (!ok) return;
+    if (!ok || selectedApproval?.id !== approvalId) return;
   }
   try {
     decidingApproval = true;
-    await portal.decideApproval(slug, selectedApproval.id, decision, approvalComment);
-    approvalComment = '';
-    await loadAndViewApproval(selectedApproval.id);
+    await portal.decideApproval(slug, approvalId, decision, approvalComment);
+    if (selectedApproval?.id === approvalId) {
+      approvalComment = '';
+      await loadAndViewApproval(approvalId);
+    }
     await loadApprovals();
   } catch (err) {
     console.error('Failed to decide approval:', err);
@@ -359,11 +356,16 @@ async function decideApproval(decision) {
   }
 }
 
-function closeApprovalDetail() {
+function clearApprovalDetail() {
   approvalDetailLoadId += 1;
+  loadingApprovalDetail = false;
   selectedApproval = null;
   selectedApprovalRequest = null;
   approvalComment = '';
+}
+
+function closeApprovalDetail() {
+  clearApprovalDetail();
   navigate(`/portal/${context.getSlug()}?view=approvals`);
 }
 
@@ -373,17 +375,14 @@ function setShowApprovals(value) {
     if (isAuthenticated()) void loadApprovals();
   } else {
     showApprovals = false;
-    approvalDetailLoadId += 1;
-    selectedApproval = null;
+    clearApprovalDetail();
   }
 }
 
 async function toggleApprovals() {
   context.closeProfileMenu();
   if (showApprovals) {
-    showApprovals = false;
-    approvalDetailLoadId += 1;
-    selectedApproval = null;
+    setShowApprovals(false);
     navigate(`/portal/${context.getSlug()}`);
     return;
   }
@@ -404,21 +403,13 @@ function hydrate(bootstrap) {
 
 function reset() {
   requestsLoadId++;
-  requestDetailLoadId++;
-  commentsLoadId++;
-  attachmentsLoadId++;
   draftsLoadId++;
   approvalsLoadId++;
-  approvalDetailLoadId++;
   showRequests = false;
   requests = [];
   loadingRequests = false;
-  selectedRequest = null;
-  comments = [];
-  loadingComments = false;
-  newComment = '';
+  clearRequestDetail();
   addingComment = false;
-  attachments = [];
   uploadingAttachment = false;
   showDrafts = false;
   drafts = [];
@@ -426,10 +417,7 @@ function reset() {
   showApprovals = false;
   approvals = [];
   loadingApprovals = false;
-  selectedApproval = null;
-  selectedApprovalRequest = null;
-  loadingApprovalDetail = false;
-  approvalComment = '';
+  clearApprovalDetail();
   decidingApproval = false;
 }
 
@@ -484,6 +472,7 @@ export const portalRequestsStore = {
     return portal.requestAttachmentUrl(slug, selectedRequest.id, attachmentId);
   },
   closeDetail: closeRequestDetail,
+  clearDetail: clearRequestDetail,
   toggle: toggleRequests,
   setVisible: setShowRequests,
   loadAndView: loadAndViewRequest,
@@ -550,6 +539,7 @@ export const portalApprovalsStore = {
   loadAndView: loadAndViewApproval,
   decide: decideApproval,
   closeDetail: closeApprovalDetail,
+  clearDetail: clearApprovalDetail,
   toggle: toggleApprovals,
   setVisible: setShowApprovals,
 };

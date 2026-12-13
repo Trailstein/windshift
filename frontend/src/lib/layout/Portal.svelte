@@ -92,15 +92,13 @@
   function captureMagicLinkHash() {
     if (typeof window === 'undefined') return;
 
-    const tokenMatch = window.location.hash.match(/(?:^#|&)token=([^&]*)/);
-    hashToken = tokenMatch?.[1] ? decodeURIComponent(tokenMatch[1]) : null;
-    const nextMatch = window.location.hash.match(/(?:^#|&)next=([^&]*)/);
-    hashNext = nextMatch?.[1] ? decodeURIComponent(nextMatch[1]) : null;
-    // svelte-ignore state_referenced_locally
-    if (hashToken || hashNext) {
-      const cleaned = window.location.hash
-        .replace(/(?:^#|&)(?:token|next)=[^&]*/g, (s) => (s.startsWith('#') ? '#' : ''))
-        .replace(/^#$/, '');
+    const fragment = new URLSearchParams(window.location.hash.slice(1).replaceAll('+', '%2B'));
+    hashToken = fragment.get('token');
+    hashNext = fragment.get('next');
+    if (fragment.has('token') || fragment.has('next')) {
+      fragment.delete('token');
+      fragment.delete('next');
+      const cleaned = fragment.size ? `#${fragment}` : '';
       window.history.replaceState(
         null,
         '',
@@ -123,8 +121,7 @@
 
   // Parse view params from URL
   let viewParam = $derived($currentRoute.query?.view);
-  let requestIdParam = $derived($currentRoute.query?.id);
-  let approvalIdParam = $derived($currentRoute.query?.id);
+  let detailId = $derived($currentRoute.query?.id);
   let requestTypeParam = $derived($currentRoute.query?.['request-type']);
 
   // Prefill values for a route-bound request form, keyed by field_identifier.
@@ -208,7 +205,7 @@
   // The view is part of the sync key so browser Back/Forward restores it.
   $effect(() => {
     if (!authCheckComplete) return;
-    const viewKey = viewParam ?? '';
+    const viewKey = JSON.stringify([viewParam, detailId, requestTypeParam]);
     if (urlStateSyncedForAuth === isUserAuthenticated && urlStateSyncedView === viewKey) return;
     urlStateSyncedForAuth = isUserAuthenticated;
     urlStateSyncedView = viewKey;
@@ -220,15 +217,19 @@
 
       // If a specific request ID is in URL, load and view it. Signed-out
       // visitors cannot read it yet; the post-login pass retries.
-      if (requestIdParam && isUserAuthenticated) {
-        portalRequestsStore.loadAndView(requestIdParam);
+      if (!detailId) {
+        portalRequestsStore.clearDetail();
+      } else if (isUserAuthenticated && String(portalRequestsStore.selected?.id) !== detailId) {
+        void portalRequestsStore.loadAndView(detailId);
       }
     } else if (viewParam === 'approvals') {
       if (!portalApprovalsStore.visible) portalApprovalsStore.setVisible(true);
 
       // Deep-link to a specific approval (magic-link `&next=` lands here).
-      if (approvalIdParam && isUserAuthenticated) {
-        portalApprovalsStore.loadAndView(approvalIdParam);
+      if (!detailId) {
+        portalApprovalsStore.clearDetail();
+      } else if (isUserAuthenticated && String(portalApprovalsStore.selected?.id) !== detailId) {
+        void portalApprovalsStore.loadAndView(detailId);
       }
     } else if (viewParam === 'drafts') {
       if (!portalDraftsStore.visible) portalDraftsStore.setVisible(true);
@@ -388,8 +389,6 @@
 
   function handleRequestSubmitted(itemId) {
     if (itemId) {
-      portalRequestsStore.setVisible(true);
-      portalRequestsStore.loadAndView(itemId);
       navigate(`/portal/${portalStore.currentSlug}?view=requests&id=${itemId}`);
     }
   }

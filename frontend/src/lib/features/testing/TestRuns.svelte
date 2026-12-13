@@ -26,8 +26,10 @@
   import { errorToast, warningToast } from '../../stores/toasts.svelte.js';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
   import TestManagementHeader from './TestManagementHeader.svelte';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
 
   let { workspaceId = null } = $props();
+  const styles = useGradientStyles();
   const readController = new AbortController();
   const readOptions = { signal: readController.signal };
   onDestroy(() => readController.abort());
@@ -274,7 +276,7 @@
 
 </script>
 
-<div class="min-h-screen flex flex-col p-6" style="background-color: var(--ds-surface);">
+<div class="min-h-full flex flex-col p-4 sm:p-6" data-testid="test-runs">
   <TestManagementHeader
     {workspaceId}
     title={t('testing.testRuns')}
@@ -284,7 +286,7 @@
     createEvent="trigger-test-run-form"
   >
     {#snippet leadingActions()}
-      <div class="w-40">
+        <div class="test-management-filter w-40">
         <Select value={selectedAssigneeFilter} onchange={handleAssigneeFilterChange} options={[{ value: '', label: t('common.allAssignees') }, { value: 'unassigned', label: t('common.unassigned') }, ...$users.map(user => ({ value: user.id, label: `${user.first_name} ${user.last_name}` }))]} />
       </div>
     {/snippet}
@@ -353,6 +355,8 @@
   <div class="flex-1">
     <DataTable
       columns={runColumns}
+      class="rounded-xl border shadow-sm"
+      style={styles.tableStyle()}
       data={allTestRuns}
       keyField="id"
       actionItems={buildRunDropdownItems}

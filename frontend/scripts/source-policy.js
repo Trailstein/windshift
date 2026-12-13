@@ -6,7 +6,7 @@ const prose =
 
 function isToolComment(text) {
   return (
-    /^(?:\/\/|\/\*|<!--)\s*(?:svelte-ignore\s+\w|biome-ignore(?:-all|-start|-end)?\s+\S|@ts-(?:check|nocheck|expect-error|ignore)\b|@vite-ignore\b|[#@]__PURE__\b|SPDX-License-Identifier:|Copyright\b|@license\b)/i.test(
+    /^(?:\/\/|\/\*|<!--)\s*(?:svelte-ignore\s+\w|biome-ignore(?:-all|-start|-end)?\s+\S|shortcut-guard-exempt\b|@ts-(?:check|nocheck|expect-error|ignore)\b|@vite-ignore\b|[#@]__PURE__\b|SPDX-License-Identifier:|Copyright\b|@license\b)/i.test(
       text
     ) ||
     /^\/\/\/\s*<reference\b/.test(text) ||

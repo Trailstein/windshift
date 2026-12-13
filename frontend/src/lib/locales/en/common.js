@@ -276,6 +276,7 @@ export default {
     failedToSave: 'Failed to save',
     failedToDelete: 'Failed to delete',
     failedToLoad: 'Failed to load',
+    loadFailedReloadHint: 'A new version may have been deployed. Reload the page to continue.',
     failedToUpdate: 'Failed to update',
   },
 

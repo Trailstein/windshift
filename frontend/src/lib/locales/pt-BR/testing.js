@@ -97,6 +97,7 @@ export default {
     showingAllCases: 'Exibindo todos os casos de teste',
     selectedFolder: 'Pasta selecionada',
     allTests: 'Todos os testes',
+    folders: 'Pastas',
     addFolder: 'Adicionar pasta',
     editFolder: 'Editar Pasta',
     expandFolder: 'Expandir pasta',
@@ -111,7 +112,7 @@ export default {
       'Descreva as condições que devem ser atendidas antes de executar este caso de teste...',
     testCaseStepsInfo:
       'Após criar este caso de teste, você poderá adicionar etapas individuais com ações específicas, dados e resultados esperados para uma execução de teste precisa.',
-    pressToOpenSteps: 'Pressione uma tecla destacada para abrir as etapas',
+    pressToOpenSteps: 'Digite um código destacado para abrir as etapas ou um cenário',
     // Gerenciamento de Rótulos
     manageLabels: 'Gerenciar Rótulos',
     clickLabelsToAssign: 'Clique nos rótulos para atribuir/remover deste caso de teste',

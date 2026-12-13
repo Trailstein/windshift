@@ -109,14 +109,11 @@ type SyncService struct {
 	actionEvents        ActionEventEmitter
 	durableActionEvents DurableActionEventRecorder
 
-	// Optional: when wired, the PR-comment poller starts continuation runs from
-	// "@agent" PR comments (WI-426). Nil disables the poller (e.g. the
-	// coding-agent harness is off).
+	// Nil disables PR-comment continuation polling.
 	continuationStarter PRCommentContinuationStarter
 }
 
-// PRCommentContinuationStarter starts a continuation run for an "@agent" PR
-// comment detected by the poller. BindingService implements it.
+// PRCommentContinuationStarter starts a run for a PR comment command.
 type PRCommentContinuationStarter interface {
 	StartPRCommentContinuation(ctx context.Context, in services.PRCommentContinuation) (bool, error)
 }
@@ -845,9 +842,6 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 		}
 	}
 
-	// Outbound "@agent" PR-comment trigger (WI-426): on an open linked PR, poll
-	// its comments and continue the PR when a human asks the agent to. Outbound
-	// only — Windshift is typically behind NAT, so no inbound webhook.
 	if !pr.IsMerged && pr.State != "closed" && len(itemIDs) > 0 {
 		s.pollPRCommentTriggers(ctx, provider, owner, repo, pr, repoID, workspaceID, itemIDs)
 	}
@@ -869,6 +863,11 @@ func (s *SyncService) pollPRCommentTriggers(ctx context.Context, provider Provid
 		return
 	}
 
+	trigger, err := services.LoadAgentPRTrigger(ctx, s.db, workspaceID)
+	if err != nil {
+		slog.Warn("PR review poll: load PR command failed", slog.Int("workspace", workspaceID), slog.Any("error", err))
+		return
+	}
 	cursor, exists := s.prCommentCursor(ctx, repoID, pr.Number)
 	maxID := cursor
 	for _, event := range events {
@@ -896,7 +895,7 @@ func (s *SyncService) pollPRCommentTriggers(ctx context.Context, provider Provid
 			firstSight = !reviewKindSeen[kind]
 		}
 		if firstSight && !isRecentFirstSight(event, now) {
-			if kind != "issue_comment" && hasAgentTrigger(event.Body) && !strings.Contains(event.Body, models.AgentCommentMarker) {
+			if kind != "issue_comment" && hasAgentTrigger(event.Body, trigger) {
 				eventID, insertErr := s.insertPRReviewEvent(ctx, repoID, workspaceID, itemID, pr.Number, event)
 				if insertErr == nil {
 					s.setReviewEventStatus(ctx, eventID, "ignored", "historical review baseline", 0)
@@ -904,13 +903,13 @@ func (s *SyncService) pollPRCommentTriggers(ctx context.Context, provider Provid
 			}
 			continue // migration baseline: only preserve live comments near first sight
 		}
-		_, insertErr := s.IngestPRReviewEvent(ctx, provider, owner, repo, pr, repoID, workspaceID, itemID, event)
+		_, insertErr := s.ingestPRReviewEvent(ctx, provider, owner, repo, pr, repoID, workspaceID, itemID, event, trigger)
 		if insertErr != nil {
 			slog.Warn("PR review poll: persist event failed", slog.Int("pr", pr.Number), slog.Any("error", insertErr))
 		}
 	}
 	s.setPRCommentCursor(ctx, repoID, pr.Number, maxID)
-	s.processPRReviewInbox(ctx, provider, owner, repo, pr, repoID, workspaceID)
+	s.processPRReviewInbox(ctx, provider, owner, repo, pr, repoID, workspaceID, trigger)
 }
 
 // resolveHeadBranch returns the PR's head branch, fetching the PR fresh only

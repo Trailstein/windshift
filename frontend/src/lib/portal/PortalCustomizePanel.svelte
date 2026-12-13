@@ -187,7 +187,12 @@
       portalStore.activeSection === 'knowledge-base' &&
       portalStore.showCustomizePanel
     ) {
-      if (kbWorkspaces.length === 0) void loadKbWorkspaces();
+      void loadKbWorkspaces();
+    }
+  });
+
+  $effect(() => {
+    if (portalStore.activeSection === 'knowledge-base' && portalStore.showCustomizePanel) {
       void loadKbWorkspaceEligibility();
       void loadKbPageTitles();
     }

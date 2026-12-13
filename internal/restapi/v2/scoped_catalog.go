@@ -85,6 +85,7 @@ type workspaceDTO struct {
 	// RestrictAssigneesToMembers limits assignee options to explicit Editor and
 	// Administrator role holders.
 	RestrictAssigneesToMembers bool    `json:"restrict_assignees_to_members"`
+	AgentPRTriggerToken        string  `json:"agent_pr_trigger_token"`
 	Icon                       string  `json:"icon"`
 	Color                      string  `json:"color"`
 	AvatarURL                  *string `json:"avatar_url"`
@@ -135,6 +136,7 @@ type workspacePatchRequest struct {
 	DefaultView                Optional[string] `json:"default_view"`
 	InternalCommentsEnabled    Optional[bool]   `json:"internal_comments_enabled"`
 	RestrictAssigneesToMembers Optional[bool]   `json:"restrict_assignees_to_members"`
+	AgentPRTriggerToken        Optional[string] `json:"agent_pr_trigger_token"`
 	TimeProjectCategories      Optional[[]int]  `json:"time_project_categories"`
 	IsTemplate                 Optional[bool]   `json:"is_template"`
 }
@@ -268,6 +270,7 @@ func updateWorkspace(workspaces workspaceApplication) jsonOperation[workspacePat
 			AvatarURL:   services.NullableUpdate[string]{Present: input.AvatarURL.Set, Value: optionalNullableValue(input.AvatarURL)},
 			DefaultView: optionalValue(input.DefaultView), InternalCommentsEnabled: optionalValue(input.InternalCommentsEnabled),
 			RestrictAssigneesToMembers: optionalValue(input.RestrictAssigneesToMembers),
+			AgentPRTriggerToken:        optionalValue(input.AgentPRTriggerToken),
 			TimeProjectCategories:      optionalValue(input.TimeProjectCategories), IsTemplate: optionalValue(input.IsTemplate),
 		}
 		workspace, err := workspaces.Update(auditActor(r, user), params)
@@ -292,7 +295,7 @@ func workspacePatchHasInvalidNull(input workspacePatchRequest) bool {
 	return input.Name.Null || input.Description.Null || input.Active.Null ||
 		input.Icon.Null || input.Color.Null || input.DefaultView.Null ||
 		input.InternalCommentsEnabled.Null || input.RestrictAssigneesToMembers.Null ||
-		input.TimeProjectCategories.Null || input.IsTemplate.Null
+		input.AgentPRTriggerToken.Null || input.TimeProjectCategories.Null || input.IsTemplate.Null
 }
 
 func workspaceMutationError(err error) error {
@@ -783,6 +786,7 @@ func workspaceFromModel(workspace *models.Workspace) workspaceDTO {
 		OwnerID: workspace.OwnerID, IsTemplate: workspace.IsTemplate, IsRestricted: workspace.IsRestricted,
 		InternalCommentsEnabled: workspace.InternalCommentsEnabled, Icon: workspace.Icon, Color: workspace.Color,
 		RestrictAssigneesToMembers: workspace.RestrictAssigneesToMembers,
+		AgentPRTriggerToken:        workspace.EffectiveAgentPRTriggerToken(),
 		AvatarURL:                  workspace.AvatarURL, DefaultView: workspace.DefaultView, ConfigurationSetID: workspace.ConfigurationSetID,
 		CreatedAt: timestamp(workspace.CreatedAt), UpdatedAt: timestamp(workspace.UpdatedAt),
 	}

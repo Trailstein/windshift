@@ -1,0 +1,6 @@
+.test-management-filter {
+  --ds-background-input: var(--ctx-surface-raised, var(--ds-surface-raised));
+  --ds-border: var(--ctx-border, var(--ds-glass-border));
+  backdrop-filter: var(--ctx-backdrop, none);
+  border-radius: 0.25rem;
+}

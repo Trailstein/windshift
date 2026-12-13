@@ -226,6 +226,7 @@ export default {
     SERVICE_UNAVAILABLE: 'Der Dienst ist vorübergehend nicht verfügbar.',
     NETWORK_ERROR: 'Netzwerkfehler. Bitte überprüfen Sie Ihre Verbindung.',
     TIMEOUT: 'Die Anfrage ist abgelaufen. Bitte versuchen Sie es erneut.',
+    loadFailedReloadHint: 'Möglicherweise wurde eine neue Version bereitgestellt. Laden Sie die Seite neu, um fortzufahren.',
     UNKNOWN: 'Ein unbekannter Fehler ist aufgetreten.',
     generic: 'Etwas ist schief gelaufen. Bitte versuchen Sie es erneut.',
     failedToSave: 'Speichern fehlgeschlagen',

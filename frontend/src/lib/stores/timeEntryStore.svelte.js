@@ -98,9 +98,9 @@ class TimeEntryStore {
   // Date filters travel with the reporting timezone the views group in, so
   // the server interprets the civil range the same way the client displays it.
   dateFilters() {
-    const { date_from, date_to, ...rest } = this.filters;
+    const { date_from, date_to } = this.filters;
     return {
-      ...rest,
+      ...this.filters,
       ...(date_from || date_to ? { timezone: getUserTimezone(authStore?.currentUser) } : {}),
     };
   }

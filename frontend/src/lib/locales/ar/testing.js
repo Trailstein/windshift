@@ -95,6 +95,7 @@ export default {
     showingAllCases: 'عرض جميع حالات الاختبار',
     selectedFolder: 'المجلد المحدد',
     allTests: 'جميع الاختبارات',
+    folders: 'المجلدات',
     addFolder: 'إضافة مجلد',
     editFolder: 'تعديل المجلد',
     expandFolder: 'توسيع المجلد',
@@ -107,7 +108,7 @@ export default {
     preconditionsPlaceholder: 'صف الشروط التي يجب استيفاؤها قبل تشغيل حالة الاختبار هذه...',
     testCaseStepsInfo:
       'بعد إنشاء حالة الاختبار هذه، يمكنك إضافة خطوات اختبار فردية بإجراءات وبيانات ونتائج متوقعة محددة لتنفيذ اختبار دقيق.',
-    pressToOpenSteps: 'اضغط على مفتاح مميز لفتح الخطوات',
+    pressToOpenSteps: 'اكتب رمزًا مميزًا لفتح الخطوات أو السيناريو',
     // Labels management
     manageLabels: 'إدارة التسميات',
     clickLabelsToAssign: 'انقر على التسميات لتعيينها/إزالتها من حالة الاختبار هذه',

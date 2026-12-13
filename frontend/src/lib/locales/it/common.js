@@ -276,6 +276,7 @@ export default {
     failedToSave: 'Salvataggio non riuscito',
     failedToDelete: 'Eliminazione non riuscita',
     failedToLoad: 'Caricamento non riuscito',
+    loadFailedReloadHint: 'Potrebbe essere stata distribuita una nuova versione. Ricarica la pagina per continuare.',
     failedToUpdate: 'Aggiornamento non riuscito',
   },
 

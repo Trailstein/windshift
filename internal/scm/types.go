@@ -423,7 +423,7 @@ type RepositoryCommentProvider interface {
 }
 
 // IssueCommentProvider is the narrow slice of issue operations that the
-// "@agent" PR-comment trigger (WI-426) needs: read a PR's comments and reply on
+// PR-comment trigger (WI-426) needs: read a PR's comments and reply on
 // it (a PR is an issue on both GitHub and Gitea). It is split out from the full
 // IssueProvider so a provider only needs to support comments to drive the
 // trigger — Gitea implements this without the issue↔item sync surface.
