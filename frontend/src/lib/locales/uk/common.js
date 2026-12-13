@@ -276,6 +276,7 @@ export default {
     failedToSave: 'Не вдалося зберегти',
     failedToDelete: 'Не вдалося видалити',
     failedToLoad: 'Не вдалося завантажити',
+    loadFailedReloadHint: 'Можливо, розгорнуто нову версію. Перезавантажте сторінку, щоб продовжити.',
     failedToUpdate: 'Не вдалося оновити',
   },
 

@@ -238,6 +238,7 @@ export default {
 
     NETWORK_ERROR: '网络错误，请检查您的连接。',
     TIMEOUT: '请求超时，请重试。',
+    loadFailedReloadHint: '可能已部署新版本。请重新加载页面以继续。',
 
     UNKNOWN: '发生未知错误。',
     generic: '出错了，请重试。',

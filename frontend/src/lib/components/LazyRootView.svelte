@@ -2,15 +2,12 @@
   import Button from './Button.svelte';
   import DelayedMount from './DelayedMount.svelte';
   import Spinner from './Spinner.svelte';
+  import StateDisplay from './StateDisplay.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { isBrowserOffline, loadRootChunk, reloadPage } from '../utils/lazyLoadRecovery.js';
 
   let { loader, componentProps = {}, label = 'view' } = $props();
-  let retryVersion = $state(0);
-
-  const loadPromise = $derived.by(() => {
-    retryVersion;
-    return loader();
-  });
+  const loadPromise = $derived.by(() => loadRootChunk(loader));
 </script>
 
 {#await loadPromise}
@@ -39,18 +36,17 @@
     data-testid="root-view-error"
     data-root-label={label}
   >
-    <div class="text-center max-w-sm">
-      <h1 class="text-lg font-medium mb-2">{t('errors.failedToLoad')}</h1>
-      <p class="mb-4 text-sm" style="color: var(--ds-text-subtle);">
-        {t('errors.NETWORK_ERROR')}
-      </p>
-      <!-- shortcut-guard-exempt: retrying a failed lazy import is a recovery action, not a form submission. -->
-      <Button
-        variant="primary"
-        size="large"
-        dataTestid="root-view-retry"
-        onclick={() => retryVersion++}
-      >{t('common.retry')}</Button>
-    </div>
+    <StateDisplay
+      type="error"
+      class="max-w-sm"
+      title={t('errors.failedToLoad')}
+      message={isBrowserOffline() ? t('errors.NETWORK_ERROR') : t('errors.loadFailedReloadHint')}
+    >
+      {#snippet action()}
+        <Button variant="primary" size="large" dataTestid="root-view-reload" onclick={reloadPage}>
+          {t('common.reload')}
+        </Button>
+      {/snippet}
+    </StateDisplay>
   </div>
 {/await}

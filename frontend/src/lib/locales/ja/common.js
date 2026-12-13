@@ -237,6 +237,7 @@ export default {
     failedToSave: '保存に失敗しました',
     failedToDelete: '削除に失敗しました',
     failedToLoad: '読み込みに失敗しました',
+    loadFailedReloadHint: '新しいバージョンが配信された可能性があります。ページを再読み込みしてください。',
     failedToUpdate: '更新に失敗しました',
   },
   validation: {

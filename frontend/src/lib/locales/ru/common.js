@@ -257,6 +257,7 @@ export default {
     failedToSave: 'Не удалось сохранить',
     failedToDelete: 'Не удалось удалить',
     failedToLoad: 'Не удалось загрузить',
+    loadFailedReloadHint: 'Возможно, развёрнута новая версия. Перезагрузите страницу, чтобы продолжить.',
     failedToUpdate: 'Не удалось обновить',
   },
 

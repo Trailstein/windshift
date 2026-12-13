@@ -5,6 +5,59 @@ export const APP_SHELL_CHECK_TIMEOUT_MS = 5_000;
 export const STALE_BUILD_RELOAD_KEY = 'windshift-stale-build-reload';
 
 /**
+ * Whether the browser reports that it has no connection, which decides whether
+ * a failed load is described as a network problem or as a page that no longer
+ * matches the server.
+ *
+ * @param {Navigator} [navigatorRef]
+ * @returns {boolean}
+ */
+export function isBrowserOffline(navigatorRef = globalThis.navigator) {
+  return navigatorRef?.onLine === false;
+}
+
+export function reloadPage() {
+  globalThis.location?.reload();
+}
+
+/**
+ * A promise that never settles, for a surface that a page reload is about to
+ * replace: it must not paint an error in the meantime.
+ *
+ * @returns {Promise<never>}
+ */
+function pendingReload() {
+  return new Promise(() => {});
+}
+
+/**
+ * Run a root surface's lazy import, repairing a redeploy that happened while
+ * the page stayed open.
+ *
+ * A browser keeps the failure of a module fetch for the URL it requested, so
+ * asking the same loader again rejects without a network round trip: an
+ * in-place retry cannot recover a failed chunk. The only repair is a reload,
+ * and after a redeploy the reload is mandatory because this document requests
+ * chunk names the running build no longer ships. The promise therefore rejects
+ * only once that repair has been ruled out.
+ *
+ * @template T
+ * @param {() => Promise<T>} load
+ * @param {{ storage?: Storage, reload?: () => void }} [options]
+ * @returns {Promise<T>}
+ */
+export async function loadRootChunk(load, options = {}) {
+  try {
+    return await load();
+  } catch (error) {
+    if (await reloadIfBuildChanged(options)) {
+      return pendingReload();
+    }
+    throw error;
+  }
+}
+
+/**
  * Revalidate authentication after a component import fails.
  *
  * Dynamic import errors do not expose the HTTP status of the chunk request, so

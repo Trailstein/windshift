@@ -260,6 +260,7 @@ export default {
     // Network errors
     NETWORK_ERROR: 'Error de red. Por favor, verifique su conexión.',
     TIMEOUT: 'La solicitud expiró. Por favor, intente de nuevo.',
+    loadFailedReloadHint: 'Es posible que se haya implementado una nueva versión. Recarga la página para continuar.',
 
     // Generic
     UNKNOWN: 'Ocurrió un error desconocido.',

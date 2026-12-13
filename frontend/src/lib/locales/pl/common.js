@@ -276,6 +276,7 @@ export default {
     failedToSave: 'Nie udało się zapisać',
     failedToDelete: 'Nie udało się usunąć',
     failedToLoad: 'Nie udało się załadować',
+    loadFailedReloadHint: 'Być może wdrożono nową wersję. Odśwież stronę, aby kontynuować.',
     failedToUpdate: 'Nie udało się zaktualizować',
   },
 

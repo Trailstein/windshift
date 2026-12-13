@@ -276,6 +276,7 @@ export default {
     failedToSave: 'Opslaan mislukt',
     failedToDelete: 'Verwijderen mislukt',
     failedToLoad: 'Laden mislukt',
+    loadFailedReloadHint: 'Er is mogelijk een nieuwe versie uitgerold. Herlaad de pagina om verder te gaan.',
     failedToUpdate: 'Bijwerken mislukt',
   },
 

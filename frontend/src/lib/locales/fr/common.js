@@ -275,6 +275,7 @@ export default {
     failedToSave: 'Échec de l’enregistrement',
     failedToDelete: 'Échec de la suppression',
     failedToLoad: 'Échec du chargement',
+    loadFailedReloadHint: 'Une nouvelle version a peut-être été déployée. Rechargez la page pour continuer.',
     failedToUpdate: 'Échec de la mise à jour',
   },
 
