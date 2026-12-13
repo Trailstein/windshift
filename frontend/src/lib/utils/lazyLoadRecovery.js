@@ -127,20 +127,14 @@ export async function findDeployedBuild({
   return deployed && deployed !== running ? deployed : null;
 }
 
-function readReloadedBuild(storage) {
+function claimReload(storage, buildId) {
   try {
-    return storage?.getItem(STALE_BUILD_RELOAD_KEY) ?? null;
+    const session = storage === undefined ? globalThis.sessionStorage : storage;
+    if (!session || session.getItem(STALE_BUILD_RELOAD_KEY) === buildId) return false;
+    session.setItem(STALE_BUILD_RELOAD_KEY, buildId);
+    return session.getItem(STALE_BUILD_RELOAD_KEY) === buildId;
   } catch {
-    return null;
-  }
-}
-
-function rememberReloadedBuild(storage, buildId) {
-  try {
-    storage?.setItem(STALE_BUILD_RELOAD_KEY, buildId);
-  } catch {
-    // Storage can be unavailable in hardened/private browser contexts. The
-    // reload still helps; it just loses its loop guard.
+    return false;
   }
 }
 
@@ -156,14 +150,12 @@ function rememberReloadedBuild(storage, buildId) {
  * @returns whether a reload was triggered.
  */
 export async function reloadIfBuildChanged({
-  storage = globalThis.sessionStorage,
+  storage = undefined,
   reload = () => globalThis.location.reload(),
   ...detection
 } = {}) {
   const deployed = await findDeployedBuild(detection);
-  if (!deployed || readReloadedBuild(storage) === deployed) return false;
-
-  rememberReloadedBuild(storage, deployed);
+  if (!deployed || !claimReload(storage, deployed)) return false;
   reload();
   return true;
 }

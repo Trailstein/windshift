@@ -592,15 +592,16 @@
       if (watchTokens[b.id] !== token) return;
       testResults = { ...testResults, [b.id]: { runId, status: 'queued', lines: [] } };
 
-      let afterId = 0;
+      let cursor = '';
+      let draining = false;
       const deadline = Date.now() + TEST_RUN_TIMEOUT_MS;
       while (watchTokens[b.id] === token) {
-        const events = await agentRuns.listEventsAfter(runId, afterId, 200);
+        const page = await agentRuns.listEventsAfter(runId, cursor);
         if (watchTokens[b.id] !== token) return;
-        if (events?.length) {
-          afterId = events[events.length - 1].id;
-          appendLines(b.id, events);
-        }
+        cursor = page.cursor;
+        if (page.events.length) appendLines(b.id, page.events);
+        if (page.hasMore) continue;
+        if (draining) break;
 
         const run = await agentRuns.get(runId);
         if (watchTokens[b.id] !== token) return;
@@ -608,10 +609,8 @@
         testResults = { ...testResults, [b.id]: { ...cur, status: run.status, error: run.error || '' } };
 
         if (isTerminalTestStatus(run.status)) {
-          // Final drain so the agent's last output isn't lost to timing.
-          const tail = await agentRuns.listEventsAfter(runId, afterId, 200);
-          if (watchTokens[b.id] === token && tail?.length) appendLines(b.id, tail);
-          break;
+          draining = true;
+          continue;
         }
         if (Date.now() > deadline) {
           const c = testResults[b.id] || {};

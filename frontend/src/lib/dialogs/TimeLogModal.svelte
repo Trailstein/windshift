@@ -31,6 +31,7 @@
     workspaces = [],
     editingWorklog = null,
     draft = null,
+    saving = false,
     onsave = () => {},
     oncancel = () => {},
     ondiscard = null
@@ -318,7 +319,7 @@
   onclose={handleCancel}
   maxWidth="max-w-2xl"
   onSubmit={handleSave}
-  submitDisabled={!isFormValid}
+  submitDisabled={!isFormValid || saving}
 >
   {#snippet children(submitHint)}
   <!-- Header -->
@@ -488,7 +489,7 @@
     onCancel={handleCancel}
     onConfirm={handleSave}
     confirmLabel={editingWorklog ? t('time.updateEntry') : (isDraft ? t('time.bookTimeEntry') : t('time.logTime'))}
-    disabled={!isFormValid}
+    disabled={!isFormValid || saving}
     showKeyboardHint={true}
     confirmKeyboardHint={submitHint}
   >

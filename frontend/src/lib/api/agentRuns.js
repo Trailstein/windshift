@@ -1,9 +1,3 @@
-// API client for the coding-agent harness runs surface (WI-91 / WI-83).
-// The runs endpoints back the workspace-admin "Agent runs" panel + the
-// item-detail runs list. Event polling is the cheap shape — call
-// listEventsAfter(runId, afterId) every few seconds and append to a
-// local store, trimming what you don't need to render.
-
 import { fetchV2Data } from './core.js';
 
 /**
@@ -17,23 +11,6 @@ function runListQuery(opts) {
   if (opts.cursor) params.set('cursor', opts.cursor);
   const qs = params.toString();
   return qs ? `?${qs}` : '';
-}
-
-const eventCursors = new Map();
-
-async function listEventsAfter(runId, afterId = 0, limit = 200) {
-  const cached = eventCursors.get(runId);
-  const params = new URLSearchParams({ page_size: String(limit) });
-  if (cached?.lastId === afterId && cached.cursor) params.set('cursor', cached.cursor);
-  const response = await fetchV2Data(`/agent-runs/${runId}/events?${params}`);
-  const events = Array.isArray(response?.events) ? response.events : [];
-  if (events.length > 0 && response?.next_cursor) {
-    eventCursors.set(runId, {
-      lastId: events[events.length - 1].id,
-      cursor: response.next_cursor,
-    });
-  }
-  return events;
 }
 
 export const agentRuns = {
@@ -71,12 +48,16 @@ export const agentRuns = {
    */
   usage: (runId) => fetchV2Data(`/agent-runs/${runId}/usage`),
 
-  /**
-   * Poll the run's event stream. `afterId` is the highest event id the
-   * caller has already rendered; pass 0 on the first call to get the
-   * full backlog.
-   */
-  listEventsAfter,
+  listEventsAfter: async (runId, cursor = '') => {
+    const query = runListQuery({ cursor, limit: 200 });
+    const page = await fetchV2Data(`/agent-runs/${runId}/events${query}`);
+    const next = page?.next_cursor || cursor;
+    return {
+      events: next !== cursor && Array.isArray(page?.events) ? page.events : [],
+      cursor: next,
+      hasMore: next !== cursor && page?.has_more === true,
+    };
+  },
 
   /**
    * Cancel an in-flight run (workspace admin). Idempotent. With { force: true }

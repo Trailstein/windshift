@@ -12540,6 +12540,16 @@
             "Schema": {
               "type": "integer"
             }
+          },
+          {
+            "Name": "mine",
+            "In": "query",
+            "Description": "Restricts daily and overall totals to the authenticated user's own worklogs.",
+            "Required": false,
+            "Schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

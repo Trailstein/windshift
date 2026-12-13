@@ -36,6 +36,8 @@
   let lines = $state([]);
   let liveToken = null; // invalidates the tail loop on switch/unmount
   let runsTimer = null;
+  let disposed = false;
+  let listGeneration = 0;
 
   // Recovery-aware "needs human review" flag for the selected run, parsed from
   // its review_flagged event (emitted by the runner on unrecovered, high-signal
@@ -57,35 +59,32 @@
   // control offers Force cancel when the run stays running (a phantom whose
   // runner never observed the flag).
   let canceling = $state(false);
-  let cancelRequested = $state(false);
+  let cancelRequestedId = $state(null);
   let cancelError = $state('');
 
   const selectedRun = $derived(runs.find((r) => r.id === selectedRunId) || null);
   const hasActiveRun = $derived(runs.some((r) => !TERMINAL.includes(r.status)));
   const activeRun = $derived(runs.find((r) => !TERMINAL.includes(r.status)) || null);
 
-  // Once the active run clears (canceled, or a later run begins), reset the
-  // cancel control back to its cooperative-first state.
-  $effect(() => {
-    if (!activeRun) cancelRequested = false;
-  });
+  const cancelRequested = $derived(activeRun?.id === cancelRequestedId);
 
   async function doCancel(force) {
     if (!activeRun || canceling) return;
+    const runId = activeRun.id;
     const ok = await confirm({
       title: force ? 'Force-cancel run' : 'Cancel run',
       message: force
-        ? `Force-cancel run #${activeRun.id}? This marks it canceled immediately, regardless of the runner. Use this only for a stuck run whose worker is gone — if the runner is still working, its result will be discarded.`
-        : `Cancel run #${activeRun.id}? The runner is asked to stop at its next heartbeat.`,
+        ? `Force-cancel run #${runId}? This marks it canceled immediately, regardless of the runner. Use this only for a stuck run whose worker is gone — if the runner is still working, its result will be discarded.`
+        : `Cancel run #${runId}? The runner is asked to stop at its next heartbeat.`,
       confirmText: force ? 'Force cancel' : 'Cancel run',
       variant: 'danger',
     });
-    if (!ok) return;
+    if (!ok || disposed || activeRun?.id !== runId) return;
     canceling = true;
     cancelError = '';
     try {
-      await agentRuns.cancel(activeRun.id, { force });
-      cancelRequested = true;
+      await agentRuns.cancel(runId, { force });
+      cancelRequestedId = runId;
       await loadRuns();
     } catch (e) {
       cancelError = e?.message || 'Failed to cancel run';
@@ -175,12 +174,15 @@
   }
 
   async function loadRuns() {
+    if (disposed) return;
+    const generation = ++listGeneration;
     try {
       const fetched = await agentRuns.listForItem(itemId, { limit: 50 });
+      if (disposed || generation !== listGeneration) return;
       runs = fetched || [];
       if (!selectedRunId && runs.length) selectRun(runs[0].id);
     } finally {
-      loading = false;
+      if (!disposed && generation === listGeneration) loading = false;
     }
   }
 
@@ -215,25 +217,32 @@
   }
 
   async function selectRun(runId) {
+    if (disposed) return;
     selectedRunId = runId;
     lines = [];
     reviewFlag = null;
     usage = null;
     const token = Symbol('agent-log');
     liveToken = token;
-    let afterId = 0;
+    let cursor = '';
     let transientFailures = 0;
+    let draining = false;
     loadUsage(runId, token); // best-effort initial totals
     while (liveToken === token) {
       let run = null;
       try {
-        const events = await agentRuns.listEventsAfter(runId, afterId, 200);
+        const page = await agentRuns.listEventsAfter(runId, cursor);
         if (liveToken !== token) return;
-        if (events?.length) {
-          afterId = events[events.length - 1].id;
-          scanReviewFlag(events);
-          const fresh = events.map(eventText).filter(Boolean);
+        cursor = page.cursor;
+        if (page.events.length) {
+          scanReviewFlag(page.events);
+          const fresh = page.events.map(eventText).filter(Boolean);
           if (fresh.length) lines.push(...fresh);
+        }
+        if (page.hasMore) continue;
+        if (draining) {
+          void loadUsage(runId, token);
+          return;
         }
         run = await agentRuns.get(runId);
         if (liveToken !== token) return;
@@ -242,19 +251,13 @@
       } catch (error) {
         if (liveToken !== token) return;
         if (isTerminalTailError(error)) return;
-        // Keep afterId so a retry neither duplicates nor skips events.
         transientFailures += 1;
         await tailBackoffDelay(transientFailures);
         continue;
       }
       if (TERMINAL.includes(run.status)) {
-        const tail = await agentRuns.listEventsAfter(runId, afterId, 200).catch(() => []);
-        if (liveToken === token && tail?.length) {
-          scanReviewFlag(tail);
-          lines.push(...tail.map(eventText).filter(Boolean));
-        }
-        loadUsage(runId, token); // final totals once the run is done
-        return;
+        draining = true;
+        continue;
       }
       await new Promise((resolve) => setTimeout(resolve, EVENTS_POLL_MS));
     }
@@ -285,6 +288,7 @@
     }, RUNS_POLL_MS);
   });
   onDestroy(() => {
+    disposed = true;
     liveToken = null;
     if (runsTimer) clearInterval(runsTimer);
   });

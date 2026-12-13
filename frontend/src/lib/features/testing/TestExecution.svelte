@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import ModalBackdrop from '../../components/ModalBackdrop.svelte';
   import { currentRoute, navigate } from '../../router.js';
   import { items } from '../../api/items.js';
@@ -44,6 +45,8 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   let currentStepIndex = $state(0);
   let testResults = $state({});
   let stepResults = $state({});
+  const savingStatuses = new SvelteSet();
+  let navigationRevision = 0;
   let loading = $state(true);
   let workspaceItems = $state([]);
   let showCreateModal = $state(false);
@@ -133,13 +136,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
     } finally {
       loading = false;
 
-      // Set initial position after everything is loaded and loading is complete
-      // Use a small timeout to ensure all reactive statements have updated
-      setTimeout(() => {
-        if (testCases && testCases.length > 0) {
-          setInitialTestCasePosition();
-        }
-      }, 100);
+      if (testCases.length > 0) setInitialTestCasePosition();
     }
   }
 
@@ -257,6 +254,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   }
 
   function goToCase(index) {
+    navigationRevision++;
     currentCaseIndex = index;
     currentStepIndex = 0;
   }
@@ -297,10 +295,12 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   }
 
   function goToStep(index) {
+    navigationRevision++;
     currentStepIndex = index;
   }
 
   function nextStep() {
+    navigationRevision++;
     // BDD cases execute as a whole; navigation is case-level.
     if (isBddCase(currentCase)) {
       if (currentCaseIndex < testCases.length - 1) {
@@ -330,6 +330,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   }
 
   function previousStep() {
+    navigationRevision++;
     if (isBddCase(currentCase)) {
       if (currentCaseIndex > 0) {
         currentCaseIndex--;
@@ -361,11 +362,11 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   }
 
   async function markStepStatus(stepId, status) {
-    // Create a new object to trigger reactivity
-    stepResults = {
-      ...stepResults,
-      [stepId]: { ...stepResults[stepId], status }
-    };
+    if (savingStatuses.has(stepId)) return;
+    const revision = navigationRevision;
+    const previousStatus = stepResults[stepId].status;
+    savingStatuses.add(stepId);
+    stepResults[stepId].status = status;
     
     // Save to backend. Always send the current item_id so a previously
     // linked defect/item isn't cleared by a follow-up status change — the
@@ -379,12 +380,15 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
         item_id: resultData.item_id ?? null
       });
     } catch (error) {
+      stepResults[stepId].status = previousStatus;
       surfaceError(error, { context: 'saveStepStatus' });
+      return;
+    } finally {
+      savingStatuses.delete(stepId);
     }
 
-    // Auto-advance to next step on pass/skip (but not fail/blocked so user can create defects)
-    if (status === 'passed' || status === 'skipped') {
-      setTimeout(() => nextStep(), 500);
+    if (revision === navigationRevision && currentStep?.id === stepId && (status === 'passed' || status === 'skipped')) {
+      nextStep();
     }
   }
 
@@ -759,6 +763,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
               <div role="group" aria-label={t('testing.recordResult')} class="flex flex-wrap gap-3 mb-4">
                 <StatusButton
                   status="passed"
+                  disabled={savingStatuses.has(currentStep.id)}
                   selected={stepResults[currentStep.id]?.status === 'passed'}
                   dataTestid="test-execution-status-passed"
                   onclick={() => markStepStatus(currentStep.id, 'passed')}
@@ -770,6 +775,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
 
                 <StatusButton
                   status="failed"
+                  disabled={savingStatuses.has(currentStep.id)}
                   selected={stepResults[currentStep.id]?.status === 'failed'}
                   dataTestid="test-execution-status-failed"
                   onclick={() => markStepStatus(currentStep.id, 'failed')}
@@ -781,6 +787,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
 
                 <StatusButton
                   status="blocked"
+                  disabled={savingStatuses.has(currentStep.id)}
                   selected={stepResults[currentStep.id]?.status === 'blocked'}
                   dataTestid="test-execution-status-blocked"
                   onclick={() => markStepStatus(currentStep.id, 'blocked')}
@@ -792,6 +799,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
 
                 <StatusButton
                   status="skipped"
+                  disabled={savingStatuses.has(currentStep.id)}
                   selected={stepResults[currentStep.id]?.status === 'skipped'}
                   dataTestid="test-execution-status-skipped"
                   onclick={() => markStepStatus(currentStep.id, 'skipped')}

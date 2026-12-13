@@ -1313,6 +1313,8 @@ func applyParameterCorrections(route *Route) {
 		} else {
 			upsertParameter(route, booleanQuery("include_global", "Includes global iterations alongside the workspace's own.", false))
 		}
+	case "GET /time/worklogs/aggregate":
+		upsertParameter(route, booleanQuery("mine", "Restricts daily and overall totals to the authenticated user's own worklogs.", false))
 	case "GET /time/worklogs":
 		upsertParameter(route, positiveIDQuery("project_id", "Restricts worklogs to one time project."))
 		upsertParameter(route, booleanQuery("mine", "Restricts results and totals to the authenticated user's own worklogs.", false))

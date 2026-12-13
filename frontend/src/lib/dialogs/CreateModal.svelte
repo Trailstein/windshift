@@ -585,9 +585,11 @@
 
   // Load workspaces when modal opens
   $effect(() => {
-    if (isOpen && !$workspacesStore.loaded && $workspacesStore.regularWorkspaces.length === 0) {
-      loadWorkspaces();
-    }
+    if (isOpen) untrack(() => {
+      if (!$workspacesStore.loaded && $workspacesStore.regularWorkspaces.length === 0) {
+        void loadWorkspaces();
+      }
+    });
   });
 
   // Load template summaries when the workspace form opens for a user who may

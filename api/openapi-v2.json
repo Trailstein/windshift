@@ -130229,6 +130229,16 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "description": "Restricts daily and overall totals to the authenticated user's own worklogs.",
+            "in": "query",
+            "name": "mine",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

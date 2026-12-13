@@ -78,7 +78,9 @@
   let projectLoading = $state(false);
 
   let lastPersonalQueryKey = $state(null);
+  let appliedPersonalQuery = $state.raw(null);
   let lastProjectQueryKey = $state(null);
+  let appliedProjectQuery = $state.raw(null);
   let submittedPersonalQueryKey = $state(null);
   let submittedProjectQueryKey = $state(null);
   let saveModalOpen = $state(false);
@@ -92,15 +94,14 @@
   let projectsLoaded = $state(false);
 
   $effect(() => {
-    const context = mode === 'project'
-      ? { project_id: selectedProjectId, date_from: projectDateFrom, date_to: projectDateTo }
-      : {
-          project_id: filters.project_id,
-          customer_id: filters.customer_id,
-          mine_only: true,
-          date_from: filters.date_from,
-          date_to: filters.date_to
-        };
+    const query = mode === 'project' ? appliedProjectQuery : appliedPersonalQuery;
+    if (!query) return;
+    const context = {
+      project_id: query.project_id,
+      date_from: query.date_from,
+      date_to: query.date_to,
+      ...(mode === 'personal' ? { customer_id: query.customer_id, mine_only: true } : {}),
+    };
     timeReportChatContext.current = context;
     return () => {
       if (timeReportChatContext.current === context) timeReportChatContext.current = null;
@@ -121,7 +122,7 @@
   const hasManagerAccess = $derived(managedProjects.length > 0);
 
   // Derived: selected project details
-  const selectedProject = $derived(managedProjects.find(p => p.id === parseInt(selectedProjectId)));
+  const reportProject = $derived(managedProjects.find(p => p.id === Number(appliedProjectQuery?.project_id)));
 
   // Project mode computed data
   const projectSummary = $derived.by(() => {
@@ -133,14 +134,14 @@
     const totalHours = Math.round((totalMinutes / 60) * 100) / 100;
 
     // All-time total hours from the project catalog (unaffected by date filters)
-    const allTimeTotal = selectedProject?.total_hours
-      ? Math.round(selectedProject.total_hours * 100) / 100
+    const allTimeTotal = reportProject?.total_hours
+      ? Math.round(reportProject.total_hours * 100) / 100
       : totalHours;
 
     // Budget from project settings
     let budgetPercent = null;
     let budgetLabel = '';
-    const maxHours = selectedProject?.settings?.max_hours;
+    const maxHours = reportProject?.settings?.max_hours;
     if (maxHours && maxHours > 0) {
       budgetPercent = Math.round((allTimeTotal / maxHours) * 100);
       budgetLabel = `${allTimeTotal} / ${maxHours}h (${budgetPercent}%)`;
@@ -152,8 +153,9 @@
 
     // Avg hours per day
     let avgPerDay = 0;
-    if (projectDateFrom && projectDateTo) {
-      const daysDiff = Math.ceil((new Date(projectDateTo).getTime() - new Date(projectDateFrom).getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    if (appliedProjectQuery) {
+      const { date_from, date_to } = appliedProjectQuery;
+      const daysDiff = Math.ceil((Date.parse(date_to) - Date.parse(date_from)) / 86400000) + 1;
       avgPerDay = Math.round((totalHours / daysDiff) * 100) / 100;
     }
 
@@ -256,7 +258,7 @@
     const generation = ++personalLoadGeneration;
     loading = true;
     try {
-      const query = { ...filters, timezone: reportTimezone };
+      const query = { ...filters, timezone: reportTimezone, mine: true };
       const [aggregate, page] = await Promise.all([
         time.worklogs.aggregate(query),
         time.worklogs.getPage({ ...query, page_size: ENTRY_PAGE_SIZE, page: 1 }),
@@ -264,7 +266,8 @@
       if (generation !== personalLoadGeneration) return;
       summary = buildSummary(aggregate?.totals, { dateFrom: query.date_from, dateTo: query.date_to });
       worklogs = page?.data || [];
-      entryTotal = page?.pagination?.total ?? worklogs.length;
+      entryTotal = page?.pagination?.total_items ?? page?.pagination?.total ?? worklogs.length;
+      appliedPersonalQuery = query;
       lastPersonalQueryKey = queryKey;
       if (submitted) submittedPersonalQueryKey = queryKey;
     } catch (error) {
@@ -275,17 +278,17 @@
   }
 
   async function loadMoreEntries() {
-    if (loadingMoreEntries) return;
+    if (loading || loadingMoreEntries || !appliedPersonalQuery) return;
     const generation = personalLoadGeneration;
     const nextPage = Math.floor(worklogs.length / ENTRY_PAGE_SIZE) + 1;
     loadingMoreEntries = true;
     try {
       const page = await time.worklogs.getPage(
-        { ...filters, timezone: reportTimezone, page_size: ENTRY_PAGE_SIZE, page: nextPage }
+        { ...appliedPersonalQuery, page_size: ENTRY_PAGE_SIZE, page: nextPage }
       );
       if (generation !== personalLoadGeneration) return;
       worklogs = [...worklogs, ...(page?.data || [])];
-      entryTotal = page?.pagination?.total ?? entryTotal;
+      entryTotal = page?.pagination?.total_items ?? page?.pagination?.total ?? entryTotal;
     } catch (error) {
       console.error('Failed to load more worklogs:', error);
     } finally {
@@ -295,15 +298,16 @@
 
   // Fetches every remaining entry page (server-side paging, large pages) for
   // the CSV/PDF exports, which keep their full raw-entry contract.
-  async function fetchAllPersonalEntries() {
+  async function fetchReportEntries(query) {
     const seen = new Set();
     const rows = [];
     let page = 1;
     let totalPages = 1;
     while (page <= totalPages) {
-      const document = await time.worklogs.getPage(
-        { ...filters, timezone: reportTimezone, page_size: EXPORT_PAGE_SIZE, page }
-      );
+      const params = { ...query, page_size: EXPORT_PAGE_SIZE, page };
+      const document = query.mine
+        ? await time.worklogs.getPage(params)
+        : await time.projects.getWorklogsPage(query.project_id, params);
       for (const row of document?.data || []) {
         const key = row.id ?? `${row.user_id}:${row.start_time}:${row.end_time}:${row.description}`;
         if (seen.has(key)) continue;
@@ -336,6 +340,7 @@
       };
       const aggregate = await time.worklogs.aggregate(dateFilters);
       if (generation !== projectLoadGeneration) return;
+      appliedProjectQuery = dateFilters;
       projectAggregate = aggregate || { daily: [], totals: [] };
       lastProjectQueryKey = queryKey;
       if (submitted) submittedProjectQueryKey = queryKey;
@@ -344,24 +349,6 @@
     } finally {
       if (generation === projectLoadGeneration) projectLoading = false;
     }
-  }
-
-  async function fetchAllProjectEntries() {
-    const rows = [];
-    let page = 1;
-    let totalPages = 1;
-    while (page <= totalPages) {
-      const dateFilters = { timezone: reportTimezone, project_id: selectedProjectId };
-      if (projectDateFrom) dateFilters.date_from = projectDateFrom;
-      if (projectDateTo) dateFilters.date_to = projectDateTo;
-      const document = await time.projects.getWorklogsPage(selectedProjectId, {
-        ...dateFilters, page_size: EXPORT_PAGE_SIZE, page,
-      });
-      rows.push(...(document?.data || []));
-      totalPages = document?.pagination?.total_pages || 1;
-      page += 1;
-    }
-    return rows;
   }
 
   /** @returns {string} */
@@ -462,7 +449,7 @@
         customer_id: null,
         customer_name: '',
         project_id: Number(selectedProjectId),
-        project_name: selectedProject?.name ?? '',
+        project_name: reportProject?.name ?? '',
         date_from: projectDateFrom,
         date_to: projectDateTo,
         description_filter: '',
@@ -555,20 +542,22 @@
   }
 
   // Export functions
-  function exportToCSV() {
+  async function exportToCSV() {
     exportLoading = true;
-
-    if (mode === 'project') {
-      exportProjectCSV();
-    } else {
-      exportPersonalCSV();
+    try {
+      if (mode === 'project') await exportProjectCSV();
+      else await exportPersonalCSV();
+    } catch (error) {
+      surfaceError(error, { context: 'exportTimeReportCsv' });
+    } finally {
+      exportLoading = false;
     }
-
-    exportLoading = false;
   }
 
   async function exportPersonalCSV() {
-    const allEntries = await fetchAllPersonalEntries();
+    const query = appliedPersonalQuery;
+    const allEntries = await fetchReportEntries(query);
+    if (query !== appliedPersonalQuery) return;
     const headers = ['Date', 'Customer', 'Project', 'Description', 'Start Time', 'End Time', 'Duration (hours)'];
     /** @type {(string | number)[][]} */
     const csvData = [headers];
@@ -596,11 +585,13 @@
       csvData.push(['Top Customer', topCustomerName(), '', '', '', '', summary.topCustomer.hours]);
     }
 
-    downloadCSV(csvData, `time-report-${filters.date_from}-to-${filters.date_to}.csv`);
+    downloadCSV(csvData, `time-report-${query.date_from}-to-${query.date_to}.csv`);
   }
 
   async function exportProjectCSV() {
-    const allEntries = await fetchAllProjectEntries();
+    const query = appliedProjectQuery;
+    const allEntries = await fetchReportEntries(query);
+    if (query !== appliedProjectQuery) return;
     const headers = ['Date', 'Member', 'Customer', 'Project', 'Description', 'Start Time', 'End Time', 'Duration (hours)'];
     /** @type {(string | number)[][]} */
     const csvData = [headers];
@@ -630,8 +621,8 @@
       csvData.push([m.user_name, m.hours, m.entries, m.avgPerDay]);
     });
 
-    const projectName = selectedProject?.name || 'project';
-    downloadCSV(csvData, `project-report-${projectName}-${projectDateFrom}-to-${projectDateTo}.csv`);
+    const projectName = reportProject?.name || 'project';
+    downloadCSV(csvData, `project-report-${projectName}-${query.date_from}-to-${query.date_to}.csv`);
   }
 
   function downloadCSV(csvData, filename) {
@@ -653,9 +644,9 @@
 
     try {
       if (mode === 'project') {
-        exportProjectPDF();
+        await exportProjectPDF();
       } else {
-        exportPersonalPDF();
+        await exportPersonalPDF();
       }
     } catch (error) {
       surfaceError(error, { context: 'exportTimeReportPdf' });
@@ -665,12 +656,14 @@
   }
 
   async function exportPersonalPDF() {
-    const allEntries = await fetchAllPersonalEntries();
+    const query = appliedPersonalQuery;
+    const allEntries = await fetchReportEntries(query);
+    if (query !== appliedPersonalQuery) return;
     const report = buildTimeReportMarkdown({
       title: 'Time Tracking Report',
       period: {
-        from: filters.date_from || 'All time',
-        to: filters.date_to || 'Present',
+        from: query.date_from,
+        to: query.date_to,
       },
       generated: formatAuthenticatedInstant(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
       summary: [
@@ -696,8 +689,10 @@
   }
 
   async function exportProjectPDF() {
-    const allEntries = await fetchAllProjectEntries();
-    const projectName = selectedProject?.name || 'Project';
+    const query = appliedProjectQuery;
+    const allEntries = await fetchReportEntries(query);
+    if (query !== appliedProjectQuery) return;
+    const projectName = reportProject?.name || 'Project';
     const summaryRows = [
       { label: 'Total Hours', value: `${projectSummary.totalHours}h` },
       { label: 'Contributors', value: projectSummary.contributors },
@@ -710,8 +705,8 @@
     const report = buildTimeReportMarkdown({
       title: `Project Time Report: ${projectName}`,
       period: {
-        from: projectDateFrom || 'All time',
-        to: projectDateTo || 'Present',
+        from: query.date_from,
+        to: query.date_to,
       },
       generated: formatAuthenticatedInstant(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
       summary: summaryRows,
@@ -981,7 +976,7 @@
           variant="secondary"
           size="small"
           dataTestid="time-report-load-more"
-          disabled={loadingMoreEntries}
+          disabled={loading || loadingMoreEntries}
           onclick={loadMoreEntries}
         >
           {loadingMoreEntries ? t('common.loading') : t('common.loadMore')}
@@ -1011,7 +1006,7 @@
       </div>
       <div>
         <label for="project-date-from" class="block text-xs mb-2" style="color: var(--ds-text-subtle);">{t('time.reports.fromDate')}</label>
-        <Input id="project-date-from" type="date" bind:value={projectDateFrom} size="small" />
+        <Input id="project-date-from" type="date" bind:value={projectDateFrom} size="small" dataTestid="project-report-date-from" />
       </div>
       <div>
         <label for="project-date-to" class="block text-xs mb-2" style="color: var(--ds-text-subtle);">{t('time.reports.toDate')}</label>
