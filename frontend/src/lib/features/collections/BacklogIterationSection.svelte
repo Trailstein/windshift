@@ -50,7 +50,7 @@
   };
 
   let sectionName = $derived(iteration ? iteration.name : t('collections.backlog'));
-  let lozengeColor = $derived(iteration ? (statusColors[iteration.status] || 'grey') : null);
+  let lozengeColor = $derived(iteration?.status ? (statusColors[iteration.status] || 'grey') : null);
   let dateRange = $derived.by(() => {
     if (!iteration) return null;
     const parts = [];
@@ -58,8 +58,9 @@
     if (iteration.end_date) parts.push(formatDateShort(iteration.end_date));
     return parts.length > 0 ? parts.join(' - ') : null;
   });
-  let canStart = $derived(iteration && !iteration.is_global && iteration.status === 'planned');
-  let canComplete = $derived(iteration && !iteration.is_global && iteration.status === 'active');
+  let canManage = $derived(iteration && !iteration.readOnly && !iteration.is_global);
+  let canStart = $derived(canManage && iteration.status === 'planned');
+  let canComplete = $derived(canManage && iteration.status === 'active');
   let sectionId = $derived(iteration ? iteration.id : 'unassigned');
   function virtualAttachment(node) { return virtualRow?.attach(node); }
 

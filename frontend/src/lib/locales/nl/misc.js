@@ -270,6 +270,14 @@ export default {
     filterByIteration: 'Filteren op iteratie',
     addGlobalIteration: 'Iteratie toevoegen',
     showCompletedIterations: 'Voltooide iteraties tonen',
+    configureBacklog: 'Backlogiteraties instellen',
+    showCompletedHint: 'Toon voltooide en geannuleerde iteraties met hun items.',
+    showOpenFromCompleted: 'Openstaande items uit gesloten iteraties groeperen',
+    showOpenFromCompletedHint:
+      'Toon onafgerond werk in een aparte sectie, ook als voltooide en geannuleerde iteraties verborgen zijn.',
+    openFromCompleted: 'Openstaande items uit gesloten iteraties',
+    pinnedGlobalsHint:
+      'Selecteer globale iteraties die ook leeg zichtbaar blijven. Iteraties met overeenkomende items verschijnen automatisch. Voor voltooide iteraties gelden de instellingen hierboven.',
 
     // Status
     status: {

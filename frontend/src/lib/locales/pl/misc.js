@@ -280,6 +280,14 @@ export default {
     filterByIteration: 'Filtruj według iteracji',
     addGlobalIteration: 'Dodaj iterację',
     showCompletedIterations: 'Pokaż ukończone iteracje',
+    configureBacklog: 'Konfiguruj iteracje w backlogu',
+    showCompletedHint: 'Pokaż ukończone i anulowane iteracje wraz z ich elementami.',
+    showOpenFromCompleted: 'Grupuj otwarte elementy z zamkniętych iteracji',
+    showOpenFromCompletedHint:
+      'Pokaż niedokończone zadania w osobnej sekcji, nawet gdy ukończone i anulowane iteracje są ukryte.',
+    openFromCompleted: 'Otwarte elementy z zamkniętych iteracji',
+    pinnedGlobalsHint:
+      'Wybierz iteracje globalne widoczne nawet wtedy, gdy są puste. Iteracje z pasującymi elementami pojawią się automatycznie. Do ukończonych iteracji mają zastosowanie powyższe ustawienia.',
 
     // Status
     status: {
