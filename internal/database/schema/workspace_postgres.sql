@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 	display_mode TEXT DEFAULT 'default', -- Display mode for workspace layout (default, board)
 	internal_comments_enabled BOOLEAN DEFAULT false, -- Allow internal comments on all items (not just portal requests)
 	restrict_assignees_to_members BOOLEAN DEFAULT false, -- Limit assignees to explicit Editor/Administrator role holders
+	agent_pr_trigger_token TEXT NOT NULL DEFAULT '',
 	is_template BOOLEAN DEFAULT false, -- Workspace can be used as a creation template
 	created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 	updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP

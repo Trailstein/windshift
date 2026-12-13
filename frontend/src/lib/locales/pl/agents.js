@@ -2,6 +2,13 @@
 
 export default {
   workspaceAgents: {
+    prCommand: {
+      example: 'Dodaj komentarz „{command} popraw testy” w powiązanym PR, aby poprosić odpowiedzialnego agenta o kontynuację.',
+      edit: 'Edytuj polecenie PR obszaru roboczego',
+      label: 'Polecenie PR obszaru roboczego',
+      help: 'Dotyczy wszystkich agentów programistycznych w tym obszarze roboczym. Zacznij od /, ! lub @, a następnie użyj maksymalnie 32 liter, cyfr, łączników lub podkreśleń.',
+      mention: 'Polecenie z @ może powiadomić niepowiązanego użytkownika na platformie Git.',
+    },
     availability: {
       ready: 'Gotowy',
       offline: 'Offline · kolejkuje pracę',

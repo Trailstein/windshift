@@ -36251,6 +36251,10 @@
                   "description": "The active value.",
                   "type": "boolean"
                 },
+                "agent_pr_trigger_token": {
+                  "description": "The agent pr trigger token value.",
+                  "type": "string"
+                },
                 "avatar_url": {
                   "description": "The avatar url value.",
                   "nullable": true,
@@ -36330,6 +36334,7 @@
               },
               "required": [
                 "active",
+                "agent_pr_trigger_token",
                 "color",
                 "created_at",
                 "default_view",
@@ -43695,6 +43700,10 @@
                 "description": "The active value.",
                 "type": "boolean"
               },
+              "agent_pr_trigger_token": {
+                "description": "The agent pr trigger token value.",
+                "type": "string"
+              },
               "avatar_url": {
                 "description": "The avatar url value.",
                 "nullable": true,
@@ -43774,6 +43783,7 @@
             },
             "required": [
               "active",
+              "agent_pr_trigger_token",
               "color",
               "created_at",
               "default_view",
@@ -67491,6 +67501,11 @@
             "nullable": true,
             "type": "boolean"
           },
+          "agent_pr_trigger_token": {
+            "description": "The agent pr trigger token value.",
+            "nullable": true,
+            "type": "string"
+          },
           "avatar_url": {
             "description": "The avatar url value.",
             "nullable": true,
@@ -67566,6 +67581,10 @@
               "active": {
                 "description": "The active value.",
                 "type": "boolean"
+              },
+              "agent_pr_trigger_token": {
+                "description": "The agent pr trigger token value.",
+                "type": "string"
               },
               "avatar_url": {
                 "description": "The avatar url value.",
@@ -67646,6 +67665,7 @@
             },
             "required": [
               "active",
+              "agent_pr_trigger_token",
               "color",
               "created_at",
               "default_view",
@@ -96067,6 +96087,10 @@
                 "description": "The active value.",
                 "type": "boolean"
               },
+              "agent_pr_trigger_token": {
+                "description": "The agent pr trigger token value.",
+                "type": "string"
+              },
               "avatar_url": {
                 "description": "The avatar url value.",
                 "nullable": true,
@@ -96146,6 +96170,7 @@
             },
             "required": [
               "active",
+              "agent_pr_trigger_token",
               "color",
               "created_at",
               "default_view",

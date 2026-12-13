@@ -1527,7 +1527,7 @@ func orderReposPrimaryFirst(binding *models.WorkspaceAgentBinding) []models.Bind
 	return out
 }
 
-// PRCommentContinuation carries one detected "@agent" PR comment that should
+// PRCommentContinuation carries one detected PR comment command that should
 // continue its PR. Built by the SCM comment poller (sync.go) and handed here.
 type PRCommentContinuation struct {
 	WorkspaceID int
@@ -1598,8 +1598,6 @@ func (s *BindingService) StartPRCommentContinuationDetailed(ctx context.Context,
 	if !binding.HasRepo() || !binding.HasRepoSlug(in.RepoSlug) {
 		return PRCommentStartResult{Terminal: true, Reason: "The PR owner no longer has push access to this repository."}, nil
 	}
-	// Dedup: a repeat "@agent" while the agent is already working is a nudge, not
-	// a second job (mirrors the @mention trigger).
 	active, err := s.runs.CountActiveRunsForBindingItem(ctx, binding.ID, in.ItemID)
 	if err != nil {
 		return PRCommentStartResult{}, fmt.Errorf("count active runs for binding %d: %w", binding.ID, err)

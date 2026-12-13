@@ -24,7 +24,7 @@ const (
 
 const (
 	// DefaultAgentTriggerToken is the literal PR continuation keyword.
-	DefaultAgentTriggerToken = "@agent"
+	DefaultAgentTriggerToken = "/agent"
 	// AgentCommentMarker lets the PR poller recognize agent-authored comments.
 	AgentCommentMarker = "<!-- windshift-agent -->"
 )

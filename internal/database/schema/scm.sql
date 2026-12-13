@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS scm_pr_body_processing (
 );
 
 -- PR comment cursors: per-PR high-water mark of the last SCM comment id the
--- "@agent" continuation poller has processed, so each sync tick only looks at
+-- continuation poller has processed, so each sync tick only looks at
 -- newer comments and never re-fires an old one (idempotency layer of the
 -- comment loop guard, WI-426).
 CREATE TABLE IF NOT EXISTS pr_comment_cursors (

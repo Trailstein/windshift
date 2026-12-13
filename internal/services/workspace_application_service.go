@@ -21,6 +21,7 @@ var (
 )
 
 var workspaceKeyPattern = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+var agentPRTriggerPattern = regexp.MustCompile(`^[/!@][A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
 // ValidWorkspaceKey reports whether key satisfies the shared workspace key
 // contract: 2-10 alphanumeric characters. Callers normalize input (trim,
@@ -169,6 +170,9 @@ func validateWorkspaceCreate(params CreateWorkspaceParams) error {
 }
 
 func validateWorkspaceUpdate(params UpdateWorkspaceParams) error {
+	if params.AgentPRTriggerToken != nil && !agentPRTriggerPattern.MatchString(*params.AgentPRTriggerToken) {
+		return fmt.Errorf("%w: PR command must start with /, ! or @ followed by 1 to 32 letters, digits, underscores or hyphens, starting with a letter or digit", ErrWorkspaceMutationInvalid)
+	}
 	if params.Name != nil && (*params.Name == "" || len(*params.Name) > 100) {
 		return fmt.Errorf("%w: name must contain 1 to 100 characters", ErrWorkspaceMutationInvalid)
 	}

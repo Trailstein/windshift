@@ -2,6 +2,13 @@
 
 export default {
   workspaceAgents: {
+    prCommand: {
+      example: 'Commentez « {command} corrige les tests » sur une PR liée pour demander à l’agent responsable de continuer.',
+      edit: 'Modifier la commande de PR de l’espace de travail',
+      label: 'Commande de PR de l’espace de travail',
+      help: 'S’applique à tous les agents de développement de cet espace. Commencez par /, ! ou @, puis ajoutez au maximum 32 lettres, chiffres, tirets ou traits de soulignement.',
+      mention: 'Une commande en @ peut notifier une personne sans rapport avec la PR sur la plateforme Git.',
+    },
     availability: {
       ready: 'Prêt',
       offline: 'Hors ligne · met le travail en file d’attente',

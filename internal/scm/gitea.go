@@ -25,7 +25,7 @@ var (
 	_ IssueProvider                = (*GiteaProvider)(nil) // Forgejo/Gitea issue↔item sync
 	_ PaginatedIssueProvider       = (*GiteaProvider)(nil)
 	_ RepositoryCommentProvider    = (*GiteaProvider)(nil)
-	_ IssueCommentProvider         = (*GiteaProvider)(nil) // WI-426: drives the "@agent" PR-comment trigger
+	_ IssueCommentProvider         = (*GiteaProvider)(nil)
 	_ PullRequestReviewProvider    = (*GiteaProvider)(nil)
 	_ RepositoryPermissionProvider = (*GiteaProvider)(nil)
 	_ WebhookUpdater               = (*GiteaProvider)(nil)

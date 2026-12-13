@@ -161,7 +161,15 @@ func (s *SyncService) hasReviewKindLedger(ctx context.Context, repoID, prNumber 
 // webhook adapters can call it directly; periodic polling calls the same path
 // as reconciliation, and the ledger uniqueness key prevents double admission.
 func (s *SyncService) IngestPRReviewEvent(ctx context.Context, provider Provider, owner, repo string, pr PullRequest, repoID, workspaceID, itemID int, event IssueComment) (int64, error) {
-	if strings.Contains(event.Body, models.AgentCommentMarker) || !hasAgentTrigger(event.Body) {
+	trigger, err := services.LoadAgentPRTrigger(ctx, s.db, workspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return s.ingestPRReviewEvent(ctx, provider, owner, repo, pr, repoID, workspaceID, itemID, event, trigger)
+}
+
+func (s *SyncService) ingestPRReviewEvent(ctx context.Context, provider Provider, owner, repo string, pr PullRequest, repoID, workspaceID, itemID int, event IssueComment, trigger services.AgentPRTrigger) (int64, error) {
+	if !hasAgentTrigger(event.Body, trigger) {
 		return 0, nil
 	}
 	eventID, err := s.insertPRReviewEvent(ctx, repoID, workspaceID, itemID, pr.Number, event)
@@ -169,7 +177,7 @@ func (s *SyncService) IngestPRReviewEvent(ctx context.Context, provider Provider
 		return 0, err
 	}
 	if s.continuationStarter != nil {
-		s.processPRReviewInbox(ctx, provider, owner, repo, pr, repoID, workspaceID)
+		s.processPRReviewInbox(ctx, provider, owner, repo, pr, repoID, workspaceID, trigger)
 	}
 	return eventID, nil
 }
@@ -269,7 +277,7 @@ func (s *SyncService) ensureEventReply(ctx context.Context, issues IssueCommentP
 	}
 }
 
-func (s *SyncService) processPRReviewInbox(ctx context.Context, provider Provider, owner, repo string, pr PullRequest, repoID, workspaceID int) {
+func (s *SyncService) processPRReviewInbox(ctx context.Context, provider Provider, owner, repo string, pr PullRequest, repoID, workspaceID int, trigger services.AgentPRTrigger) {
 	issues, ok := provider.(IssueCommentProvider)
 	if !ok {
 		return
@@ -289,7 +297,7 @@ func (s *SyncService) processPRReviewInbox(ctx context.Context, provider Provide
 			}
 			continue
 		case "reply_pending":
-			s.ensureEventReply(ctx, issues, owner, repo, pr.Number, event, "terminal", event.TerminalBody)
+			s.ensureEventReply(ctx, issues, owner, repo, pr.Number, event, "terminal", trigger.Strip(event.TerminalBody))
 			continue
 		}
 		allowed, reason, authErr := s.authorizePRReviewEvent(ctx, provider, repoID, workspaceID, owner, repo, IssueComment{

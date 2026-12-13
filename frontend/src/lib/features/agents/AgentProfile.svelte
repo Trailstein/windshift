@@ -39,6 +39,7 @@
   import ConfirmDialog from '../../dialogs/ConfirmDialog.svelte';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
   import AgentRunnerSetup from './AgentRunnerSetup.svelte';
+  import AgentPRCommand from './AgentPRCommand.svelte';
 
   let { workspaceId, agentId, tab = 'overview' } = $props();
 
@@ -791,6 +792,11 @@
                   ? 'Assignment, mentions, and workspace chat'
                   : 'Direct assignment and mentions'}
               </p>
+              {#if agent.profile_type === 'coding' || agent.profile_type === 'legacy'}
+                {#key workspaceId}
+                  <AgentPRCommand {workspaceId} canEdit={canAdmin && agent.lifecycle !== 'archived'} />
+                {/key}
+              {/if}
             </div>
           </div>
         </Card>

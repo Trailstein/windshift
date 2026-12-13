@@ -128,7 +128,7 @@ func (s *WorkspaceService) List(params WorkspaceListParams) ([]models.Workspace,
 	// instead of a separate COUNT per fetched page.
 	rows, err := s.db.Query(`
 		SELECT w.id, w.name, w.key, w.description, w.active, w.is_template, w.is_personal,
-		       w.icon, w.color, w.internal_comments_enabled, w.restrict_assignees_to_members,
+		       w.icon, w.color, w.internal_comments_enabled, w.restrict_assignees_to_members, w.agent_pr_trigger_token,
 		       w.created_at, w.updated_at,
 		       COUNT(*) OVER ()
 		FROM workspaces w
@@ -147,7 +147,7 @@ func (s *WorkspaceService) List(params WorkspaceListParams) ([]models.Workspace,
 		var ws models.Workspace
 		var icon, color sql.NullString
 		err = rows.Scan(&ws.ID, &ws.Name, &ws.Key, &ws.Description, &ws.Active, &ws.IsTemplate, &ws.IsPersonal,
-			&icon, &color, &ws.InternalCommentsEnabled, &ws.RestrictAssigneesToMembers,
+			&icon, &color, &ws.InternalCommentsEnabled, &ws.RestrictAssigneesToMembers, &ws.AgentPRTriggerToken,
 			&ws.CreatedAt, &ws.UpdatedAt, &total)
 		if err != nil {
 			continue
@@ -479,6 +479,7 @@ type UpdateWorkspaceParams struct {
 	// RestrictAssigneesToMembers limits the assignee roster to explicit Editor
 	// and Administrator role holders.
 	RestrictAssigneesToMembers *bool
+	AgentPRTriggerToken        *string
 	TimeProjectCategories      *[]int
 	IsTemplate                 *bool
 }
@@ -562,6 +563,9 @@ func (s *WorkspaceService) Update(params UpdateWorkspaceParams) (*models.Workspa
 	}
 	if params.RestrictAssigneesToMembers != nil {
 		appendField("restrict_assignees_to_members", *params.RestrictAssigneesToMembers)
+	}
+	if params.AgentPRTriggerToken != nil {
+		appendField("agent_pr_trigger_token", *params.AgentPRTriggerToken)
 	}
 	if params.IsTemplate != nil {
 		appendField("is_template", *params.IsTemplate)

@@ -884,6 +884,13 @@ export default {
     },
   },
   "workspaceAgents": {
+    "prCommand": {
+      "example": "Kommentiere einen verknüpften PR mit „{command} korrigiere die Tests“, damit der zuständige Agent weiterarbeitet.",
+      "edit": "PR-Befehl des Arbeitsbereichs bearbeiten",
+      "label": "PR-Befehl des Arbeitsbereichs",
+      "help": "Gilt für alle Coding-Agenten in diesem Arbeitsbereich. Beginne mit /, ! oder @, gefolgt von bis zu 32 Buchstaben, Ziffern, Binde- oder Unterstrichen.",
+      "mention": "Ein @-Befehl kann unbeteiligte Personen auf der Git-Plattform benachrichtigen."
+    },
     "availability": {
       "archived": "Archiviert",
       "draft": "Entwurf",

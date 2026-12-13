@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -590,7 +589,7 @@ func continuationTerminalBody(info PostRunInfo) string {
 			body += "\n\nReason: " + boundPRNote(message)
 		}
 	}
-	if note := strings.TrimSpace(stripTriggerToken(info.Summary)); note != "" {
+	if note := strings.TrimSpace(info.Summary); note != "" {
 		body += "\n\n---\n\n" + boundPRNote(note)
 	}
 	return body
@@ -607,6 +606,13 @@ func (s *AgentPRService) completeContinuation(ctx context.Context, info PostRunI
 	if !ok {
 		return
 	}
+	trigger, err := LoadAgentPRTrigger(ctx, s.db, binding.WorkspaceID)
+	if err != nil {
+		s.logger.Printf("agent pr: load PR command run=%d: %v", info.RunID, err)
+		return
+	}
+	info.Summary = trigger.Strip(info.Summary)
+	info.Error = trigger.Strip(info.Error)
 	body := continuationTerminalBody(info)
 	eventID := info.Trigger.ContinueEventID
 	if eventID > 0 {
@@ -621,7 +627,7 @@ func (s *AgentPRService) completeContinuation(ctx context.Context, info PostRunI
 	if s.commentPR == nil {
 		return
 	}
-	err := s.commentPR(ctx, PRCommentRequest{ConnectionID: *repoMeta.SCMConnectionID, UserID: info.TriggeredByUserID, Owner: owner, Repo: repo, Number: info.Trigger.ContinuePRNumber, Body: body})
+	err = s.commentPR(ctx, PRCommentRequest{ConnectionID: *repoMeta.SCMConnectionID, UserID: info.TriggeredByUserID, Owner: owner, Repo: repo, Number: info.Trigger.ContinuePRNumber, Body: body})
 	if err != nil {
 		if eventID > 0 {
 			_, _ = s.db.ExecWriteContext(ctx, `UPDATE agent_pr_review_events SET last_error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, RedactString(err.Error()), eventID)
@@ -632,17 +638,6 @@ func (s *AgentPRService) completeContinuation(ctx context.Context, info PostRunI
 	if eventID > 0 {
 		_, _ = s.db.ExecWriteContext(ctx, `UPDATE agent_pr_review_events SET status='replied', last_error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?`, eventID)
 	}
-}
-
-// triggerTokenRE matches the literal agent trigger token case-insensitively so
-// it can be stripped from any agent-authored comment body. Stripping the token
-// from the agent's own output is loop-guard layer 2: even if the marker layer
-// failed, the agent's comment carries no token to re-fire the poller.
-var triggerTokenRE = regexp.MustCompile("(?i)" + regexp.QuoteMeta(models.DefaultAgentTriggerToken))
-
-// stripTriggerToken removes every occurrence of the trigger token from s.
-func stripTriggerToken(s string) string {
-	return triggerTokenRE.ReplaceAllString(s, "")
 }
 
 // upsertItemSCMLink writes (or refreshes) the pull_request link row that

@@ -2,6 +2,13 @@
 
 export default {
   workspaceAgents: {
+    prCommand: {
+      example: 'Comment “{command} fix the tests” on a linked PR to ask the agent that owns it to continue.',
+      edit: 'Edit workspace PR command',
+      label: 'Workspace PR command',
+      help: 'Applies to all coding agents in this workspace. Start with /, ! or @ and use up to 32 letters, digits, hyphens or underscores.',
+      mention: 'An @ command can notify an unrelated user on the Git host.',
+    },
     availability: {
       ready: 'Ready',
       offline: 'Offline · queues work',

@@ -4593,6 +4593,14 @@ END $$;
 			ALTER TABLE themes ADD COLUMN IF NOT EXISTS button_color_dark TEXT NOT NULL DEFAULT '';
 		`,
 	},
+	{
+		Version:       "20261213_workspace_agent_pr_trigger",
+		Name:          "Allow workspaces to override the coding agent PR comment command",
+		CheckSQLite:   sqliteColumnCheck("workspaces", "agent_pr_trigger_token"),
+		CheckPostgres: pgColumnCheck("workspaces", "agent_pr_trigger_token"),
+		SQLite:        `ALTER TABLE workspaces ADD COLUMN agent_pr_trigger_token TEXT NOT NULL DEFAULT ''`,
+		Postgres:      `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS agent_pr_trigger_token TEXT NOT NULL DEFAULT ''`,
+	},
 }
 
 const generalChatDraftsMigration = `
