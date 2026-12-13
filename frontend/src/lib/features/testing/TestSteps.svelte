@@ -20,9 +20,11 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import { caseListQuery } from './testCaseNavigation.js';
 
   let { workspaceId = null } = $props();
+  const styles = useGradientStyles();
   const canManage = $derived(workspacePermissions.canManageTests(workspaceId));
 
   let testCase = $state(null);
@@ -222,16 +224,20 @@
 </script>
 
 <!-- Header -->
-<div class="p-6 pb-0">
-  {#if loading}
-    <StateDisplay type="loading" message={t('common.loading')} size="lg" />
-  {:else if error}
-    <StateDisplay type="error" title={t('common.error')} message={error} size="lg" />
+<div class="p-4 pb-0 sm:p-6 sm:pb-0">
+  {#if loading || error}
+    <Card style={styles.tableStyle()}>
+      {#if loading}
+        <StateDisplay type="loading" message={t('common.loading')} size="lg" />
+      {:else}
+        <StateDisplay type="error" title={t('common.error')} message={error} size="lg" />
+      {/if}
+    </Card>
   {:else if testCase}
-    <PageHeader title={t('testing.testStepsFor', { title: testCase.title })} marginClass="mb-4">
+    <PageHeader title={t('testing.testStepsFor', { title: testCase.title })} textStyle={styles.textStyle} marginClass="mb-0">
       {#snippet actions()}
-        <div class="flex items-center gap-3">
-          <BackButton onclick={goBack} testid="test-steps-back" label={t('testing.backToTestCases')} />
+        <div class="flex flex-wrap items-center gap-3">
+          <BackButton onclick={goBack} testid="test-steps-back" label={t('testing.backToTestCases')} style={styles.textStyle} class="hover:underline" />
           {#if canManage && !showStepForm}
             <Button
               variant="primary"
@@ -249,7 +255,7 @@
       {/snippet}
     </PageHeader>
     {#if testCase.preconditions}
-      <AlertBox variant="info" class="mb-6">
+      <AlertBox variant="info" class="mt-4">
         <strong>{t('testing.preconditions')}:</strong> {testCase.preconditions}
       </AlertBox>
     {/if}
@@ -258,16 +264,16 @@
 
 {#if !loading && !error && testCase}
   <!-- Content -->
-  <div class="p-6">
+  <div class="p-4 sm:p-6">
     <!-- Add Step Form (if showing) -->
     {#if showStepForm}
-      <Card variant="raised" padding="spacious" shadow class="test-step-form mb-6">
+      <Card variant="raised" padding="spacious" rounded="xl" style={styles.cardStyle()} shadow class="test-step-form mb-6">
         <h4 class="text-lg font-medium mb-4" style="color: var(--ds-text);">
           {editingStep ? t('testing.editTestStep') : t('testing.addTestStep')}
         </h4>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <form onsubmit={(e) => { e.preventDefault(); handleStepSubmit(); }} onkeydown={handleFormKeydown}>
-          <div class="grid grid-cols-3 gap-4">
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <!-- Action Column -->
             <div>
               <Label color="default" class="mb-2" required>{t('testing.action')}</Label>
@@ -341,6 +347,8 @@
     <!-- Test Steps List -->
     <DataTable
       {columns}
+      class="rounded-xl border shadow-sm"
+      style={styles.tableStyle()}
       data={testSteps}
       keyField="id"
       emptyMessage={t('testing.noTestStepsYet')}
@@ -386,7 +394,7 @@
 
     <!-- Steps Summary -->
     {#if testSteps && testSteps.length > 0}
-      <div class="mt-4 text-sm" style="color: var(--ds-text-subtle);">
+      <div class="mt-4 text-sm" style={styles.subtleTextStyle}>
         {t('testing.testStepsConfigured', { count: testSteps.length })}
       </div>
     {/if}

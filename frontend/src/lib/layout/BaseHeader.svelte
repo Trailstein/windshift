@@ -44,8 +44,8 @@
           <span class="min-w-0" data-testid="page-header-subtitle">{subtitleText}</span>
         {/if}
         {#if count !== null}
-          {#if subtitleText}<span style="color: var(--ds-text-disabled);">•</span>{/if}
-          <span style="color: var(--ds-text-disabled);">{count}</span>
+          {#if subtitleText}<span style="color: var(--ctx-text-subtle, var(--ds-text-disabled));">•</span>{/if}
+          <span style="color: var(--ctx-text-subtle, var(--ds-text-disabled));">{count}</span>
         {/if}
       </div>
     {/if}

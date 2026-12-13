@@ -17,11 +17,13 @@
   import EmptyState from '../components/EmptyState.svelte';
   import StateDisplay from '../components/StateDisplay.svelte';
   import AlertBox from '../components/AlertBox.svelte';
-  import Lozenge from '../components/Lozenge.svelte';
+  import Badge from '../components/Badge.svelte';
+  import { getStatusLabel, getStatusType } from '../utils/statusColors.js';
   import PageHeader from '../layout/PageHeader.svelte';
   import { tests } from '../api/tests/index.js';
   import BDDScenarioView from '../features/testing/BDDScenarioView.svelte';
   import { parseScenarioSpec } from '../features/testing/bddSpec.js';
+  import { testCasePriorities, testCaseStatuses } from '../features/testing/testCaseOptions.js';
   import { formatAuthenticatedDateTime as formatDateTimeLocale } from '../utils/authenticatedDateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
@@ -31,6 +33,7 @@
     testCaseId = null,
     workspaceId = null,
     embedded = false,
+    glass = false,
     listQuery = '',
     backLabel = null,
     onclose = null
@@ -124,16 +127,6 @@
     onclose?.();
   }
 
-  function getStatusColor(status) {
-    if (!status) return 'gray';
-    const normalized = status.toLowerCase();
-    if (normalized === 'passed') return 'green';
-    if (normalized === 'failed') return 'red';
-    if (normalized === 'blocked') return 'amber';
-    if (normalized === 'in_progress') return 'blue';
-    return 'gray';
-  }
-
   function getStatusIcon(status) {
     if (!status) return Clock;
     const normalized = status.toLowerCase();
@@ -154,16 +147,8 @@
     return 'var(--ds-icon)';
   }
 
-  // Priority color helper
-  function getPriorityColor(priority) {
-    const colors = {
-      low: '#6B7280',
-      medium: '#3B82F6',
-      high: '#F59E0B',
-      critical: '#EF4444'
-    };
-    return colors[priority] || colors.medium;
-  }
+  const priorities = $derived(testCasePriorities());
+  const statuses = $derived(testCaseStatuses());
 
   // Format duration helper
   function formatDuration(seconds) {
@@ -174,16 +159,10 @@
     if (hours > 0) return `${hours}h`;
     return `${minutes}m`;
   }
-
-  function getTestCaseStatusColor(status) {
-    if (status === 'inactive') return 'gray';
-    if (status === 'draft') return 'amber';
-    return 'green';
-  }
 </script>
 
 {#if embedded}
-  <Card variant="raised" padding="none" rounded="xl" shadow class="w-full max-h-full flex flex-col overflow-hidden">
+  <Card variant="raised" padding="none" rounded="xl" {glass} shadow class="w-full max-h-full flex flex-col overflow-hidden">
     <div class="flex-1 overflow-y-auto">
       {@render previewContent()}
     </div>
@@ -204,7 +183,7 @@
     <PageHeader
       title={testCase ? testCase.title : t('common.loading')}
       subtitle={testCase?.folder_name ? `${t('testCase.folder')}: ${testCase.folder_name}` : t('testCase.preview')}
-      marginClass="mb-0"
+      marginClass="mb-3"
     >
       {#snippet actions()}
         {#if embedded}
@@ -217,11 +196,13 @@
       {/snippet}
     </PageHeader>
     {#if testCase}
+      {@const priority = priorities[testCase.priority] || priorities.medium}
+      {@const status = statuses[testCase.status] || statuses.active}
       <div class="flex flex-wrap items-center gap-2">
-        <Lozenge customBg={getPriorityColor(testCase.priority || 'medium')} text={`${testCase.priority || 'medium'} ${t('testCase.priority')}`} />
-        <Lozenge color={getTestCaseStatusColor(testCase.status || 'active')} text={testCase.status || 'active'} />
+        <Badge variant={priority.variant}>{priority.label} {t('testCase.priority')}</Badge>
+        <Badge variant={status.variant}>{status.label}</Badge>
         {#if formatDuration(testCase.estimated_duration)}
-          <Lozenge color="gray" icon={Clock} text={formatDuration(testCase.estimated_duration)} />
+          <Badge icon={Clock}>{formatDuration(testCase.estimated_duration)}</Badge>
         {/if}
       </div>
     {/if}
@@ -400,6 +381,7 @@
                   {@const StatusIcon = getStatusIcon(execution.status)}
                   <Panel
                     href={`${workspaceTestsBasePath}/runs/${execution.run_id}`}
+                    class="block"
                     style="border-color: var(--ds-border); background-color: var(--ds-surface);"
                     padding="default"
                     rounded="lg"
@@ -417,7 +399,7 @@
                         <div class="font-medium text-sm truncate" style="color: var(--ds-text);">
                           {execution.run_name}
                         </div>
-                        <Lozenge color={getStatusColor(execution.status)} text={execution.status || 'not_run'} />
+                        <Badge variant={getStatusType(execution.status)}>{getStatusLabel(execution.status || 'not_run')}</Badge>
                       </div>
                       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" style="color: var(--ds-text-subtle);">
                         <span class="flex items-center gap-1">

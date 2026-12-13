@@ -18,6 +18,8 @@
 /** @type {PaneAppearance} */
 const WORKSPACE = { source: 'workspace' };
 /** @type {PaneAppearance} */
+const WORKSPACE_BACKGROUND = { source: 'workspace', contextVars: false };
+/** @type {PaneAppearance} */
 const WORKSPACE_NO_DOTS = { source: 'workspace', dotGrid: false };
 /** @type {PaneAppearance} */
 const WORKSPACE_PLAIN = { source: 'workspace', dotGrid: false, contextVars: false };
@@ -43,6 +45,9 @@ const VIEW_APPEARANCE = {
   'workspace-board-config': WORKSPACE_NO_DOTS,
   'collection-board-config': WORKSPACE_NO_DOTS,
   'workspace-queue': WORKSPACE,
+  'test-cases': WORKSPACE,
+  'test-case-detail': WORKSPACE_BACKGROUND,
+  'test-steps': WORKSPACE_BACKGROUND,
   'workspace-look-and-feel': WORKSPACE_PLAIN,
   homepage: DASHBOARD,
 };

@@ -2,10 +2,6 @@
   import { getContext, onMount, untrack } from 'svelte';
   import { createAttachmentKey } from 'svelte/attachments';
   import IconFolder from '@tabler/icons-svelte-runes/icons/folder';
-  import ArrowDown from '@lucide/svelte/icons/arrow-down';
-  import ArrowUp from '@lucide/svelte/icons/arrow-up';
-  import ChevronsUp from '@lucide/svelte/icons/chevrons-up';
-  import Minus from '@lucide/svelte/icons/minus';
   import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
   import IconEdit from '@tabler/icons-svelte-runes/icons/edit';
   import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
@@ -15,6 +11,7 @@
   import TestFolderNavigation from './TestFolderNavigation.svelte';
   import { buildFolderTree, flattenFolderTree } from './testFolderTree.js';
   import { TEST_CASE_NAVIGATION, caseListQuery } from './testCaseNavigation.js';
+  import { testCasePriorities, testCaseStatuses } from './testCaseOptions.js';
   import { VIRTUAL_SCROLL_CONTEXT } from '../../virtualization/types';
   import { tests } from '../../api/tests/index.js';
   import EmptyState from '../../components/EmptyState.svelte';
@@ -45,12 +42,14 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { surfaceError } from '../../stores/toasts.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import DescriptionText from '../../components/DescriptionText.svelte';
   import SearchInput from '../../components/SearchInput.svelte';
   import { useEventListener } from 'runed';
   import { createStepsShortcutCodes, STEPS_SHORTCUT_ALPHABET } from './testCaseShortcuts.js';
 
   let { workspaceId = null } = $props();
+  const styles = useGradientStyles();
 
   // Case, folder, and label mutations all require the test.manage tier
   // (server returns 404 otherwise), so every write affordance is gated on it.
@@ -123,20 +122,8 @@
   });
   let caseFormError = $state(null);
 
-  // Priority options for test cases
-  const priorityOptions = $derived([
-    { value: 'low', label: t('testing.priorityLow'), icon: ArrowDown, color: 'var(--ds-text-subtle)' },
-    { value: 'medium', label: t('testing.priorityMedium'), icon: Minus, color: 'var(--ds-status-info-text)' },
-    { value: 'high', label: t('testing.priorityHigh'), icon: ArrowUp, color: 'var(--ds-status-warning-text)' },
-    { value: 'critical', label: t('testing.priorityCritical'), icon: ChevronsUp, color: 'var(--ds-status-danger-text)' }
-  ]);
-
-  // Status options for test cases
-  const statusOptions = $derived([
-    { value: 'active', label: t('common.active') },
-    { value: 'inactive', label: t('common.inactive') },
-    { value: 'draft', label: t('testing.draft') }
-  ]);
+  const priorities = $derived(testCasePriorities());
+  const statuses = $derived(testCaseStatuses());
 
   // Helper to convert seconds to hours and minutes
   function secondsToHoursMinutes(seconds) {
@@ -743,7 +730,7 @@
 {/snippet}
 
 {#snippet priority(item)}
-  {@const option = priorityOptions.find(p => p.value === item.priority) || priorityOptions[1]}
+  {@const option = priorities[item.priority] || priorities.medium}
   {@const PriorityIcon = option.icon}
   <span class="inline-flex items-center gap-1.5 text-ds-text-subtle text-sm">
     <PriorityIcon size={15} color={option.color} />{option.label}
@@ -763,9 +750,11 @@
   </div>
 {/snippet}
 
-<div class="test-cases min-h-full p-4 sm:p-6 bg-ds-surface" bind:clientWidth={contentWidth}>
+<div class="test-cases min-h-full p-4 sm:p-6" bind:clientWidth={contentWidth} data-testid="test-case-list">
   <PageHeader
     title={t('testing.testCases')}
+    textStyle={styles.textStyle}
+    subtitleStyle={styles.subtleTextStyle}
     subtitle={getFolderPath(selectedFolder, $testFolders) || (selectedFolder ? t('testing.selectedFolder') : t('testing.allTests'))}
     count={loading || loadFailed ? null : `${visibleTestCases.length}${hasMoreTestCases || hiddenTestCaseCount ? '+' : ''}`}
     marginClass="mb-5"
@@ -789,7 +778,7 @@
       placeholder={t('testing.searchTestCases')} dataTestid="test-case-search"
       on_input={handleTestCaseSearchInput}
     />
-    <div class="w-48 max-w-full">
+    <div class="case-label-filter w-full sm:w-48">
       <LabelCombobox
         value={selectedLabelFilterId} placeholder={t('testing.allLabels')} labels={$testLabels} loading={loadingLabels}
         onSelect={({ value }) => updateQueryParams({ label: value, q: testCaseSearchQuery.trim() || null })}
@@ -802,10 +791,14 @@
     {/if}
   </div>
 
-  {#if loading}
-    <StateDisplay type="loading" message={t('common.loading')} />
-  {:else if loadFailed}
-    <StateDisplay type="error" title={t('testing.failedToLoadTests')} onRetry={() => loadTestCases(selectedFolder)} />
+  {#if loading || loadFailed}
+    <Panel style={styles.tableStyle()}>
+      {#if loading}
+        <StateDisplay type="loading" message={t('common.loading')} />
+      {:else}
+        <StateDisplay type="error" title={t('testing.failedToLoadTests')} onRetry={() => loadTestCases(selectedFolder)} />
+      {/if}
+    </Panel>
   {:else if !visibleTestCases.length}
     <EmptyState
       icon={IconFileCheck}
@@ -815,6 +808,8 @@
   {:else}
     <DataTable
       dense {columns} data={visibleTestCases} {priority} {labels}
+      class="rounded-xl border shadow-sm"
+      style={styles.tableStyle()}
       actionItems={canManageTests ? buildTestCaseActions : null}
       actionLabel={t('testing.testCaseActions')}
       actionTriggerTestid={item => `test-case-actions-${item.id}`}
@@ -836,7 +831,7 @@
             class:line-through={item.status === 'inactive'}
           >{item.title}</a>
           {#if item.status === 'draft' || item.status === 'inactive'}
-            <Lozenge color="gray" text={item.status === 'draft' ? t('testing.draft') : t('common.inactive')} />
+            <Lozenge color="gray" text={statuses[item.status].label} />
           {/if}
           {#if item.estimated_duration}
             <span class="text-xs text-ds-text-subtle">{formatDuration(item.estimated_duration)}</span>
@@ -972,10 +967,10 @@
       <!-- Priority, Status, and Duration row -->
       <div class="grid grid-cols-3 gap-4 mb-4">
         <FormField label={t('common.priority')} class="mb-0">
-          <Select bind:value={caseFormData.priority} size="small" options={priorityOptions} />
+          <Select bind:value={caseFormData.priority} size="small" options={Object.values(priorities)} />
         </FormField>
         <FormField label={t('common.status')} class="mb-0">
-          <Select bind:value={caseFormData.status} size="small" options={statusOptions} />
+          <Select bind:value={caseFormData.status} size="small" options={Object.values(statuses)} />
         </FormField>
         <FormField label={t('testing.estimatedDuration')} class="mb-0">
           <div class="flex items-center gap-2">
@@ -1254,6 +1249,13 @@
 </Modal>
 
 <style>
+  .case-label-filter {
+    --ds-background-input: var(--ctx-surface-raised, var(--ds-surface-raised));
+    --ds-border: var(--ctx-border, var(--ds-glass-border));
+    backdrop-filter: var(--ctx-backdrop, none);
+    border-radius: 0.25rem;
+  }
+
   .test-cases :global(tbody:has(tr[data-dragging])) {
     pointer-events: none;
   }

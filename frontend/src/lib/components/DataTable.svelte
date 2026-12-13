@@ -42,6 +42,7 @@
     // order on the server instead of sorting the rows they already hold.
     onSortChange = null,
     class: containerClass = 'rounded-lg border',
+    style: containerStyle = 'background-color: var(--ds-surface-raised); border-color: var(--ds-border);',
     ...slotProps
   } = $props();
 
@@ -176,7 +177,7 @@
   }
 </script>
 
-<div class="overflow-hidden {containerClass}" style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);">
+<div class="overflow-hidden {containerClass}" style={containerStyle}>
   {#if displayData.length === 0}
     <EmptyState
       icon={emptyIcon}
