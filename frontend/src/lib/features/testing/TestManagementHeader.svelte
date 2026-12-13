@@ -3,6 +3,10 @@
   import PageHeader from '../../layout/PageHeader.svelte';
   import MilestoneCombobox from '../../pickers/MilestoneCombobox.svelte';
   import { t } from '../../stores/i18n.svelte.js';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
+  import './testManagement.css';
+
+  const styles = useGradientStyles();
 
   let {
     title,
@@ -49,13 +53,13 @@
   });
 </script>
 
-<PageHeader {title} {subtitle}>
+<PageHeader {title} {subtitle} textStyle={styles.textStyle} subtitleStyle={styles.subtleTextStyle} marginClass="mb-5">
   {#snippet actions()}
-    <div class="flex flex-wrap items-center gap-3">
+    <div class="flex flex-wrap items-center gap-3" style={styles.contextVars}>
       {#if leadingActions}
         {@render leadingActions()}
       {/if}
-      <div class="min-w-48">
+      <div class="test-management-filter min-w-48">
         <MilestoneCombobox
           {workspaceId}
           bind:value={milestoneFilter}

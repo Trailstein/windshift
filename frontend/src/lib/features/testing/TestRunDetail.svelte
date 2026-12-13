@@ -20,6 +20,7 @@
   import { getStatusLabel, getTestStatusColor } from '../../utils/statusColors.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import { errorToast, infoToast } from '../../stores/toasts.svelte.js';
   import { loadTestRunDetail } from './testRunDetailData.js';
   import { formatExampleRow } from './bddSpec.js';
@@ -32,6 +33,7 @@
   let loading = $state(true);
 
   let workspaceId = $derived($currentRoute.params.id);
+  const appearance = useGradientStyles();
   let runId = $derived($currentRoute.params.runId);
   // Run execution (start/continue/rerun) is the test.execute tier; run deletion
   // is test.manage. Both are denied server-side with 404 otherwise.
@@ -221,8 +223,8 @@
   }
 </script>
 
-<div class="min-h-screen flex flex-col p-6" style="background-color: var(--ds-surface);" data-testid="test-run-detail">
-  <div class="flex-1">
+<div class="min-h-full p-4 sm:p-6" data-testid="test-run-detail">
+  <Card rounded="xl" padding="none" class="p-4 sm:p-6" glass={appearance.hasCustomBackground}>
     {#if loading}
       <StateDisplay type="loading" message={t('common.loading')} size="lg" />
     {:else if testRun}
@@ -289,7 +291,7 @@
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <!-- Status Overview -->
         <div class="lg:col-span-2">
-          <div>
+          <Card padding="spacious">
             <SectionHeader title={t('testing.testResults')} />
             
             {#if testResults.length > 0}
@@ -446,7 +448,7 @@
                 {/snippet}
               </EmptyState>
             {/if}
-          </div>
+          </Card>
         </div>
 
         <!-- Run Information -->
@@ -548,5 +550,5 @@
         {/snippet}
       </StateDisplay>
     {/if}
-  </div>
+  </Card>
 </div>

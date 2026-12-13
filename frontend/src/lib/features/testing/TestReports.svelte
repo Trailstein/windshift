@@ -25,9 +25,11 @@
   import IconSettings from '@tabler/icons-svelte-runes/icons/settings';
   import TestCoverageReport from './TestCoverageReport.svelte';
   import { t } from '../../stores/i18n.svelte.js';
+  import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
 
   let { workspaceId = null } = $props();
+  const appearance = useGradientStyles();
 
   let loading = $state(true);
   let reportData = $state(null);
@@ -178,21 +180,22 @@
   }
 </script>
 
-<div class="min-h-screen flex flex-col" style="background-color: var(--ds-surface);" data-testid="test-reports">
+<div class="min-h-full p-4 sm:p-6" data-testid="test-reports">
+  <Card rounded="xl" padding="none" glass={appearance.hasCustomBackground}>
   <!-- Tab Navigation - Always at top -->
-  <div class="px-6">
+  <div class="px-4 sm:px-6">
     <TabNav {tabs} {basePath} defaultTab="test-runs" />
   </div>
 
   <!-- Tab Content -->
   {#if subtab === 'test-runs'}
-    <div class="flex flex-col flex-1 p-6">
+    <div class="flex flex-col p-4 sm:p-6">
       <PageHeader
         title={t('testing.testRunReport')}
         subtitle={t('testing.testRunReportSubtitle')}
       >
         {#snippet actions()}
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-3">
             <div class="w-48">
               <MilestoneCombobox
                 bind:value={selectedMilestoneId}
@@ -224,7 +227,7 @@
             description={t('testing.completeTestRunsToSeeReports')}
           />
         {:else}
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+    <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
       <StatCard icon={IconClock} label={t('testing.totalTests')} value={reportData.overall.total_tests} color="blue" dataTestid="test-report-total" />
       <StatCard icon={IconCircleCheck} label={t('testing.passed')} value={reportData.overall.passed} color="green" dataTestid="test-report-passed" />
       <StatCard icon={IconCircleX} label={t('testing.failed')} value={reportData.overall.failed} color="orange" dataTestid="test-report-failed" />
@@ -348,13 +351,13 @@
   {/if}
 
   {#if subtab === 'coverage'}
-    <div class="flex flex-col flex-1 p-6">
+    <div class="flex flex-col p-4 sm:p-6">
       <PageHeader
         title={t('testing.requirementsCoverage')}
         subtitle={t('testing.requirementsCoverageSubtitle')}
       >
         {#snippet actions()}
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-end gap-3">
             <!-- Collection selector -->
             <FormField id="coverage-collection-select" label={t('collections.collection')} class="mb-0 min-w-48">
               <Select
@@ -400,4 +403,5 @@
       </div>
     </div>
   {/if}
+  </Card>
 </div>

@@ -12,6 +12,7 @@
   import { buildFolderTree, flattenFolderTree } from './testFolderTree.js';
   import { TEST_CASE_NAVIGATION, caseListQuery } from './testCaseNavigation.js';
   import { testCasePriorities, testCaseStatuses } from './testCaseOptions.js';
+  import './testManagement.css';
   import { VIRTUAL_SCROLL_CONTEXT } from '../../virtualization/types';
   import { tests } from '../../api/tests/index.js';
   import EmptyState from '../../components/EmptyState.svelte';
@@ -778,7 +779,7 @@
       placeholder={t('testing.searchTestCases')} dataTestid="test-case-search"
       on_input={handleTestCaseSearchInput}
     />
-    <div class="case-label-filter w-full sm:w-48">
+    <div class="test-management-filter w-full sm:w-48">
       <LabelCombobox
         value={selectedLabelFilterId} placeholder={t('testing.allLabels')} labels={$testLabels} loading={loadingLabels}
         onSelect={({ value }) => updateQueryParams({ label: value, q: testCaseSearchQuery.trim() || null })}
@@ -1249,13 +1250,6 @@
 </Modal>
 
 <style>
-  .case-label-filter {
-    --ds-background-input: var(--ctx-surface-raised, var(--ds-surface-raised));
-    --ds-border: var(--ctx-border, var(--ds-glass-border));
-    backdrop-filter: var(--ctx-backdrop, none);
-    border-radius: 0.25rem;
-  }
-
   .test-cases :global(tbody:has(tr[data-dragging])) {
     pointer-events: none;
   }
