@@ -48,7 +48,7 @@ import { requirements } from '../api/requirements.js';
   let confirmDiscardOpen = $state(false);
   let confirmTemplateOpen = $state(false);
   let pendingRequirementType = $state(null);
-  let templateInitialized = $state(false);
+  let types = $state([]);
 
   const personalWorkspace = $derived($workspacesStore.personalWorkspace ?? null);
   const regularWorkspaces = $derived($workspacesStore.regularWorkspaces ?? []);
@@ -59,7 +59,7 @@ import { requirements } from '../api/requirements.js';
     ];
     return all.filter((ws) => viewSettingsStore.requirementsEnabled(ws.id) && canCreateRequirement(workspacePermissions, ws.id));
   });
-  const typeOptions = $derived(requirementTypeOptions(t));
+  const typeOptions = $derived(requirementTypeOptions(t, types));
   const statusOptions = $derived(requirementStatusOptions(t));
   const ownerLabel = $derived.by(() => {
     if (!ownerId) return t('requirements.mobile.ownerUnset');
@@ -68,7 +68,7 @@ import { requirements } from '../api/requirements.js';
   });
   const isDirty = $derived(title.trim() !== '' || contentTouched);
   const canSave = $derived(
-    Boolean(workspaceId) && title.trim() !== '' && !saving
+    Boolean(workspaceId) && types.length > 0 && title.trim() !== '' && !saving
   );
 
   $effect(() => {
@@ -125,7 +125,7 @@ import { requirements } from '../api/requirements.js';
   });
 
   function applyTemplate(type) {
-    content = applyStarterTemplate(type, t);
+    content = applyStarterTemplate(type, t, types);
     contentTouched = false;
   }
 
@@ -206,9 +206,21 @@ import { requirements } from '../api/requirements.js';
   }
 
   $effect(() => {
-    if (templateInitialized) return;
-    applyTemplate(DEFAULT_REQUIREMENT_TYPE);
-    templateInitialized = true;
+    const wsId = workspaceId;
+    types = [];
+    if (!wsId) return;
+    let cancelled = false;
+    error = '';
+    requirements.typeSettings(wsId).then((settings) => {
+      if (cancelled) return;
+      types = settings.types;
+      requirementType = types.find((type) => type.default).id;
+      previousRequirementType = requirementType;
+      if (!contentTouched) applyTemplate(requirementType);
+    }).catch((err) => {
+      if (!cancelled) error = err?.message || t('requirements.loadError');
+    });
+    return () => { cancelled = true; };
   });
 </script>
 
@@ -271,6 +283,7 @@ import { requirements } from '../api/requirements.js';
           <div class="chip chip-control">
             <NativeSelect
               bind:value={requirementType}
+              disabled={!types.length}
               onchange={handleTypeChange}
               dataTestid="mobile-requirement-create-type"
               ariaLabel={t('requirements.fieldType')}

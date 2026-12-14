@@ -12,9 +12,16 @@ export const REQUIREMENT_TYPES = [
   'glossary_entry',
 ];
 
-export function requirementTypeOptions(t) {
-  return REQUIREMENT_TYPES.map((value) => ({
-    value,
-    label: t(`requirements.type.${value}`),
-  }));
+export function requirementTypeLabel(t, id, types) {
+  const name = types?.find((type) => type.id === id)?.name;
+  return name || (REQUIREMENT_TYPES.includes(id) ? t(`requirements.type.${id}`) : id);
+}
+
+export function requirementTypeOptions(t, types, includeDisabled = false) {
+  return types
+    .filter((type) => includeDisabled || type.enabled)
+    .map(({ id, enabled }) => {
+      const label = requirementTypeLabel(t, id, types);
+      return { value: id, label: enabled ? label : `${label} (${t('common.disabled')})` };
+    });
 }

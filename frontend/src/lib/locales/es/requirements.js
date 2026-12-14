@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'Tipos de requisitos',
+    typesHint: 'Elige el tipo predeterminado y edita las plantillas. Desactivar un tipo conserva los documentos y la cobertura de pruebas.',
+    addType: 'Añadir tipo',
+    uniqueTypeName: 'Asigna un nombre único a cada tipo.',
+    starterTemplate: 'Plantilla inicial (Markdown)',
     keySegment: 'Segmento de la clave de requisito',
     keyHint: 'Usa entre 1 y 8 letras o dígitos y empieza por una letra.',
     changeKeys: 'Cambiar claves de requisitos',

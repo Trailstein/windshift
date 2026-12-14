@@ -18,6 +18,8 @@
   import StatusBadge from '../../components/StatusBadge.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
   import { buildRequirementKeyByPageId, pageHref } from '../requirements/requirementKeyMap.js';
+  import { useRequirementTypes } from '../requirements/useRequirementTypes.svelte.js';
+  import { requirementTypeLabel } from '../requirements/requirementTypes.js';
   import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
   import { linkTypeDisplayValue } from '../../utils/systemLabels.js';
   import ItemStatusPicker from '../../pickers/ItemStatusPicker.svelte';
@@ -66,6 +68,7 @@
     linkTypes.find((lt) => lt?.builtin_key === 'implements')?.id ?? pageLinkTypeId
   );
   let requirementKeyByPageId = $state(new Map());
+  const catalog = useRequirementTypes(() => requirementKeyByPageId.size ? workspaceId : null);
   let pageLinkGroups = $derived([
     {
       id: 'requirements',
@@ -522,7 +525,7 @@
                 </div>
                 {#if linkedPageReqMeta?.requirement_type}
                   <span class="text-xs text-ds-text-subtle" data-testid="linked-requirement-type">
-                    {t(`requirements.type.${linkedPageReqMeta.requirement_type}`)}
+                    {requirementTypeLabel(t, linkedPageReqMeta.requirement_type, catalog.types)}
                   </span>
                 {/if}
               </div>

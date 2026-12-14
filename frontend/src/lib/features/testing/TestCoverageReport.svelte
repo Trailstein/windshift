@@ -23,7 +23,8 @@
   import IconCircleX from '@tabler/icons-svelte-runes/icons/circle-x';
   import IconLink from '@tabler/icons-svelte-runes/icons/link';
   import Lozenge from '../../components/Lozenge.svelte';
-  import { REQUIREMENT_TYPES } from '../requirements/requirementTypes.js';
+  import { requirementTypeLabel, requirementTypeOptions } from '../requirements/requirementTypes.js';
+  import { useRequirementTypes } from '../requirements/useRequirementTypes.svelte.js';
   import { requirementStatusLozenge } from '../requirements/requirementStatuses.js';
   import { itemTypes as itemTypesApi } from '../../api/configuration.js';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
@@ -78,9 +79,10 @@
   let itemTypes = $state([]);
   let source = $state('items');
   const pagesEnabled = $derived(viewSettingsStore.requirementsEnabled(workspaceId));
+  const catalog = useRequirementTypes(() => pagesEnabled ? workspaceId : null);
   const isPageMode = $derived(pagesEnabled && (config?.requirement_types?.length ?? 0) > 0);
   const typeOptions = $derived(source === 'pages'
-    ? REQUIREMENT_TYPES.map((id) => ({ id, name: t(`requirements.type.${id}`) }))
+    ? requirementTypeOptions(t, catalog.types, true).map(({ value, label }) => ({ id: value, name: label }))
     : itemTypes.map((type) => ({ ...type, name: objectDisplayName(type, 'item_type') })));
   const isConfigured = $derived(
     isPageMode || (config?.requirement_item_type_ids?.length ?? 0) > 0
@@ -114,7 +116,7 @@
           key: 'requirement_type',
           label: t('common.type'),
           width: '180px',
-          render: (item) => t(`requirements.type.${item.requirement_type}`)
+          render: (item) => requirementTypeLabel(t, item.requirement_type, catalog.types)
         },
         {
           key: 'status',
@@ -301,7 +303,7 @@
   function selectSource(value) {
     source = value;
     selectedRequirementTypes = value === 'pages'
-      ? [...(config?.requirement_types?.length ? config.requirement_types : REQUIREMENT_TYPES)]
+      ? [...(config?.requirement_types?.length ? config.requirement_types : catalog.types.filter((type) => type.enabled).map((type) => type.id))]
       : [...(config?.requirement_item_type_ids || [])];
   }
 
@@ -484,7 +486,7 @@
   <div class="p-6">
     {#if pagesEnabled}
       <FormField id="coverage-source" label={t('requirements.coverageSource')} class="mb-4">
-        <Select id="coverage-source" value={source} onchange={selectSource} options={[
+        <Select id="coverage-source" value={source} disabled={!catalog.types.length} onchange={selectSource} options={[
           { value: 'items', label: t('items.workItems') },
           { value: 'pages', label: t('pages.treeHeading') },
         ]} />

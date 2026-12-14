@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'أنواع المتطلبات',
+    typesHint: 'اختر النوع الافتراضي وعدّل القوالب. لا يؤثر تعطيل نوع في المستندات الحالية أو تغطية الاختبارات.',
+    addType: 'إضافة نوع',
+    uniqueTypeName: 'أعطِ كل نوع اسمًا فريدًا.',
+    starterTemplate: 'القالب الأولي (Markdown)',
     keySegment: 'مقطع مفتاح المتطلب',
     keyHint: 'استخدم من 1 إلى 8 أحرف لاتينية أو أرقام، وابدأ بحرف.',
     changeKeys: 'تغيير مفاتيح المتطلبات',

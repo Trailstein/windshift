@@ -16,6 +16,7 @@
   import {
     DEFAULT_REQUIREMENT_STATUS,
     DEFAULT_REQUIREMENT_TYPE,
+    applyStarterTemplate,
     canCreateRequirement,
     defaultRequirementOwnerId,
   } from './requirementFormHelpers.js';
@@ -32,6 +33,7 @@
   let saving = $state(false);
   let error = $state('');
   let formRef = $state(null);
+  let types = $state([]);
 
   const listUrl = $derived(`/workspaces/${workspaceId}/requirements`);
   const isDirty = $derived(title.trim() !== '' || contentTouched);
@@ -42,8 +44,17 @@
       return;
     }
     const currentUserId = authStore.currentUser?.id ?? null;
-    formRef?.resetForm(currentUserId);
+    ownerId = currentUserId;
     parentId = Number($currentRoute.query.parent) || null;
+    try {
+      const settings = await requirements.typeSettings(workspaceId);
+      types = settings.types;
+      requirementType = types.find((type) => type.default).id;
+      content = applyStarterTemplate(requirementType, t, types);
+    } catch (err) {
+      error = err?.message || t('requirements.loadError');
+      return;
+    }
     try {
       const assignableUsers = await getAssignableUsers(workspaceId);
       if (ownerId === currentUserId) ownerId = defaultRequirementOwnerId(currentUserId, assignableUsers ?? []);
@@ -130,25 +141,28 @@
   {/if}
 
   <div class="requirement-create-page__form min-h-0 flex-1 overflow-y-auto px-1">
-    <RequirementCreateForm
-      bind:this={formRef}
-      {workspaceId}
-      bind:title
-      bind:content
-      bind:requirementType
-      bind:status
-      bind:ownerId
-      bind:parentId
-      bind:contentTouched
-      {saving}
-    />
+    {#if types.length}
+      <RequirementCreateForm
+        {types}
+        bind:this={formRef}
+        {workspaceId}
+        bind:title
+        bind:content
+        bind:requirementType
+        bind:status
+        bind:ownerId
+        bind:parentId
+        bind:contentTouched
+        {saving}
+      />
+    {/if}
   </div>
 
   <div class="requirement-create-page__actions mt-6 flex justify-end gap-2 border-t border-ds-border pt-4">
     <Button variant="secondary" onclick={goBack} disabled={saving}>
       {t('common.cancel')}
     </Button>
-    <Button onclick={submit} disabled={saving} dataTestid="requirement-create-submit">
+    <Button onclick={submit} disabled={saving || !types.length} dataTestid="requirement-create-submit">
       {t('requirements.create')}
     </Button>
   </div>

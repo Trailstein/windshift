@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'Tipos de requisitos',
+    typesHint: 'Escolha o tipo padrão e edite os modelos. Desativar um tipo preserva os documentos e a cobertura dos testes.',
+    addType: 'Adicionar tipo',
+    uniqueTypeName: 'Dê um nome exclusivo a cada tipo.',
+    starterTemplate: 'Modelo inicial (Markdown)',
     keySegment: 'Segmento da chave de requisito',
     keyHint: 'Use de 1 a 8 letras ou dígitos, começando com uma letra.',
     changeKeys: 'Alterar chaves de requisitos',

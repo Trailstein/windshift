@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'Requirement types',
+    typesHint: 'Choose a default and edit starter templates. Disabling a type keeps existing documents and coverage intact.',
+    addType: 'Add type',
+    uniqueTypeName: 'Give each type a unique name.',
+    starterTemplate: 'Starter template (Markdown)',
     keySegment: 'Requirement key segment',
     keyHint: 'Use 1–8 letters or digits, starting with a letter.',
     changeKeys: 'Change requirement keys',

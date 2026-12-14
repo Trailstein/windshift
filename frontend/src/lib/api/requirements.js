@@ -17,6 +17,14 @@ import { buildQueryString } from './utils.js';
  */
 
 export const requirements = {
+  typeSettings: (workspaceId) => fetchV2Data(`/workspaces/${workspaceId}/requirements/types`),
+
+  setTypeSettings: (workspaceId, settings) =>
+    fetchV2Data(`/workspaces/${workspaceId}/requirements/types`, {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }),
+
   keySettings: (workspaceId) => fetchV2Data(`/workspaces/${workspaceId}/requirements/key-settings`),
 
   setKeySegment: (workspaceId, body) =>

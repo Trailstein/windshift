@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'Anforderungstypen',
+    typesHint: 'Standardtyp wählen und Vorlagen bearbeiten. Beim Deaktivieren eines Typs bleiben Dokumente und Testabdeckung erhalten.',
+    addType: 'Typ hinzufügen',
+    uniqueTypeName: 'Jeder Typ benötigt einen eindeutigen Namen.',
+    starterTemplate: 'Vorlage (Markdown)',
     keySegment: 'Kürzel für Anforderungsschlüssel',
     keyHint: '1–8 Buchstaben oder Ziffern, beginnend mit einem Buchstaben.',
     changeKeys: 'Anforderungsschlüssel ändern',

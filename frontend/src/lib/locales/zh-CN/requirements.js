@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: '需求类型',
+    typesHint: '选择默认类型并编辑初始模板。停用类型不会影响现有文档和测试覆盖率。',
+    addType: '添加类型',
+    uniqueTypeName: '请为每种类型指定唯一的名称。',
+    starterTemplate: '初始模板（Markdown）',
     keySegment: '需求编号标识段',
     keyHint: '使用 1–8 个英文字母或数字，以字母开头。',
     changeKeys: '更改需求编号',

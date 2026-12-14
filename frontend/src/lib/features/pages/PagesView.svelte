@@ -11,6 +11,8 @@
   import PageMoveDialog from './PageMoveDialog.svelte';
   import PagesHistoryDrawer from './PagesHistoryDrawer.svelte';
   import RequirementPromoteDialog from '../requirements/RequirementPromoteDialog.svelte';
+  import { useRequirementTypes } from '../requirements/useRequirementTypes.svelte.js';
+  import { requirementTypeLabel } from '../requirements/requirementTypes.js';
   import Lozenge from '../../components/Lozenge.svelte';
   import { requirements as requirementsApi } from '../../api/requirements.js';
   import { workspaceIconMap } from '../../utils/icons.js';
@@ -66,6 +68,7 @@
   const requirementsEnabled = $derived(viewSettingsStore.requirementsEnabled(workspaceId));
   const currentRequirement = $derived(requirementContext ? requirement : pageRequirement);
   const managed = $derived(requirementsEnabled && currentRequirement && !currentRequirement.demoted);
+  const catalog = useRequirementTypes(() => managed && !requirementContext ? workspaceId : null);
   let pageRequirementRequestSeq = 0;
   let titleInputEl = $state(null);
   let pageEffectiveLevel = $state('');
@@ -773,7 +776,7 @@
           </div>
         {:else if managed}
           <div class="flex items-center gap-2 text-sm text-ds-text-subtle">
-            <span>{t(`requirements.type.${currentRequirement.requirement_type}`)}</span>
+            <span>{requirementTypeLabel(t, currentRequirement.requirement_type, catalog.types)}</span>
             <Lozenge>{t(`requirements.status.${currentRequirement.status}`)}</Lozenge>
             <span>{requirementOwner || t('requirements.mobile.ownerUnset')}</span>
           </div>

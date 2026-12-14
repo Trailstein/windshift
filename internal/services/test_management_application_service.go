@@ -124,13 +124,6 @@ func (s *TestManagementApplicationService) validateCoverageConfigInput(scope Tes
 			Msg: "at least one requirement type is required",
 		}
 	}
-	for _, typ := range input.RequirementTypes {
-		if !models.IsValidRequirementType(typ) {
-			return CoverageConfigInput{}, &TestManagementValidationError{
-				Msg: "invalid requirement type: " + typ,
-			}
-		}
-	}
 	workspaceID := scope.WorkspaceID
 	if scope.CollectionID != nil {
 		resolved, err := s.coverage.GetCollectionWorkspaceID(*scope.CollectionID)
@@ -144,6 +137,15 @@ func (s *TestManagementApplicationService) validateCoverageConfigInput(scope Tes
 			return CoverageConfigInput{}, &TestManagementValidationError{Msg: "Page-backed requirements are disabled"}
 		}
 		return CoverageConfigInput{}, err
+	}
+	settings, err := repository.RequirementTypeSettings(s.db, workspaceID)
+	if err != nil {
+		return CoverageConfigInput{}, err
+	}
+	for _, typ := range input.RequirementTypes {
+		if !settings.Contains(typ, true) {
+			return CoverageConfigInput{}, &TestManagementValidationError{Msg: "invalid requirement type: " + typ}
+		}
 	}
 	return CoverageConfigInput{
 		RequirementTypes: input.RequirementTypes,

@@ -4823,7 +4823,56 @@ END $$;
 		Postgres: `ALTER TABLE requirement_sequences ADD COLUMN key_segment TEXT NOT NULL DEFAULT 'REQ';
 			UPDATE requirement_sequences SET key_segment = 'DOC' WHERE last_number > 0;`,
 	},
+	{
+		Version:       "20261214_requirement_types",
+		Name:          "Configure page-backed requirement types by workspace",
+		CheckSQLite:   sqliteTableCheck("requirement_type_settings"),
+		CheckPostgres: pgTableCheck("requirement_type_settings"),
+		Postgres: requirementTypeSettingsDDL + `
+			ALTER TABLE requirements DROP CONSTRAINT IF EXISTS requirements_requirement_type_check;`,
+		// SQLite cannot drop the CHECK in place. Preserve history across the
+		// cascading DROP and keep the high water mark even after deletions.
+		SQLite: requirementTypeSettingsDDL + `
+			CREATE TEMP TABLE saved_requirement_history AS SELECT * FROM requirement_history;
+			DELETE FROM requirement_history;
+			CREATE TABLE requirements_new (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				page_id INTEGER NOT NULL UNIQUE,
+				workspace_id INTEGER NOT NULL,
+				requirement_number INTEGER NOT NULL,
+				demoted BOOLEAN NOT NULL DEFAULT FALSE,
+				requirement_type TEXT NOT NULL,
+				status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','approved','deprecated')),
+				owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+				created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+				created_at DATETIME NOT NULL,
+				updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+				updated_at DATETIME NOT NULL,
+				FOREIGN KEY (page_id, workspace_id) REFERENCES pages(id, workspace_id) ON DELETE CASCADE,
+				FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+				UNIQUE (workspace_id, requirement_number)
+			);
+			INSERT INTO requirements_new
+				SELECT id, page_id, workspace_id, requirement_number, demoted, requirement_type,
+					status, owner_id, created_by, created_at, updated_by, updated_at FROM requirements;
+			UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'requirements'), 0))
+				WHERE name = 'requirements_new';
+			DROP TABLE requirements;
+			ALTER TABLE requirements_new RENAME TO requirements;
+			CREATE INDEX idx_requirements_workspace_id ON requirements(workspace_id);
+			CREATE INDEX idx_requirements_workspace_status ON requirements(workspace_id, status);
+			CREATE INDEX idx_requirements_owner_id ON requirements(owner_id);
+			INSERT INTO requirement_history SELECT * FROM saved_requirement_history;
+			DROP TABLE saved_requirement_history;`,
+	},
 }
+
+const requirementTypeSettingsDDL = `
+	CREATE TABLE requirement_type_settings (
+		workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+		version INTEGER NOT NULL,
+		types_json TEXT NOT NULL
+	);`
 
 const generalChatDraftsMigration = `
 	ALTER TABLE agent_sessions ADD COLUMN draft_text TEXT NOT NULL DEFAULT '';

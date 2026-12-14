@@ -4,9 +4,11 @@ import { requirements } from '../api/requirements.js';
   import { formatRelativeTime } from '../utils/dateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
   import MobileSheet from './MobileSheet.svelte';
+  import { requirementTypeLabel } from '../features/requirements/requirementTypes.js';
 
   let {
     workspaceId,
+    types,
     requirementNumber = null,
     isOpen = $bindable(false),
     dataTestid = 'mobile-requirement-history-sheet',
@@ -45,8 +47,9 @@ import { requirements } from '../api/requirements.js';
     }
   }
 
-  function formatValue(value) {
+  function formatValue(field, value) {
     if (value == null || value === '') return '—';
+    if (field === 'requirement_type') return requirementTypeLabel(t, value, types);
     return String(value);
   }
 </script>
@@ -66,9 +69,9 @@ import { requirements } from '../api/requirements.js';
         <li class="history-item">
           <div class="field">{entry.field_name}</div>
           <div class="change">
-            <span class="old">{formatValue(entry.old_value)}</span>
+            <span class="old">{formatValue(entry.field_name, entry.old_value)}</span>
             <span aria-hidden="true">→</span>
-            <span class="new">{formatValue(entry.new_value)}</span>
+            <span class="new">{formatValue(entry.field_name, entry.new_value)}</span>
           </div>
           <time class="time">{formatRelativeTime(entry.changed_at)}</time>
         </li>

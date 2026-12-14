@@ -14,6 +14,7 @@ import X from '@lucide/svelte/icons/x';
 
   let {
     workspaceId,
+    types,
     searchQuery = $bindable(''),
     filterType = $bindable(''),
     filterStatus = $bindable(''),
@@ -36,7 +37,7 @@ import X from '@lucide/svelte/icons/x';
 
   const typeOptions = $derived([
     { value: '', label: t('requirements.filters.allTypes') },
-    ...requirementTypeOptions(t),
+    ...requirementTypeOptions(t, types, true),
   ]);
   const statusOptions = $derived([
     { value: '', label: t('requirements.filters.allStatuses') },

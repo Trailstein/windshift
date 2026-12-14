@@ -1,5 +1,6 @@
 <script>
   import { requirements } from '../../api/requirements.js';
+  import { requirementTypeLabel } from './requirementTypes.js';
   import { formatRelativeTime } from '../../utils/dateFormatter.js';
   import { t } from '../../stores/i18n.svelte.js';
   import Spinner from '../../components/Spinner.svelte';
@@ -9,6 +10,7 @@
 
   let {
     workspaceId,
+    types,
     requirementNumber = null,
     open = $bindable(false),
   } = $props();
@@ -40,8 +42,9 @@
     }
   }
 
-  function formatValue(value) {
+  function formatValue(field, value) {
     if (value == null || value === '') return '—';
+    if (field === 'requirement_type') return requirementTypeLabel(t, value, types);
     return String(value);
   }
 </script>
@@ -71,9 +74,9 @@
             <li class="history-list__item">
               <div class="history-list__field">{entry.field_name}</div>
               <div class="history-list__change">
-                <span class="history-list__old">{formatValue(entry.old_value)}</span>
+                <span class="history-list__old">{formatValue(entry.field_name, entry.old_value)}</span>
                 <span aria-hidden="true">→</span>
-                <span class="history-list__new">{formatValue(entry.new_value)}</span>
+                <span class="history-list__new">{formatValue(entry.field_name, entry.new_value)}</span>
               </div>
               <time class="history-list__time">{formatRelativeTime(entry.changed_at)}</time>
             </li>

@@ -10,6 +10,8 @@ import Search from '@lucide/svelte/icons/search';
   import { formatRelativeCompact } from '../utils/dateFormatter.js';
   import Lozenge from '../components/Lozenge.svelte';
   import { requirementStatusLozenge } from '../features/requirements/requirementStatuses.js';
+  import { requirements } from '../api/requirements.js';
+  import { requirementTypeLabel } from '../features/requirements/requirementTypes.js';
   import MobileHeader from './MobileHeader.svelte';
   import MobileListState from './MobileListState.svelte';
   import {
@@ -55,8 +57,11 @@ import Search from '@lucide/svelte/icons/search';
     errored = false;
     try {
       const loaded = await fetchWorkspaceRequirementSections(workspaces);
+      const catalogs = await Promise.allSettled(loaded.map(({ workspace }) => requirements.typeSettings(workspace.id)));
       if (seq !== loadSeq) return;
-      sections = loaded;
+      sections = loaded.map((section, i) => ({
+        ...section, types: catalogs[i].status === 'fulfilled' ? catalogs[i].value.types : [],
+      }));
     } catch (err) {
       console.error('Failed to load requirements:', err);
       if (seq === loadSeq) errored = true;
@@ -136,7 +141,7 @@ import Search from '@lucide/svelte/icons/search';
                 </span>
                 <span class="row-title">{req.page_title}</span>
                 <span class="row-meta">
-                  <Lozenge color="grey">{t(`requirements.type.${req.requirement_type}`)}</Lozenge>
+                  <Lozenge color="grey">{requirementTypeLabel(t, req.requirement_type, section.types)}</Lozenge>
                   <Lozenge color={requirementStatusLozenge(req.status)}>
                     {t(`requirements.status.${req.status}`)}
                   </Lozenge>

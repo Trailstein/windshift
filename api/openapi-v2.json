@@ -44602,6 +44602,66 @@
         ],
         "type": "object"
       },
+      "GetWorkspacesWorkspaceIdRequirementsTypesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "types": {
+                "description": "The types value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "default": {
+                      "description": "The default value.",
+                      "type": "boolean"
+                    },
+                    "enabled": {
+                      "description": "The enabled value.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "template": {
+                      "description": "The template value.",
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "default",
+                    "enabled",
+                    "id",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "version": {
+                "description": "The version value.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "types",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "GetWorkspacesWorkspaceIdResult": {
         "additionalProperties": false,
         "properties": {
@@ -108478,6 +108538,117 @@
         ],
         "type": "object"
       },
+      "PutWorkspacesWorkspaceIdRequirementsTypesPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "types": {
+            "description": "The types value.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "default": {
+                  "description": "The default value.",
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "description": "The enabled value.",
+                  "type": "boolean"
+                },
+                "id": {
+                  "description": "The id value.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "The name value.",
+                  "type": "string"
+                },
+                "template": {
+                  "description": "The template value.",
+                  "nullable": true,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "default",
+                "enabled",
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "The version value.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "types",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PutWorkspacesWorkspaceIdRequirementsTypesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "types": {
+                "description": "The types value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "default": {
+                      "description": "The default value.",
+                      "type": "boolean"
+                    },
+                    "enabled": {
+                      "description": "The enabled value.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name value.",
+                      "type": "string"
+                    },
+                    "template": {
+                      "description": "The template value.",
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "default",
+                    "enabled",
+                    "id",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "version": {
+                "description": "The version value.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "types",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "PutWorkspacesWorkspaceIdSlaCalendarsCalendarIdPayload": {
         "additionalProperties": false,
         "properties": {
@@ -141471,6 +141642,140 @@
         ],
         "x-required-scopes": [
           "pages:read"
+        ]
+      }
+    },
+    "/workspaces/{workspace_id}/requirements/types": {
+      "get": {
+        "description": "Get workspace requirement types and starter templates. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
+        "operationId": "getWorkspacesWorkspaceIdRequirementsTypes",
+        "parameters": [
+          {
+            "description": "The workspace identifier.",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetWorkspacesWorkspaceIdRequirementsTypesResult"
+                }
+              }
+            },
+            "description": "Get workspace requirement types and starter templates response."
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/PermissionError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Get workspace requirement types and starter templates",
+        "tags": [
+          "Knowledge"
+        ],
+        "x-required-scopes": [
+          "workspaces:read"
+        ]
+      },
+      "put": {
+        "description": "Update workspace requirement types and starter templates. The server validates resource ownership and command preconditions before persisting changes. Unknown JSON fields are rejected when the operation accepts a body.",
+        "operationId": "putWorkspacesWorkspaceIdRequirementsTypes",
+        "parameters": [
+          {
+            "description": "The workspace identifier.",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutWorkspacesWorkspaceIdRequirementsTypesPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutWorkspacesWorkspaceIdRequirementsTypesResult"
+                }
+              }
+            },
+            "description": "Update workspace requirement types and starter templates response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/PermissionError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeError"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaTypeError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Update workspace requirement types and starter templates",
+        "tags": [
+          "Knowledge"
+        ],
+        "x-required-scopes": [
+          "workspaces:write"
         ]
       }
     },

@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'Typy wymagań',
+    typesHint: 'Wybierz domyślny typ i edytuj szablony. Wyłączenie typu zachowuje dokumenty i pokrycie testami.',
+    addType: 'Dodaj typ',
+    uniqueTypeName: 'Nadaj każdemu typowi unikalną nazwę.',
+    starterTemplate: 'Szablon początkowy (Markdown)',
     keySegment: 'Segment klucza wymagania',
     keyHint: 'Użyj od 1 do 8 liter lub cyfr, zaczynając od litery.',
     changeKeys: 'Zmień klucze wymagań',

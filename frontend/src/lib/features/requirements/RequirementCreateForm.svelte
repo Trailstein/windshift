@@ -19,6 +19,7 @@
 
   let {
     workspaceId,
+    types,
     title = $bindable(''),
     content = $bindable(''),
     requirementType = $bindable(DEFAULT_REQUIREMENT_TYPE),
@@ -30,7 +31,7 @@
     disabled = false,
   } = $props();
 
-  let previousRequirementType = $state(DEFAULT_REQUIREMENT_TYPE);
+  let previousRequirementType = $derived(types.find((type) => type.default).id);
   let editorKey = $state(0);
   let editor = $state(null);
 
@@ -38,22 +39,11 @@
     return editor?.getMarkdown() ?? content;
   }
 
-  const typeOptions = $derived(requirementTypeOptions(t));
+  const typeOptions = $derived(requirementTypeOptions(t, types));
   const statusOptions = $derived(requirementStatusOptions(t));
 
-  export function resetForm(defaultOwnerId = null) {
-    title = '';
-    requirementType = DEFAULT_REQUIREMENT_TYPE;
-    status = DEFAULT_REQUIREMENT_STATUS;
-    ownerId = defaultOwnerId;
-    parentId = null;
-    contentTouched = false;
-    previousRequirementType = DEFAULT_REQUIREMENT_TYPE;
-    applyTemplate(DEFAULT_REQUIREMENT_TYPE);
-  }
-
   function applyTemplate(type) {
-    content = applyStarterTemplate(type, t);
+    content = applyStarterTemplate(type, t, types);
     contentTouched = false;
     editorKey += 1;
   }

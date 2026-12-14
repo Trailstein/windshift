@@ -18,7 +18,7 @@ var (
 	ErrRequirementNotFound = errors.New("requirement not found")
 	// ErrRequirementNoChanges is returned when an update supplies no fields.
 	ErrRequirementNoChanges = errors.New("no requirement fields to update")
-	// ErrRequirementTypeInvalid is returned when the type is not a system value.
+	// ErrRequirementTypeInvalid is returned for unknown or disabled workspace types.
 	ErrRequirementTypeInvalid = errors.New("requirement type is invalid")
 	// ErrRequirementStatusInvalid is returned when the status is not a system value.
 	ErrRequirementStatusInvalid = errors.New("requirement status is invalid")
@@ -90,14 +90,14 @@ func (s *RequirementService) Create(actorID int, in CreateRequirementInput) (*mo
 	if in.Status == "" {
 		in.Status = models.RequirementStatusDraft
 	}
-	if !models.IsValidRequirementType(in.RequirementType) {
-		return nil, ErrRequirementTypeInvalid
-	}
 	if !models.IsValidRequirementStatus(in.Status) {
 		return nil, ErrRequirementStatusInvalid
 	}
 
 	return database.WithTxResult(s.db, func(tx database.Tx) (*models.Requirement, error) {
+		if err := validateRequirementType(tx, in.WorkspaceID, in.RequirementType); err != nil {
+			return nil, err
+		}
 		page, err := s.pageService.createPageTx(tx, actorID, CreatePageInput{
 			WorkspaceID: in.WorkspaceID,
 			ParentID:    in.ParentID,
@@ -169,9 +169,6 @@ func (s *RequirementService) Update(actorID, workspaceID, number int, patch Requ
 	if !patch.Demote && patch.RequirementType == nil && patch.Status == nil && !patch.OwnerIDSet {
 		return nil, ErrRequirementNoChanges
 	}
-	if patch.RequirementType != nil && !models.IsValidRequirementType(*patch.RequirementType) {
-		return nil, ErrRequirementTypeInvalid
-	}
 	if patch.Status != nil && !models.IsValidRequirementStatus(*patch.Status) {
 		return nil, ErrRequirementStatusInvalid
 	}
@@ -198,7 +195,10 @@ func (s *RequirementService) Update(actorID, workspaceID, number int, patch Requ
 			return s.requirements.GetByIDTx(tx, current.ID)
 		}
 		updated := *current
-		if patch.RequirementType != nil {
+		if patch.RequirementType != nil && *patch.RequirementType != current.RequirementType {
+			if err := validateRequirementType(tx, workspaceID, *patch.RequirementType); err != nil {
+				return nil, err
+			}
 			updated.RequirementType = *patch.RequirementType
 		}
 		if patch.Status != nil {
@@ -284,9 +284,6 @@ func (s *RequirementService) Promote(actorID, pageID int, requirementType, statu
 	if status == "" {
 		status = models.RequirementStatusDraft
 	}
-	if !models.IsValidRequirementType(requirementType) {
-		return nil, ErrRequirementTypeInvalid
-	}
 	if !models.IsValidRequirementStatus(status) {
 		return nil, ErrRequirementStatusInvalid
 	}
@@ -317,6 +314,9 @@ func (s *RequirementService) Promote(actorID, pageID int, requirementType, statu
 			return nil, err
 		}
 
+		if err := validateRequirementType(tx, page.WorkspaceID, requirementType); err != nil {
+			return nil, err
+		}
 		number, err := s.requirements.NextNumberTx(tx, page.WorkspaceID)
 		if err != nil {
 			return nil, err

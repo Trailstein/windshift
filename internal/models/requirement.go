@@ -78,7 +78,7 @@ type RequirementHistoryEntry struct {
 	ChangedAt     time.Time `json:"changed_at" db:"changed_at"`
 }
 
-// RequirementTypes is the closed set stored by CHECK constraints.
+// RequirementTypes are the built-in IDs used before workspace customization.
 var RequirementTypes = []string{
 	RequirementTypeBusinessRequirement,
 	RequirementTypeFunctionalRequirement,
@@ -101,9 +101,36 @@ var RequirementStatuses = []string{
 	RequirementStatusDeprecated,
 }
 
-// IsValidRequirementType reports whether typ is one of the system types.
-func IsValidRequirementType(typ string) bool {
-	return slices.Contains(RequirementTypes, typ)
+// RequirementTypeDefinition stores a stable ID and its workspace settings.
+// Built-in types inherit localized names and templates until overridden.
+// An explicit empty template starts with a blank document.
+type RequirementTypeDefinition struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Template *string `json:"template,omitempty"`
+	Enabled  bool    `json:"enabled"`
+	Default  bool    `json:"default"`
+}
+
+type RequirementTypeSettings struct {
+	Version int                         `json:"version"`
+	Types   []RequirementTypeDefinition `json:"types"`
+}
+
+func DefaultRequirementTypes() RequirementTypeSettings {
+	var settings RequirementTypeSettings
+	for _, id := range RequirementTypes {
+		settings.Types = append(settings.Types, RequirementTypeDefinition{
+			ID: id, Enabled: true, Default: id == RequirementTypeUseCase,
+		})
+	}
+	return settings
+}
+
+func (s RequirementTypeSettings) Contains(id string, includeDisabled bool) bool {
+	return slices.ContainsFunc(s.Types, func(t RequirementTypeDefinition) bool {
+		return t.ID == id && (includeDisabled || t.Enabled)
+	})
 }
 
 // IsValidRequirementStatus reports whether status is one of the system statuses.

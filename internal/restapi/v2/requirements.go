@@ -14,6 +14,23 @@ import (
 
 func registerRequirementRoutes(builder *routeBuilder, deps Deps) {
 	requirements := deps.RequirementApplication
+	const types = "/workspaces/{workspace_id}/requirements/types"
+	builder.Read(types, AuthAuthenticated, []string{"workspaces:read"}, func(r *http.Request) (models.RequirementTypeSettings, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return models.RequirementTypeSettings{}, err
+		}
+		settings, err := requirements.TypeSettings(user.ID, workspaceID)
+		return settings, requirementError(err)
+	})
+	builder.JSON(http.MethodPut, types, http.StatusOK, false, AuthAuthenticated, []string{"workspaces:write"}, func(r *http.Request, input models.RequirementTypeSettings) (models.RequirementTypeSettings, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return models.RequirementTypeSettings{}, err
+		}
+		settings, err := requirements.SetTypeSettings(auditActor(r, user), workspaceID, input)
+		return settings, requirementError(err)
+	})
 	const keySettings = "/workspaces/{workspace_id}/requirements/key-settings"
 	builder.Read(keySettings, AuthAuthenticated, []string{"workspaces:read"}, func(r *http.Request) (models.RequirementKeySettings, error) {
 		user, workspaceID, err := principalAndWorkspace(r)
@@ -341,7 +358,7 @@ func requirementError(err error) error {
 		return newError(http.StatusNotFound, "not_found", "Requirement was not found")
 	case errors.Is(err, services.ErrRequirementSegmentInvalid):
 		return newError(http.StatusBadRequest, "invalid_request", err.Error())
-	case errors.Is(err, services.ErrRequirementAlreadyExists), errors.Is(err, services.ErrRequirementSegmentConflict):
+	case errors.Is(err, services.ErrRequirementAlreadyExists), errors.Is(err, services.ErrRequirementSegmentConflict), errors.Is(err, services.ErrRequirementTypesConflict):
 		return newError(http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, services.ErrRequirementTypeInvalid), errors.Is(err, services.ErrRequirementStatusInvalid), errors.Is(err, services.ErrRequirementNoChanges), errors.Is(err, services.ErrPageTitleRequired), errors.Is(err, services.ErrPageMetadataInvalid):
 		return newError(http.StatusBadRequest, "invalid_request", err.Error())

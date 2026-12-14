@@ -38,7 +38,8 @@ import { getAssignableUsers } from '../api/users.js';
   let assignableLoading = $state(false);
   let ownerSheetOpen = $state(false);
 
-  const typeOptions = $derived(requirementTypeOptions(t));
+  let types = $state([]);
+  const typeOptions = $derived(requirementTypeOptions(t, types));
   const statusOptions = $derived(requirementStatusOptions(t));
   const pageIsEmpty = $derived(!pageContent.trim());
   const ownerLabel = $derived.by(() => {
@@ -52,8 +53,12 @@ import { getAssignableUsers } from '../api/users.js';
     pageLoading = true;
     error = '';
     try {
-      const page = await pages.getPage(workspaceId, pageId);
+      const [page, settings] = await Promise.all([
+        pages.getPage(workspaceId, pageId), requirements.typeSettings(workspaceId),
+      ]);
       if (seq !== loadSeq) return;
+      types = settings.types;
+      requirementType = types.find((type) => type.default).id;
       pageContent = page?.content ?? '';
       pageTitle = page?.title ?? '';
       insertTemplate = !pageContent.trim();
@@ -80,7 +85,7 @@ import { getAssignableUsers } from '../api/users.js';
 
   $effect(() => {
     if (isOpen && workspaceId && pageId) {
-      requirementType = DEFAULT_REQUIREMENT_TYPE;
+      types = [];
       status = DEFAULT_REQUIREMENT_STATUS;
       ownerId = null;
       error = '';
@@ -102,7 +107,7 @@ import { getAssignableUsers } from '../api/users.js';
     error = '';
     try {
       if (pageIsEmpty && insertTemplate) {
-        const template = applyStarterTemplate(requirementType, t);
+        const template = applyStarterTemplate(requirementType, t, types);
         if (template) {
           await pages.updatePage(workspaceId, pageId, { title: pageTitle, content: template });
         }
@@ -175,7 +180,7 @@ import { getAssignableUsers } from '../api/users.js';
       <button class="btn secondary" type="button" onclick={() => (isOpen = false)} disabled={saving}>
         {t('common.cancel')}
       </button>
-      <button class="btn primary" type="button" onclick={submit} disabled={saving || pageLoading}>
+      <button class="btn primary" type="button" onclick={submit} disabled={saving || pageLoading || !types.length}>
         {#if saving}<Loader class="spin" size={16} />{/if}
         {t('requirements.promote')}
       </button>

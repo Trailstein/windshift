@@ -11,9 +11,10 @@ export const DEFAULT_REQUIREMENT_TYPE = 'use_case';
 /** @type {string} */
 export const DEFAULT_REQUIREMENT_STATUS = 'draft';
 
-/** @param {string} type @param {(key: string) => string} t */
-export function applyStarterTemplate(type, t) {
-  return getRequirementStarterContent(type, t);
+export function applyStarterTemplate(type, t, types) {
+  return (
+    types.find((entry) => entry.id === type)?.template ?? getRequirementStarterContent(type, t)
+  );
 }
 
 /** @param {string} content @param {boolean} contentTouched */

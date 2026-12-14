@@ -1,5 +1,10 @@
 export default {
   requirements: {
+    manageTypes: 'Vereistetypen',
+    typesHint: 'Kies een standaardtype en bewerk sjablonen. Als je een type uitschakelt, blijven bestaande documenten en testdekking behouden.',
+    addType: 'Type toevoegen',
+    uniqueTypeName: 'Geef elk type een unieke naam.',
+    starterTemplate: 'Startsjabloon (Markdown)',
     keySegment: 'Segment van de vereistesleutel',
     keyHint: 'Gebruik 1–8 letters of cijfers en begin met een letter.',
     changeKeys: 'Vereistesleutels wijzigen',

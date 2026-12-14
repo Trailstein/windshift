@@ -24,12 +24,14 @@
   import RequirementHistoryDrawer from './RequirementHistoryDrawer.svelte';
   import RequirementTraceabilityPanel from './RequirementTraceabilityPanel.svelte';
   import RequirementListFilters from './RequirementListFilters.svelte';
-  import { requirementTypeOptions } from './requirementTypes.js';
+  import { requirementTypeLabel, requirementTypeOptions } from './requirementTypes.js';
+  import { useRequirementTypes } from './useRequirementTypes.svelte.js';
   import { requirementStatusOptions, requirementStatusLozenge } from './requirementStatuses.js';
   import { canEditRequirement } from './requirementFormHelpers.js';
   import { formatDateShort } from '../../utils/dateFormatter.js';
   import { errorToast, successToast } from '../../stores/toasts.svelte.js';
   let { workspaceId, requirementNumber = null } = $props();
+  const catalog = useRequirementTypes(() => workspaceId);
   const register = $derived($currentRoute.query.view === 'register');
   let requestVersion = 0;
 
@@ -280,15 +282,15 @@
               <div class="meta-field">
                 <ItemPicker
                   bind:value={metaType}
-                  items={requirementTypeOptions(t)}
-                  ariaLabel={`${t('requirements.fieldType')}: ${t(`requirements.type.${metaType}`)}`}
+                  items={requirementTypeOptions(t, catalog.types)}
+                  ariaLabel={`${t('requirements.fieldType')}: ${requirementTypeLabel(t, metaType, catalog.types)}`}
                   config={{ getValue: (option) => option.value }}
                   allowClear={false}
                   {disabled}
                   onSelect={onTypeChange}
                 >
                   <div class="meta-value" title={t('requirements.fieldType')}>
-                    <span class="meta-value__text">{t(`requirements.type.${metaType}`)}</span>
+                    <span class="meta-value__text">{requirementTypeLabel(t, metaType, catalog.types)}</span>
                     {#if !disabled}<IconChevronDown size={12} aria-hidden="true" />{/if}
                   </div>
                 </ItemPicker>
@@ -352,6 +354,7 @@
       {/if}
     </div>
     <RequirementHistoryDrawer
+      types={catalog.types}
       {workspaceId}
       requirementNumber={detail?.requirement_number}
       bind:open={historyOpen}
@@ -384,6 +387,7 @@
     </PageHeader>
 
     <RequirementListFilters
+      types={catalog.types}
       {workspaceId}
       bind:searchQuery
       bind:filterType
@@ -413,7 +417,7 @@
         <Lozenge color="blue">{item.key}</Lozenge>
       {/snippet}
       {#snippet requirement_type(item)}
-        {t(`requirements.type.${item.requirement_type}`)}
+        {requirementTypeLabel(t, item.requirement_type, catalog.types)}
       {/snippet}
       {#snippet status(item)}
         <Lozenge color={requirementStatusLozenge(item.status)}>

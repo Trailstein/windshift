@@ -11,25 +11,19 @@ CREATE TABLE IF NOT EXISTS requirement_sequences (
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS requirement_type_settings (
+    workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    types_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS requirements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     page_id INTEGER NOT NULL UNIQUE,
     workspace_id INTEGER NOT NULL,
     requirement_number INTEGER NOT NULL,
     demoted BOOLEAN NOT NULL DEFAULT FALSE,
-    requirement_type TEXT NOT NULL CHECK (requirement_type IN (
-        'business_requirement',
-        'functional_requirement',
-        'non_functional_requirement',
-        'business_rule',
-        'use_case',
-        'business_process',
-        'system_specification',
-        'api_specification',
-        'data_model',
-        'architecture_decision',
-        'glossary_entry'
-    )),
+    requirement_type TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
         'draft',
         'in_review',

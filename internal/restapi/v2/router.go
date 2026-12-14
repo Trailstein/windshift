@@ -408,6 +408,8 @@ type pageReader interface {
 }
 
 type requirementApplication interface {
+	TypeSettings(int, int) (models.RequirementTypeSettings, error)
+	SetTypeSettings(services.AuditActor, int, models.RequirementTypeSettings) (models.RequirementTypeSettings, error)
 	KeySettings(int, int) (models.RequirementKeySettings, error)
 	SetKeySegment(services.AuditActor, int, string, string, bool) (models.RequirementKeySettings, error)
 	List(int, int, services.RequirementListFilter) ([]services.RequirementView, int, error)

@@ -19,7 +19,8 @@ import { getAssignableUsers } from '../api/users.js';
     requirementStatusLozenge,
     requirementStatusOptions,
   } from '../features/requirements/requirementStatuses.js';
-  import { requirementTypeOptions } from '../features/requirements/requirementTypes.js';
+  import { requirementTypeLabel, requirementTypeOptions } from '../features/requirements/requirementTypes.js';
+  import { useRequirementTypes } from '../features/requirements/useRequirementTypes.svelte.js';
   import {
     canEditRequirement,
     formatRequirementOwnerLabel,
@@ -54,7 +55,8 @@ import { getAssignableUsers } from '../api/users.js';
   });
 
   const canEditMeta = $derived(canEditRequirement(workspacePermissions, workspaceId));
-  const typeOptions = $derived(requirementTypeOptions(t));
+  const catalog = useRequirementTypes(() => workspaceId);
+  const typeOptions = $derived(requirementTypeOptions(t, catalog.types));
   const statusOptions = $derived(requirementStatusOptions(t));
 
   const ownerLabel = $derived.by(() => {
@@ -226,7 +228,7 @@ import { getAssignableUsers } from '../api/users.js';
         >
           <span class="field-label">{t('requirements.fieldType')}</span>
           <span class="field-value">
-            {t(`requirements.type.${detail.requirement_type}`)}
+            {requirementTypeLabel(t, detail.requirement_type, catalog.types)}
             <ChevronDown size={16} class="chev" />
           </span>
         </button>
@@ -261,7 +263,7 @@ import { getAssignableUsers } from '../api/users.js';
       {:else}
         <div class="field field-readonly" data-testid="mobile-requirement-type">
           <span class="field-label">{t('requirements.fieldType')}</span>
-          <span class="field-value">{t(`requirements.type.${detail.requirement_type}`)}</span>
+          <span class="field-value">{requirementTypeLabel(t, detail.requirement_type, catalog.types)}</span>
         </div>
         <div class="field field-readonly" data-testid="mobile-requirement-status">
           <span class="field-label">{t('requirements.fieldStatus')}</span>
@@ -355,6 +357,7 @@ import { getAssignableUsers } from '../api/users.js';
 />
 
 <MobileRequirementHistorySheet
+  types={catalog.types}
   bind:isOpen={historySheetOpen}
   {workspaceId}
   requirementNumber={detail?.requirement_number ?? requirementNumber}

@@ -17632,6 +17632,64 @@
         ]
       }
     },
+    "/workspaces/{workspace_id}/requirements/types": {
+      "get": {
+        "description": "Get workspace requirement types and starter templates. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
+        "parameters": [
+          {
+            "Name": "workspace_id",
+            "In": "path",
+            "Description": "The workspace identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "404": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Get workspace requirement types and starter templates",
+        "tags": [
+          "Knowledge"
+        ]
+      },
+      "put": {
+        "description": "Update workspace requirement types and starter templates. The server validates resource ownership and command preconditions before persisting changes. Unknown JSON fields are rejected when the operation accepts a body.",
+        "parameters": [
+          {
+            "Name": "workspace_id",
+            "In": "path",
+            "Description": "The workspace identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "400": {},
+          "401": {},
+          "403": {},
+          "404": {},
+          "409": {},
+          "413": {},
+          "415": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Update workspace requirement types and starter templates",
+        "tags": [
+          "Knowledge"
+        ]
+      }
+    },
     "/workspaces/{workspace_id}/requirements/{requirement_number}": {
       "get": {
         "description": "Get requirement. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
