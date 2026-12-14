@@ -294,6 +294,7 @@ export default {
     noRequirementTypesConfigured: 'Nie skonfigurowano typów wymagań',
     selectItemTypesForCoverage: 'Wybierz typy elementów do śledzenia w raporcie pokrycia',
     selectItemTypesForCoverageAnalysis: 'Wybierz typy elementów do uwzględnienia w analizie pokrycia',
+    selectRequirementTypesForCoverageAnalysis: 'Wybierz typy wymagań do uwzględnienia w analizie pokrycia',
     saveConfiguration: 'Zapisz konfigurację',
     overview: 'Przegląd',
     failures: 'Niepowodzenia',

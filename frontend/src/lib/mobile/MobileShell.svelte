@@ -4,6 +4,7 @@
   import { currentRoute, navigate } from '../router.js';
   import { timerStore } from '../stores/timerStore.svelte.js';
   import { workspacesStore } from '../stores/workspaces.svelte.js';
+  import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
   import { aiStore } from '../stores/aiStore.svelte.js';
   import { homepageStore } from '../stores/homepageStore.svelte.js';
   import { authStore } from '../stores/auth.svelte.js';
@@ -25,14 +26,36 @@
   import IosInstallSheet from './IosInstallSheet.svelte';
   import MobilePagesView from './MobilePagesView.svelte';
   import MobilePageDetail from './MobilePageDetail.svelte';
+  import MobileRequirementsView from './MobileRequirementsView.svelte';
+  import MobileRequirementDetail from './MobileRequirementDetail.svelte';
+  import MobileTestCaseDetail from './MobileTestCaseDetail.svelte';
+  import MobileAssetDetail from './MobileAssetDetail.svelte';
   import MobileCommandPalette from './MobileCommandPalette.svelte';
+  import { mobilePalette } from './mobilePalette.svelte.js';
   import MobileCreatePage from './MobileCreatePage.svelte';
+  import MobileCreateRequirementPage from './MobileCreateRequirementPage.svelte';
   import MobileItemEditPage from './MobileItemEditPage.svelte';
   import MobileSettingsView from './MobileSettingsView.svelte';
   import ToastContainer from '../features/notifications/ToastContainer.svelte';
   import { t } from '../stores/i18n.svelte.js';
 
   const view = $derived($currentRoute.view);
+  const requirementRoute = $derived(view?.startsWith('mobile-requirement'));
+  const enabledWorkspaces = $derived($workspacesStore.regularWorkspaces.filter((ws) => viewSettingsStore.requirementsEnabled(ws.id)));
+  const canOpenRequirements = $derived(view === 'mobile-requirement-detail'
+    ? viewSettingsStore.requirementsEnabled($currentRoute.params.workspaceId)
+    : enabledWorkspaces.length > 0);
+  $effect(() => {
+    if (!$workspacesStore.loaded || !(requirementRoute || mobilePalette.isOpen || view === 'mobile-search')) return;
+    const ids = view === 'mobile-requirement-detail' && !mobilePalette.isOpen
+      ? [Number($currentRoute.params.workspaceId)]
+      : $workspacesStore.regularWorkspaces.map((ws) => ws.id);
+    let active = true;
+    void Promise.all(ids.map((id) => viewSettingsStore.load(id))).then(() => {
+      if (active && requirementRoute && !canOpenRequirements) navigate('/m/pages', { replace: true });
+    });
+    return () => { active = false; };
+  });
   const TAB_VIEWS = ['mobile-my-work', 'mobile-personal', 'mobile-timer', 'mobile-notifications'];
   const isTabView = $derived(TAB_VIEWS.includes(view));
   // Full-screen "pushed" views (own back/cancel affordance) hide the bottom nav.
@@ -41,14 +64,17 @@
       view !== 'mobile-search' &&
       view !== 'mobile-chat' &&
       view !== 'mobile-page-detail' &&
+      view !== 'mobile-requirement-detail' &&
+      view !== 'mobile-test-case-detail' &&
+      view !== 'mobile-asset-detail' &&
       view !== 'mobile-create' &&
+      view !== 'mobile-requirement-create' &&
       view !== 'mobile-item-edit' &&
       view !== 'mobile-settings',
   );
-  // The Personal tab creates personal tasks; every other tab uses the full
-  // work-item form. The Pages tab gets no FAB at all — pages are created from
-  // the desktop editor today.
-  const showFab = $derived(isTabView && view !== 'mobile-pages');
+  const showFab = $derived(
+    isTabView && view !== 'mobile-pages' && view !== 'mobile-requirements'
+  );
   function openCreate() {
     // Dedicated create page (/m/new), not a dialog — composition gets a real
     // route so back gestures and deep links behave like native apps.
@@ -82,7 +108,9 @@
 
 <div class="mobile-shell" data-testid="mobile-shell">
   <main class="mobile-scroll" class:no-nav={!showNav}>
-    {#if view === 'mobile-my-work'}
+    {#if requirementRoute && !canOpenRequirements}
+      <div aria-busy="true"></div>
+    {:else if view === 'mobile-my-work'}
       <MyWorkView />
     {:else if view === 'mobile-personal'}
       <PersonalView />
@@ -93,6 +121,20 @@
         workspaceId={Number($currentRoute.params.workspaceId)}
         pageId={Number($currentRoute.params.pageId)}
       />
+    {:else if view === 'mobile-requirements'}
+      <MobileRequirementsView workspaces={enabledWorkspaces} />
+    {:else if view === 'mobile-requirement-detail'}
+      <MobileRequirementDetail
+        workspaceId={Number($currentRoute.params.workspaceId)}
+        requirementNumber={Number($currentRoute.params.requirementNumber)}
+      />
+    {:else if view === 'mobile-test-case-detail'}
+      <MobileTestCaseDetail
+        workspaceId={Number($currentRoute.params.workspaceId)}
+        testId={Number($currentRoute.params.testId)}
+      />
+    {:else if view === 'mobile-asset-detail'}
+      <MobileAssetDetail assetId={Number($currentRoute.params.id)} />
     {:else if view === 'mobile-timer'}
       <TimerView />
     {:else if view === 'mobile-notifications'}
@@ -105,6 +147,8 @@
       <MobileItemDetail itemId={Number($currentRoute.params.id)} />
     {:else if view === 'mobile-create'}
       <MobileCreatePage />
+    {:else if view === 'mobile-requirement-create'}
+      <MobileCreateRequirementPage />
     {:else if view === 'mobile-item-edit'}
       <MobileItemEditPage />
     {:else if view === 'mobile-settings'}

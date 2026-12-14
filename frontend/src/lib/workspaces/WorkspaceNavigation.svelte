@@ -37,7 +37,6 @@
     WS_SIDEBAR_MIN_WIDTH,
   } from '../stores/ui.svelte.js';
 
-  const MIN_WIDTH = WS_SIDEBAR_MIN_WIDTH;
   const MAX_WIDTH = WS_SIDEBAR_MAX_WIDTH;
   const COLLAPSE_THRESHOLD = 100;
   const COLLAPSED_WIDTH = 48;
@@ -52,7 +51,6 @@
   // Full list of workspace admin route views (registry-driven).
   const SETTINGS_VIEWS = workspaceSettingsViews;
 
-  let sidebarWidth = $derived($uiStore.wsSidebarWidth);
   let isCollapsed = $derived($uiStore.wsSidebarCollapsed);
 
   let { workspaceId = null } = $props();
@@ -73,6 +71,12 @@
   const activeTestNavId = $derived.by(() => getActiveTestNavId($currentRoute));
   const isSettingsView = $derived(SETTINGS_VIEWS.includes($currentRoute.view));
   const isPagesView = $derived(['workspace-pages', 'workspace-pages-archived'].includes($currentRoute.view));
+  const requirementsOnly = $derived(['workspace-requirements', 'workspace-requirement-create'].includes($currentRoute.view) && viewSettingsStore.requirementsEnabled(workspaceId));
+  const documentTree = $derived(requirementsOnly || (isPagesView && viewSettingsStore.requirementsEnabled(workspaceId)));
+  const minWidth = $derived(documentTree ? 264 : WS_SIDEBAR_MIN_WIDTH);
+  const defaultWidth = $derived(documentTree ? 320 : WS_SIDEBAR_DEFAULT_WIDTH);
+  const sidebarWidth = $derived($uiStore.wsSidebarWidth === WS_SIDEBAR_DEFAULT_WIDTH
+    ? defaultWidth : Math.max(minWidth, $uiStore.wsSidebarWidth));
   // Collection-scoped views filtered by the scope's enabled-views setting.
   const visibleWorkspaceViews = $derived.by(() => {
     const enabled = new Set(viewSettingsStore.enabledViewIds(workspaceId, currentCollectionId));
@@ -105,7 +109,7 @@
       if (!enabledNavSet.has(view.id)) return false;
       if (view.id === 'agents') return canAdmin;
       if (view.id === 'actions') return canManageActions;
-      if (view.id === 'pages') return canViewPages;
+      if (view.id === 'pages' || view.id === 'requirements') return canViewPages;
       return true;
     });
   });
@@ -381,9 +385,9 @@
 {#snippet resizeHandle()}
   <SidebarResizeHandle
     width={sidebarWidth}
-    minWidth={MIN_WIDTH}
+    {minWidth}
     maxWidth={MAX_WIDTH}
-    defaultWidth={WS_SIDEBAR_DEFAULT_WIDTH}
+    {defaultWidth}
     collapsed={isCollapsed}
     collapsedWidth={COLLAPSED_WIDTH}
     collapseThreshold={COLLAPSE_THRESHOLD}
@@ -555,7 +559,7 @@
 {:else if inTests}
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r py-4"
-    style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
+    style="width: {sidebarWidth}px; min-width: {minWidth}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
     data-testid="workspace-tests-sidebar"
     aria-label={t('commandPalette.commands.tests.label')}
     header={drilldownSidebarHeader}
@@ -573,7 +577,7 @@
   <!-- Workspace admin navigation with a link back to the default view. -->
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r flex flex-col py-4"
-    style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
+    style="width: {sidebarWidth}px; min-width: {minWidth}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
     data-testid="workspace-admin-sidebar"
     aria-label={t('workspaceSettings.title')}
     header={drilldownSidebarHeader}
@@ -582,27 +586,27 @@
   >
     <WorkspaceAdminNav {workspaceId} />
   </ScrollableSidebar>
-{:else if isPagesView}
+{:else if isPagesView || requirementsOnly}
   <!-- Pages drilldown uses the page tree beneath its back link. -->
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r flex flex-col py-4"
-    style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
+    style="width: {sidebarWidth}px; min-width: {minWidth}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
     data-testid="workspace-pages-sidebar"
-    aria-label={t('pages.treeHeading')}
+    aria-label={t(requirementsOnly ? 'requirements.navTitle' : 'pages.treeHeading')}
     header={drilldownSidebarHeader}
     footer={sidebarResizeHandle}
     scrollContent={false}
     reserveScrollbarSpace={false}
   >
     <div class="flex h-full min-h-0">
-      <PagesNavSidebar {workspaceId} embedded />
+      <PagesNavSidebar {workspaceId} {requirementsOnly} embedded />
     </div>
   </ScrollableSidebar>
 {:else if $currentWorkspace?.is_personal}
   <!-- Simplified Personal Workspace Sidebar -->
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r py-4"
-    style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
+    style="width: {sidebarWidth}px; min-width: {minWidth}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
     aria-label={t('aria.mainNavigation')}
     footer={sidebarResizeHandle}
     scrollTestid="workspace-navigation-scroll"
@@ -617,7 +621,7 @@
   <!-- Regular Workspace Navigation Sidebar -->
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r py-4"
-    style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
+    style="width: {sidebarWidth}px; min-width: {minWidth}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
     aria-label={t('aria.mainNavigation')}
     header={regularSidebarHeader}
     footer={sidebarResizeHandle}

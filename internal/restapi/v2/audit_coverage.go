@@ -8,6 +8,8 @@ package v2
 // request middleware flushes it. AuditService: the application service emits the
 // central audit event with the request actor. AuditExempt: reviewed exemption.
 var auditSpecRegistry = map[string]AuditKind{
+	"putWorkspacesWorkspaceIdRequirementsTypes":         AuditService,
+	"putWorkspacesWorkspaceIdRequirementsKeySettings":   AuditService,
 	"postAdminJiraCsvUpload":                            AuditExempt, // Upload staging does not change workspace data.
 	"postAdminJiraCsvPreview":                           AuditExempt, // Read-only preflight.
 	"postAdminJiraCsvStart":                             AuditRecorder,
@@ -159,6 +161,7 @@ var auditSpecRegistry = map[string]AuditKind{
 	"patchWorkspacesWorkspaceIdPagesPageId":                                          AuditService,
 	"patchWorkspacesWorkspaceIdPagesPageIdDiagramsAttachmentId":                      AuditService,
 	"patchWorkspacesWorkspaceIdPagesPageIdInheritance":                               AuditService,
+	"patchWorkspacesWorkspaceIdRequirementsRequirementNumber":                        AuditService,
 	"patchWorkspacesWorkspaceIdTestCasesTestCaseId":                                  AuditService,
 	"patchWorkspacesWorkspaceIdTestCasesTestCaseIdStepsStepId":                       AuditService,
 	"patchWorkspacesWorkspaceIdTestCoverageConfigConfigId":                           AuditService,
@@ -286,7 +289,10 @@ var auditSpecRegistry = map[string]AuditKind{
 	"postWorkspacesWorkspaceIdPagesPageIdLabels":                   AuditService,
 	"postWorkspacesWorkspaceIdPagesPageIdMove":                     AuditService,
 	"postWorkspacesWorkspaceIdPagesPageIdPermissions":              AuditService,
+	"postWorkspacesWorkspaceIdPagesPageIdPromoteToRequirement":     AuditService,
 	"postWorkspacesWorkspaceIdPagesPageIdUnarchive":                AuditService,
+	"postWorkspacesWorkspaceIdRequirements":                        AuditService,
+	"postWorkspacesWorkspaceIdRequirementsRequirementNumberMove":   AuditService,
 	"postWorkspacesWorkspaceIdSlaCalendars":                        AuditRecorder,
 	"postWorkspacesWorkspaceIdSlaMetrics":                          AuditRecorder,
 	"postWorkspacesWorkspaceIdSlaWarningThresholds":                AuditRecorder,

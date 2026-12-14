@@ -49,7 +49,11 @@ type testEffectivenessArgs struct {
 }
 
 func testApplication(env *Env) *services.TestManagementApplicationService {
-	return services.NewTestManagementApplicationService(env.DB, env.PermService)
+	return services.NewTestManagementApplicationService(
+		env.DB,
+		env.PermService,
+		services.NewPagePermissionService(env.DB, env.PermService),
+	)
 }
 
 func testManagementToolResult(value any, err error, notFound string) (any, error) {

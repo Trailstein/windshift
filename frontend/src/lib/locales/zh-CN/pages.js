@@ -17,6 +17,7 @@ export default {
     "menuPermissions": "权限",
     "menuHistory": "历史记录",
     "menuPrint": "打印",
+    "menuPromoteToRequirement": "提升为需求",
     "menuArchive": "存档",
     "print": {
       "button": "打印",

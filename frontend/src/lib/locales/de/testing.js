@@ -270,6 +270,8 @@ export default {
     selectItemTypesForCoverage:
       'Wählen Sie Vorgangstypen aus, die für die Abdeckungsberichte verfolgt werden sollen',
     selectItemTypesForCoverageAnalysis: 'Wählen Sie Vorgangstypen für die Abdeckungsanalyse aus',
+    selectRequirementTypesForCoverageAnalysis:
+      'Wählen Sie Anforderungstypen für die Abdeckungsanalyse aus',
     saveConfiguration: 'Konfiguration speichern',
     overview: 'Übersicht',
     failures: 'Fehlschläge',

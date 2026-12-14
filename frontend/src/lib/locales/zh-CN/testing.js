@@ -248,6 +248,7 @@ export default {
     noRequirementTypesConfigured: '未配置需求类型',
     selectItemTypesForCoverage: '选择要跟踪覆盖报告的事项类型',
     selectItemTypesForCoverageAnalysis: '选择要纳入覆盖分析的事项类型',
+    selectRequirementTypesForCoverageAnalysis: '选择要纳入覆盖分析的需求类型',
     saveConfiguration: '保存配置',
     overview: '概览',
     failures: '失败',

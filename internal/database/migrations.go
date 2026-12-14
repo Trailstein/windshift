@@ -1386,6 +1386,210 @@ var Catalog = []Migration{
 		`,
 	},
 	{
+		Version:       "20260915_requirements",
+		Name:          "Add page-backed requirements with workspace-scoped numbering",
+		CheckSQLite:   sqliteTableCheck("requirements"),
+		CheckPostgres: pgTableCheck("requirements"),
+		SQLite: `
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_pages_id_workspace_id
+				ON pages (id, workspace_id);
+			CREATE TABLE IF NOT EXISTS requirement_sequences (
+				workspace_id INTEGER PRIMARY KEY,
+				last_number INTEGER NOT NULL,
+				FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+			);
+			CREATE TABLE IF NOT EXISTS requirements (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				page_id INTEGER NOT NULL UNIQUE,
+				workspace_id INTEGER NOT NULL,
+				requirement_number INTEGER NOT NULL,
+				requirement_type TEXT NOT NULL CHECK (requirement_type IN (
+					'business_requirement',
+					'functional_requirement',
+					'non_functional_requirement',
+					'business_rule',
+					'use_case',
+					'business_process',
+					'system_specification',
+					'api_specification',
+					'data_model',
+					'architecture_decision',
+					'glossary_entry'
+				)),
+				status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
+					'draft',
+					'in_review',
+					'approved',
+					'deprecated'
+				)),
+				owner_id INTEGER,
+				created_by INTEGER NOT NULL,
+				created_at DATETIME NOT NULL,
+				updated_by INTEGER,
+				updated_at DATETIME NOT NULL,
+				FOREIGN KEY (page_id, workspace_id) REFERENCES pages(id, workspace_id) ON DELETE CASCADE,
+				FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+				FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL,
+				FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+				FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL,
+				UNIQUE (workspace_id, requirement_number)
+			);
+			CREATE INDEX IF NOT EXISTS idx_requirements_workspace_id ON requirements(workspace_id);
+			CREATE INDEX IF NOT EXISTS idx_requirements_workspace_status ON requirements(workspace_id, status);
+			CREATE INDEX IF NOT EXISTS idx_requirements_owner_id ON requirements(owner_id);
+			CREATE TABLE IF NOT EXISTS requirement_history (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				requirement_id INTEGER NOT NULL,
+				user_id INTEGER NOT NULL,
+				changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				field_name TEXT NOT NULL,
+				old_value TEXT,
+				new_value TEXT,
+				FOREIGN KEY (requirement_id) REFERENCES requirements(id) ON DELETE CASCADE,
+				FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT
+			);
+			CREATE INDEX IF NOT EXISTS idx_requirement_history_requirement_id_changed_at
+				ON requirement_history(requirement_id, changed_at DESC);
+		`,
+		Postgres: `
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_pages_id_workspace_id
+				ON pages (id, workspace_id);
+			CREATE TABLE IF NOT EXISTS requirement_sequences (
+				workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+				last_number INTEGER NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS requirements (
+				id SERIAL PRIMARY KEY,
+				page_id INTEGER NOT NULL UNIQUE,
+				workspace_id INTEGER NOT NULL,
+				requirement_number INTEGER NOT NULL,
+				requirement_type TEXT NOT NULL CHECK (requirement_type IN (
+					'business_requirement',
+					'functional_requirement',
+					'non_functional_requirement',
+					'business_rule',
+					'use_case',
+					'business_process',
+					'system_specification',
+					'api_specification',
+					'data_model',
+					'architecture_decision',
+					'glossary_entry'
+				)),
+				status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
+					'draft',
+					'in_review',
+					'approved',
+					'deprecated'
+				)),
+				owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+				created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+				created_at TIMESTAMPTZ NOT NULL,
+				updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+				updated_at TIMESTAMPTZ NOT NULL,
+				FOREIGN KEY (page_id, workspace_id) REFERENCES pages(id, workspace_id) ON DELETE CASCADE,
+				FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+				UNIQUE (workspace_id, requirement_number)
+			);
+			CREATE INDEX IF NOT EXISTS idx_requirements_workspace_id ON requirements(workspace_id);
+			CREATE INDEX IF NOT EXISTS idx_requirements_workspace_status ON requirements(workspace_id, status);
+			CREATE INDEX IF NOT EXISTS idx_requirements_owner_id ON requirements(owner_id);
+			CREATE TABLE IF NOT EXISTS requirement_history (
+				id SERIAL PRIMARY KEY,
+				requirement_id INTEGER NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+				user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+				changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+				field_name TEXT NOT NULL,
+				old_value TEXT,
+				new_value TEXT
+			);
+			CREATE INDEX IF NOT EXISTS idx_requirement_history_requirement_id_changed_at
+				ON requirement_history(requirement_id, changed_at DESC);
+		`,
+	},
+	{
+		Version: "20260916_tests_link_type_page",
+		Name:    "Allow Tests link type to connect pages and test cases",
+		CheckSQLite: `
+			SELECT CASE
+				WHEN (SELECT allowed_entity_types FROM link_types WHERE builtin_key = 'tests') = '["item","test_case","page"]'
+				THEN 1 ELSE 0 END
+		`,
+		CheckPostgres: `
+			SELECT CASE
+				WHEN (SELECT allowed_entity_types FROM link_types WHERE builtin_key = 'tests') = '["item","test_case","page"]'
+				THEN 1 ELSE 0 END
+		`,
+		SQLite: `
+			UPDATE link_types
+			SET allowed_entity_types = '["item","test_case","page"]'
+			WHERE builtin_key = 'tests';
+		`,
+		Postgres: `
+			UPDATE link_types
+			SET allowed_entity_types = '["item","test_case","page"]'
+			WHERE builtin_key = 'tests';
+		`,
+	},
+	{
+		Version: "20260916_test_coverage_requirement_types",
+		Name:    "Add page-backed requirement types to test coverage configuration",
+		CheckSQLite: `
+			SELECT CASE
+				WHEN EXISTS (
+					SELECT 1 FROM pragma_table_info('test_coverage_configurations')
+					WHERE name = 'requirement_types'
+				) THEN 1 ELSE 0 END
+		`,
+		CheckPostgres: `
+			SELECT CASE
+				WHEN EXISTS (
+					SELECT 1 FROM information_schema.columns
+					WHERE table_name = 'test_coverage_configurations' AND column_name = 'requirement_types'
+				) THEN 1 ELSE 0 END
+		`,
+		SQLite: `
+			ALTER TABLE test_coverage_configurations ADD COLUMN requirement_types TEXT;
+		`,
+		Postgres: `
+			ALTER TABLE test_coverage_configurations ADD COLUMN requirement_types TEXT;
+		`,
+	},
+	{
+		Version: "20260916_requirement_typed_links",
+		Name:    "Add Specifies link type and extend Implements for requirement pages",
+		CheckSQLite: `
+			SELECT CASE
+				WHEN EXISTS (SELECT 1 FROM link_types WHERE builtin_key = 'specifies')
+				 AND (SELECT allowed_entity_types FROM link_types WHERE builtin_key = 'implements') = '["item","item","page"]'
+				THEN 1 ELSE 0 END
+		`,
+		CheckPostgres: `
+			SELECT CASE
+				WHEN EXISTS (SELECT 1 FROM link_types WHERE builtin_key = 'specifies')
+				 AND (SELECT allowed_entity_types FROM link_types WHERE builtin_key = 'implements') = '["item","item","page"]'
+				THEN 1 ELSE 0 END
+		`,
+		SQLite: `
+			INSERT INTO link_types (builtin_key, name, description, forward_label, reverse_label, color, is_system, active, allowed_entity_types)
+			SELECT 'specifies', 'Specifies', 'Requirement page specifies another requirement page', 'specifies', 'specified by', '#6366f1', TRUE, TRUE, '["page","page"]'
+			WHERE NOT EXISTS (SELECT 1 FROM link_types WHERE builtin_key = 'specifies');
+			UPDATE link_types
+			SET allowed_entity_types = '["item","item","page"]',
+				description = 'Work item implements another work item or requirement page'
+			WHERE builtin_key = 'implements';
+		`,
+		Postgres: `
+			INSERT INTO link_types (builtin_key, name, description, forward_label, reverse_label, color, is_system, active, allowed_entity_types)
+			SELECT 'specifies', 'Specifies', 'Requirement page specifies another requirement page', 'specifies', 'specified by', '#6366f1', true, true, '["page","page"]'
+			WHERE NOT EXISTS (SELECT 1 FROM link_types WHERE builtin_key = 'specifies');
+			UPDATE link_types
+			SET allowed_entity_types = '["item","item","page"]',
+				description = 'Work item implements another work item or requirement page'
+			WHERE builtin_key = 'implements';
+		`,
+	},
+	{
 		Version:       "20260918_workspaces_personal_owner_uniqueness",
 		Name:          "Enforce one personal workspace per owner",
 		CheckSQLite:   sqliteIndexCheck("uq_workspaces_personal_owner"),
@@ -4601,7 +4805,74 @@ END $$;
 		SQLite:        `ALTER TABLE workspaces ADD COLUMN agent_pr_trigger_token TEXT NOT NULL DEFAULT ''`,
 		Postgres:      `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS agent_pr_trigger_token TEXT NOT NULL DEFAULT ''`,
 	},
+	{
+		Version:       "20261214_requirement_demotion",
+		Name:          "Preserve document identity when converting requirements to pages",
+		CheckSQLite:   sqliteColumnCheck("requirements", "demoted"),
+		CheckPostgres: pgColumnCheck("requirements", "demoted"),
+		SQLite:        `ALTER TABLE requirements ADD COLUMN demoted BOOLEAN NOT NULL DEFAULT FALSE`,
+		Postgres:      `ALTER TABLE requirements ADD COLUMN IF NOT EXISTS demoted BOOLEAN NOT NULL DEFAULT FALSE`,
+	},
+	{
+		Version:       "20261214_requirement_key_segment",
+		Name:          "Configure requirement keys per workspace and retain issued DOC keys",
+		CheckSQLite:   sqliteColumnCheck("requirement_sequences", "key_segment"),
+		CheckPostgres: pgColumnCheck("requirement_sequences", "key_segment"),
+		SQLite: `ALTER TABLE requirement_sequences ADD COLUMN key_segment TEXT NOT NULL DEFAULT 'REQ';
+			UPDATE requirement_sequences SET key_segment = 'DOC' WHERE last_number > 0;`,
+		Postgres: `ALTER TABLE requirement_sequences ADD COLUMN key_segment TEXT NOT NULL DEFAULT 'REQ';
+			UPDATE requirement_sequences SET key_segment = 'DOC' WHERE last_number > 0;`,
+	},
+	{
+		Version:       "20261214_requirement_types",
+		Name:          "Configure page-backed requirement types by workspace",
+		CheckSQLite:   sqliteTableCheck("requirement_type_settings"),
+		CheckPostgres: pgTableCheck("requirement_type_settings"),
+		Postgres: requirementTypeSettingsDDL + `
+			ALTER TABLE requirements DROP CONSTRAINT IF EXISTS requirements_requirement_type_check;`,
+		// SQLite cannot drop the CHECK in place. Preserve history across the
+		// cascading DROP and keep the high water mark even after deletions.
+		SQLite: requirementTypeSettingsDDL + `
+			CREATE TEMP TABLE saved_requirement_history AS SELECT * FROM requirement_history;
+			DELETE FROM requirement_history;
+			CREATE TABLE requirements_new (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				page_id INTEGER NOT NULL UNIQUE,
+				workspace_id INTEGER NOT NULL,
+				requirement_number INTEGER NOT NULL,
+				demoted BOOLEAN NOT NULL DEFAULT FALSE,
+				requirement_type TEXT NOT NULL,
+				status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','approved','deprecated')),
+				owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+				created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+				created_at DATETIME NOT NULL,
+				updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+				updated_at DATETIME NOT NULL,
+				FOREIGN KEY (page_id, workspace_id) REFERENCES pages(id, workspace_id) ON DELETE CASCADE,
+				FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+				UNIQUE (workspace_id, requirement_number)
+			);
+			INSERT INTO requirements_new
+				SELECT id, page_id, workspace_id, requirement_number, demoted, requirement_type,
+					status, owner_id, created_by, created_at, updated_by, updated_at FROM requirements;
+			UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'requirements'), 0))
+				WHERE name = 'requirements_new';
+			DROP TABLE requirements;
+			ALTER TABLE requirements_new RENAME TO requirements;
+			CREATE INDEX idx_requirements_workspace_id ON requirements(workspace_id);
+			CREATE INDEX idx_requirements_workspace_status ON requirements(workspace_id, status);
+			CREATE INDEX idx_requirements_owner_id ON requirements(owner_id);
+			INSERT INTO requirement_history SELECT * FROM saved_requirement_history;
+			DROP TABLE saved_requirement_history;`,
+	},
 }
+
+const requirementTypeSettingsDDL = `
+	CREATE TABLE requirement_type_settings (
+		workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+		version INTEGER NOT NULL,
+		types_json TEXT NOT NULL
+	);`
 
 const generalChatDraftsMigration = `
 	ALTER TABLE agent_sessions ADD COLUMN draft_text TEXT NOT NULL DEFAULT '';

@@ -1,4 +1,9 @@
+import { get } from 'svelte/store';
+import { canCreateRequirementInAnyWorkspace } from '../../features/requirements/requirementFormHelpers.js';
 import { aiStore } from '../../stores/aiStore.svelte.js';
+import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
+import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+import { workspacesStore } from '../../stores/workspaces.svelte.js';
 import { BUCKET } from '../buckets.js';
 import { createCommand } from '../types.js';
 
@@ -58,6 +63,36 @@ export function mobileNavigationProvider({ t }) {
       url: '/m/search',
     }),
   ];
+
+  const workspaces = get(workspacesStore).regularWorkspaces.filter(
+    (ws) =>
+      viewSettingsStore.requirementsEnabled(ws.id) &&
+      workspacePermissions.hasPermission(ws.id, 'page.view')
+  );
+  if (workspaces.length) {
+    out.push(
+      createCommand({
+        id: 'm-requirements',
+        label: t('requirements.navTitle'),
+        description: t('requirements.mobile.navDescription'),
+        bucket: BUCKET.GLOBAL_NAVIGATION,
+        keywords: ['requirements', 'registry', 'spec', 'specification', 'traceability'],
+        url: '/m/requirements',
+      })
+    );
+  }
+  if (canCreateRequirementInAnyWorkspace(workspacePermissions, workspaces)) {
+    out.push(
+      createCommand({
+        id: 'm-requirements-create',
+        label: t('requirements.create'),
+        description: t('requirements.mobile.createCommandDescription'),
+        bucket: BUCKET.GLOBAL_NAVIGATION,
+        keywords: ['create', 'requirement', 'new', 'spec', 'specification'],
+        url: '/m/requirements/new',
+      })
+    );
+  }
 
   if (aiStore.chatAvailable) {
     out.push(

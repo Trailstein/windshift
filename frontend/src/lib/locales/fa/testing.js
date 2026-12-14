@@ -263,6 +263,7 @@ export default {
     "noRequirementTypesConfigured": "هیچ نوع نیازی پیکربندی نشده است",
     "selectItemTypesForCoverage": "انواع مورد را برای پیگیری برای گزارش پوشش انتخاب کنید",
     "selectItemTypesForCoverageAnalysis": "انواع اقلام را برای گنجاندن در تجزیه و تحلیل پوشش انتخاب کنید",
+    "selectRequirementTypesForCoverageAnalysis": "انواع نیازمندی را برای گنجاندن در تحلیل پوشش انتخاب کنید",
     "saveConfiguration": "ذخیره پیکربندی",
     "overview": "نمای کلی",
     "failures": "شکست ها",

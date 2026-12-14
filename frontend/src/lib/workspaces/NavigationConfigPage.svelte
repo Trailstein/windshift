@@ -5,6 +5,8 @@
   import Rotate from '@tabler/icons-svelte-runes/icons/rotate';
   import Settings from '@tabler/icons-svelte-runes/icons/settings';
   import Toggle from '../components/Toggle.svelte';
+  import RequirementKeySettings from '../features/requirements/RequirementKeySettings.svelte';
+  import RequirementTypeSettings from '../features/requirements/RequirementTypeSettings.svelte';
   import Tooltip from '../components/Tooltip.svelte';
   import Button from '../components/Button.svelte';
   import {
@@ -278,6 +280,12 @@
           <div class="rounded-lg border divide-y" style="border-color: var(--ds-border);">
             {#each section.rows as row (row.id)}
               {@render navRow(row, section)}
+              {#if row.id === 'requirements' && canAdmin && !isCollectionScope && isEnabled(row.id) && viewSettingsStore.requirementsEnabled(workspaceId)}
+                {#key workspaceId}
+                  <RequirementKeySettings {workspaceId} />
+                  <RequirementTypeSettings {workspaceId} />
+                {/key}
+              {/if}
             {/each}
           </div>
         </div>

@@ -9,6 +9,7 @@
   import Input from '../components/Input.svelte';
   import { links } from '../api/configuration.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { objectDisplayName } from '../utils/systemLabels.js';
   import { useEventListener } from 'runed';
   import { onDestroy } from 'svelte';
 
@@ -69,13 +70,14 @@
   // Derived state
   let selectedLinkTypeId = $derived(formData.link_type_id ? Number(formData.link_type_id) : null);
   let selectedLinkType = $derived(linkTypes.find((lt) => Number(lt.id) === selectedLinkTypeId) ?? null);
-  let isTestLinkTypeSelected = $derived(selectedLinkTypeId === TEST_LINK_TYPE_ID);
-  // A link type whose allowed_entity_types contains "page" routes the
-  // target field to the page picker instead of the inline work-item /
-  // test-case search. Detection is data-driven so we don't hardcode an id.
+  let itemLinkTypes = $derived(linkTypes.filter((type) =>
+    !type.allowed_entity_types?.length || type.allowed_entity_types.includes('item')
+  ));
+  let isTestLinkTypeSelected = $derived(selectedLinkType?.builtin_key === 'tests' || selectedLinkTypeId === TEST_LINK_TYPE_ID);
   let isPageLinkTypeSelected = $derived.by(() => {
     const allowed = selectedLinkType?.allowed_entity_types;
-    return Array.isArray(allowed) && allowed.includes('page');
+    if (isTestLinkTypeSelected || !Array.isArray(allowed) || !allowed.includes('page')) return false;
+    return allowed.filter((type) => type === 'item').length === 1 || selectedLinkTypeId === preselectLinkTypeId;
   });
   let searchPlaceholder = $derived(isTestLinkTypeSelected ? t('items.searchTestCases') : t('items.searchWorkItems'));
   let searchDisabled = $derived(!formData.link_type_id);
@@ -265,12 +267,13 @@
         <BasePicker
           id="link-type-picker"
           bind:value={formData.link_type_id}
-          items={linkTypes}
+          items={itemLinkTypes}
           placeholder={t('items.chooseRelationshipType')}
           showUnassigned={true}
           unassignedLabel={t('items.chooseRelationshipType')}
           getValue={(item) => item.id}
-          getLabel={(item) => item.name}
+          getLabel={(item) => objectDisplayName(item)}
+          searchFields={['display_name', 'name']}
           optionTestid={(opt) => `link-type-option-${opt.value}`}
         />
         {#if isTestLinkTypeSelected}

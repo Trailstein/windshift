@@ -10,6 +10,11 @@
   import PagePermissionsDialog from './PagePermissionsDialog.svelte';
   import PageMoveDialog from './PageMoveDialog.svelte';
   import PagesHistoryDrawer from './PagesHistoryDrawer.svelte';
+  import RequirementPromoteDialog from '../requirements/RequirementPromoteDialog.svelte';
+  import { useRequirementTypes } from '../requirements/useRequirementTypes.svelte.js';
+  import { requirementTypeLabel } from '../requirements/requirementTypes.js';
+  import Lozenge from '../../components/Lozenge.svelte';
+  import { requirements as requirementsApi } from '../../api/requirements.js';
   import { workspaceIconMap } from '../../utils/icons.js';
   import { parseMarkdownHeadings, slugify } from './markdownToc.js';
   import { confirm } from '../../composables/useConfirm.js';
@@ -21,12 +26,22 @@
   import { mergePageUpdate } from './pageState.js';
   import { agentRuns } from '../../stores/agentRuns.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
+  import { getAssignableUsers } from '../../api/users.js';
+  import { formatRequirementOwnerLabel } from '../requirements/requirementFormHelpers.js';
 
   /** Right-pane knowledge-page editor with sidebar-owned tree/actions and
    * debounced autosave instead of an explicit Save button.
    * Sub-surfaces: PageToolbar (header row + title), PageLabelsRow
    * (icon + label chips), PageEditor (body), PageToc (read-mode rail). */
-  let { workspaceId, pageId = null } = $props();
+  let {
+    workspaceId,
+    pageId = null,
+    requirementContext = false,
+    requirement = null,
+    documentMeta = undefined,
+    documentFooter = undefined,
+  } = $props();
 
   // Coalesce typing without noticeably delaying autosave.
   const AUTOSAVE_DEBOUNCE_MS = 1200;
@@ -47,6 +62,14 @@
   let permsDialogOpen = $state(false);
   let moveDialogOpen = $state(false);
   let historyDrawerOpen = $state(false);
+  let promoteDialogOpen = $state(false);
+  let pageRequirement = $state(null);
+  let requirementOwner = $state('');
+  const requirementsEnabled = $derived(viewSettingsStore.requirementsEnabled(workspaceId));
+  const currentRequirement = $derived(requirementContext ? requirement : pageRequirement);
+  const managed = $derived(requirementsEnabled && currentRequirement && !currentRequirement.demoted);
+  const catalog = useRequirementTypes(() => managed && !requirementContext ? workspaceId : null);
+  let pageRequirementRequestSeq = 0;
   let titleInputEl = $state(null);
   let pageEffectiveLevel = $state('');
   let pagePermissionsLoaded = $state(false);
@@ -138,6 +161,7 @@
       pageEffectiveLevel = '';
       pagePermissionsLoaded = false;
       pagePublication = null;
+      pageRequirement = null;
     }
   });
 
@@ -185,8 +209,73 @@
       pageEffectiveLevel = '';
       pagePermissionsLoaded = false;
       pagePublication = null;
+      pageRequirement = null;
     } finally {
       if (requestSeq === loadPageRequestSeq) loadingPage = false;
+    }
+  }
+
+  $effect(() => {
+    pageRequirementRequestSeq++;
+    pageRequirement = null;
+    if (selectedId && requirementsEnabled && !requirementContext) void loadPageRequirement(selectedId);
+  });
+
+  $effect(() => {
+    const ownerId = managed && !requirementContext && pageRequirement?.owner_id;
+    requirementOwner = ownerId ? `#${ownerId}` : '';
+    if (!ownerId) return;
+    let active = true;
+    void getAssignableUsers(workspaceId).catch(() => []).then((users) => {
+      if (active) requirementOwner = formatRequirementOwnerLabel(users?.find((user) => user.id === ownerId)) || `#${ownerId}`;
+    });
+    return () => { active = false; };
+  });
+
+  async function loadPageRequirement(id) {
+    const requestSeq = ++pageRequirementRequestSeq;
+    try {
+      const view = await requirementsApi.getByPage(workspaceId, id);
+      if (requestSeq !== pageRequirementRequestSeq) return;
+      pageRequirement = view;
+    } catch {
+      if (requestSeq !== pageRequirementRequestSeq) return;
+      pageRequirement = null;
+    }
+  }
+
+  function openRequirementRegistry() {
+    if (!pageRequirement) return;
+    navigate(`/workspaces/${workspaceId}/requirements/${pageRequirement.requirement_number}`);
+  }
+
+  function handleRequirementPromoted(promoted) {
+    if (selectedId === promoted.page_id) pageRequirement = promoted;
+    pagesTreeRefresh.bump();
+  }
+
+  async function convertRequirement() {
+    const target = currentRequirement;
+    const restoring = target.demoted;
+    const title = t(restoring ? 'requirements.restore' : 'requirements.convert');
+    const ok = await confirm({
+      title,
+      message: t(restoring ? 'requirements.restoreMessage' : 'requirements.convertMessage', { key: target.key }),
+      confirmText: title,
+      cancelText: t('common.cancel'),
+    });
+    if (!ok || target.page_id !== selectedId) return;
+    try {
+      const result = restoring
+        ? await requirementsApi.promote(workspaceId, target.page_id, { requirement_type: target.requirement_type })
+        : await requirementsApi.update(workspaceId, target.requirement_number, { demote: true });
+      if (selectedId === target.page_id) {
+        pageRequirement = result;
+        if (requirementContext && !restoring) navigate(`/workspaces/${workspaceId}/pages/${target.page_id}`);
+      }
+      pagesTreeRefresh.bump();
+    } catch (err) {
+      error = err?.message || t('requirements.updateError');
     }
   }
 
@@ -517,6 +606,26 @@
     },
     // Archive needs per-page admin plus the workspace page.delete key,
     // matching the application service's Archive contract.
+    ...(requirementsEnabled && canEditPage && currentRequirement
+      ? [{
+          id: 'convert-requirement',
+          type: 'regular',
+          title: t(currentRequirement.demoted ? 'requirements.restore' : 'requirements.convert'),
+          testid: 'page-menu-convert-requirement',
+          onClick: convertRequirement,
+        }]
+      : []),
+    ...(requirementsEnabled && !currentRequirement && canEditPage
+      ? [
+          {
+            id: 'promote-requirement',
+            type: 'regular',
+            title: t('pages.menuPromoteToRequirement'),
+            testid: 'page-menu-promote-requirement',
+            onClick: () => (promoteDialogOpen = true),
+          },
+        ]
+      : []),
     ...(canAdminPage && workspacePermissions.canDeletePages(workspaceId)
       ? [
           { id: 'divider', type: 'divider' },
@@ -580,6 +689,7 @@
 
 <main
   class="flex h-full min-h-0 flex-col overflow-y-auto @container/pages [--page-gutter:clamp(1rem,4cqi,3rem)]"
+  class:requirement-context={requirementContext}
   data-testid="pages-view"
 >
   {#if error}
@@ -619,6 +729,7 @@
         ? 'max-w-none'
         : 'min-[1281px]:max-w-[75%]'}"
       class:canvas-expanded={canvasExpanded}
+      class:has-document-footer={!!documentFooter}
       data-testid="page-canvas"
       data-width={canvasExpanded ? 'wide' : 'comfortable'}
     >
@@ -631,6 +742,7 @@
         {statusLabel}
         {saveStatus}
         {canEditPage}
+        hideWorkItems={requirementContext}
         menuItems={toolbarMenuItems}
         bind:mode
         bind:canvasExpanded
@@ -642,19 +754,46 @@
         onTitleKeydown={onTitleKeydown}
         onLinkCreated={pageLinksState.handleCreated}
         onLinkRemoved={pageLinksState.handleRemoved}
-      />
-      <PageLabelsRow
-        page={selectedPage}
-        {workspaceId}
-        editable={mode === 'edit' && canEditPage}
-        {appearanceSaving}
-        bind:pickerIcon
-        bind:pickerColor
-        {selectedLabelIds}
-        onToggleLabel={onLabelToggle}
-        onChangeAppearance={updatePageAppearance}
-        onClearAppearance={() => updatePageAppearance({ clear: true })}
-      />
+      >
+        {#snippet titleExtra()}
+          {#if managed && !requirementContext}
+            <button
+              type="button"
+              class="requirement-key-badge"
+              onclick={openRequirementRegistry}
+              title={t('requirements.openInRegistry')}
+              data-testid="page-requirement-key"
+            >
+              <Lozenge color="blue">{pageRequirement.key}</Lozenge>
+            </button>
+          {/if}
+        {/snippet}
+      </PageToolbar>
+      <div class="page-properties">
+        {#if documentMeta}
+          <div class="document-meta">
+            {@render documentMeta({ title: draftTitle, canEdit: canEditPage })}
+          </div>
+        {:else if managed}
+          <div class="flex items-center gap-2 text-sm text-ds-text-subtle">
+            <span>{requirementTypeLabel(t, currentRequirement.requirement_type, catalog.types)}</span>
+            <Lozenge>{t(`requirements.status.${currentRequirement.status}`)}</Lozenge>
+            <span>{requirementOwner || t('requirements.mobile.ownerUnset')}</span>
+          </div>
+        {/if}
+        <PageLabelsRow
+          page={selectedPage}
+          {workspaceId}
+          editable={mode === 'edit' && canEditPage}
+          {appearanceSaving}
+          bind:pickerIcon
+          bind:pickerColor
+          {selectedLabelIds}
+          onToggleLabel={onLabelToggle}
+          onChangeAppearance={updatePageAppearance}
+          onClearAppearance={() => updatePageAppearance({ clear: true })}
+        />
+      </div>
       <div class="flex min-h-0 flex-1 flex-row gap-8">
         <PageEditor
           entityId={selectedPage.id}
@@ -670,6 +809,11 @@
           <PageToc {headings} onselect={scrollToHeading} />
         {/if}
       </div>
+      {#if documentFooter}
+        <div class="document-footer">
+          {@render documentFooter({ canEdit: canEditPage })}
+        </div>
+      {/if}
     </div>
   {/if}
 </main>
@@ -704,4 +848,65 @@
       if (selectedPage) await loadPage(selectedPage.id);
     }}
   />
+  <RequirementPromoteDialog
+    {workspaceId}
+    pageId={selectedPage.id}
+    bind:open={promoteDialogOpen}
+    onPromoted={handleRequirementPromoted}
+  />
 {/if}
+
+<style>
+  /* Requirements render the page editor with inline metadata and a
+     traceability footer. The properties row lays the requirement metadata
+     and page labels side by side; ordinary pages keep `display: contents`
+     so the labels row keeps its own layout. */
+  .requirement-context {
+    padding-top: 1rem;
+  }
+
+  .page-properties {
+    display: contents;
+  }
+
+  .requirement-context .page-properties {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.75rem;
+    padding: 0 var(--page-gutter);
+  }
+
+  .document-meta {
+    padding: 0 var(--page-gutter);
+  }
+
+  .requirement-context .document-meta {
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+  }
+
+  .document-footer {
+    padding: 0 var(--page-gutter) 1rem;
+    margin-top: 1rem;
+  }
+
+  .requirement-context [data-testid='page-canvas']:not(.canvas-expanded) {
+    max-width: 68rem;
+  }
+
+  @container (min-width: 52rem) {
+    .requirement-context [data-testid='page-canvas']:not(.canvas-expanded) {
+      max-width: min(75%, 68rem);
+    }
+  }
+
+  .requirement-key-badge {
+    flex-shrink: 0;
+    border: none;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+  }
+</style>

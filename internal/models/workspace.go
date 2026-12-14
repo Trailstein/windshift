@@ -347,15 +347,14 @@ var BoardViewIDs = []string{"backlog", "board", "list", "tree", "map", "roadmap"
 // redirect fallback and the others are admin affordances, not workspace
 // feature surfaces.
 var WorkspaceNavItemIDs = append(slices.Clone(BoardViewIDs),
-	"queue", "agents", "iterations", "milestones", "analytics", "actions", "pages",
+	"queue", "agents", "iterations", "milestones", "analytics", "actions", "pages", "requirements",
 )
 
 // DefaultWorkspaceNavItemIDs is the workspace-scope nav set a workspace gets
 // when it has no explicit enabled-views override. It is WorkspaceNavItemIDs
-// without the support queue: the queue is opt-in and enabled by the helpdesk
-// pack. A workspace admin can still toggle any id, queue included.
+// without the opt-in support queue and requirements tools.
 var DefaultWorkspaceNavItemIDs = slices.DeleteFunc(slices.Clone(WorkspaceNavItemIDs), func(id string) bool {
-	return id == "queue"
+	return id == "queue" || id == "requirements"
 })
 
 // IsWorkspaceNavID reports whether id is a workspace-scope nav item.

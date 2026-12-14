@@ -19,6 +19,7 @@ import workflows from './workflows.js';
 import workspace from './workspace.js';
 import teams from './teams.js';
 import pages from './pages.js';
+import requirements from './requirements.js';
 import supplemental from './supplemental.js';
 import quality from './quality.js';
 import review from './review.js';
@@ -43,6 +44,7 @@ export default createLocale({
   actions,
   analytics,
   pages,
+  requirements,
   teams,
   supplemental,
   quality,

@@ -127,6 +127,13 @@ export const workspaceOnlyViews = [
     activeViews: ['workspace-pages'],
     testId: 'workspace-nav-pages',
   },
+  {
+    id: 'requirements',
+    labelKey: 'requirements.navTitle',
+    icon: FileStack,
+    activeViews: ['workspace-requirements', 'workspace-requirement-create'],
+    testId: 'workspace-nav-requirements',
+  },
 ];
 
 /** @type {WorkspaceView[]} */

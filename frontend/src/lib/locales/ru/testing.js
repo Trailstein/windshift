@@ -283,6 +283,7 @@ export default {
     noRequirementTypesConfigured: 'Типы требований не настроены',
     selectItemTypesForCoverage: 'Выберите типы элементов для отчёта о покрытии',
     selectItemTypesForCoverageAnalysis: 'Выберите типы элементов для анализа покрытия',
+    selectRequirementTypesForCoverageAnalysis: 'Выберите типы требований для анализа покрытия',
     saveConfiguration: 'Сохранить настройки',
     overview: 'Обзор',
     failures: 'Неудачные тесты',

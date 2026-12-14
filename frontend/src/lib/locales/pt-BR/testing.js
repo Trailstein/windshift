@@ -279,6 +279,8 @@ export default {
       'Selecione tipos de item para acompanhar nos relatórios de cobertura',
     selectItemTypesForCoverageAnalysis:
       'Selecione tipos de item para incluir na análise de cobertura',
+    selectRequirementTypesForCoverageAnalysis:
+      'Selecione tipos de requisito para incluir na análise de cobertura',
     saveConfiguration: 'Salvar Configuração',
     overview: 'Visão Geral',
     failures: 'Falhas',

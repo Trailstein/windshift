@@ -24,6 +24,7 @@ export default {
     menuPermissions: 'Дозволи',
     menuHistory: 'Історія',
     menuPrint: 'Друкувати',
+    menuPromoteToRequirement: 'Перетворити на вимогу',
     menuArchive: 'Архівувати',
 
     // Chrome-free print / save-to-PDF view (opened in a new tab)

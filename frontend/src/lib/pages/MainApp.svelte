@@ -455,6 +455,18 @@
     if (redirect) navigate(redirect, { replace: true });
   });
 
+  const requirementRoute = $derived(['workspace-requirements', 'workspace-requirement-create'].includes($currentRoute.view));
+  const requirementsReady = $derived(!requirementRoute || viewSettingsStore.requirementsEnabled($currentRoute.params.id));
+  $effect(() => {
+    if (!requirementRoute) return;
+    const id = $currentRoute.params.id;
+    let active = true;
+    void viewSettingsStore.load(id).then(() => {
+      if (active && !requirementsReady) navigate(`/workspaces/${id}`, { replace: true });
+    });
+    return () => { active = false; };
+  });
+
   // Redirect direct navigation to a collection view the scope has disabled.
   // The load is awaited through the reactive entry so the decision uses real
   // settings, and waits for the workspace record so the default view is
@@ -588,10 +600,10 @@
             class="flex-1 min-h-0 overflow-y-auto overscroll-contain"
             style={paneBaselineContextVars}
           >
-            {#if navigationLifetime.ready}
+            {#if navigationLifetime.ready && requirementsReady}
               {#key navigationLifetime.generation}
                 <!-- Remount the wiki editor so it flushes its draft without resetting the shell. -->
-                {#key effectiveView === 'workspace-pages' ? $currentRoute.params.pageId : null}
+                {#key requirementRoute ? $currentRoute.params.requirementNumber : effectiveView === 'workspace-pages' ? $currentRoute.params.pageId : null}
                   <MainRouteContent view={effectiveView} route={$currentRoute} {lazyComponents} />
                 {/key}
               {/key}

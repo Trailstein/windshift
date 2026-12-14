@@ -24,6 +24,7 @@ export default {
     menuPermissions: 'Machtigingen',
     menuHistory: 'Geschiedenis',
     menuPrint: 'Afdrukken',
+    menuPromoteToRequirement: 'Promoveren naar requirement',
     menuArchive: 'Archiveren',
 
     // Chrome-free print / save-to-PDF view (opened in a new tab)

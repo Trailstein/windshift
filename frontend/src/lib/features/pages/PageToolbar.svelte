@@ -28,6 +28,8 @@
     titleInputEl = $bindable(null),
     PageTitleIcon = null,
     pageTitleIconColor = '',
+    hideWorkItems = false,
+    titleExtra = undefined,
     onTitleInput,
     onTitleKeydown,
     onLinkCreated = () => {},
@@ -69,6 +71,7 @@
       disabled={!canEditPage}
       use:autoGrow={title}
     ></textarea>
+    {@render titleExtra?.()}
   </div>
   <div class="-mr-(--page-gutter) flex shrink-0 flex-wrap items-center justify-end gap-2">
     {#if statusLabel && mode === 'edit' && canEditPage}
@@ -82,7 +85,7 @@
         {statusLabel}
       </span>
     {/if}
-    {#if page}
+    {#if page && !hideWorkItems}
       <PageWorkItemsButton
         workspaceId={page.workspace_id ?? workspaceId}
         pageId={page.id}

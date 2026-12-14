@@ -927,6 +927,11 @@ const (
 	ActionPageInheritanceSet   = "page.inheritance_set"
 	ActionPageUnarchive        = "page.unarchive"
 
+	// Requirement lifecycle management.
+	ActionRequirementCreate  = "requirement.create"
+	ActionRequirementPromote = "requirement.promote"
+	ActionRequirementUpdate  = "requirement.update"
+
 	// Asset management
 	ActionAssetCreate = "asset.create"
 	ActionAssetUpdate = "asset.update"
@@ -1215,6 +1220,7 @@ const (
 	ResourceCannedResponse       = "canned_response"
 	ResourcePage                 = "page"
 	ResourcePageLabel            = "page_label"
+	ResourceRequirement          = "requirement"
 	ResourceAsset                = "asset"
 	ResourceAssetType            = "asset_type"
 	ResourceAssetStatus          = "asset_status"

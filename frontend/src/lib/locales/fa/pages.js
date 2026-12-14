@@ -13,6 +13,7 @@ export default {
     "menuPermissions": "مجوزها",
     "menuHistory": "تاریخچه",
     "menuPrint": "چاپ کنید",
+    "menuPromoteToRequirement": "ارتقا به نیازمندی",
     "menuArchive": "آرشیو",
     "print": {
       "button": "چاپ کنید",
