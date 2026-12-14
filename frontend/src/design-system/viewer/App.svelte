@@ -39,11 +39,13 @@
   import ClipboardPenLine from '@lucide/svelte/icons/clipboard-pen-line';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Calendar from '@lucide/svelte/icons/calendar';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
 
   // Composition Examples
   import BoardExample from './pages/BoardExample.svelte'
   import FormExample from './pages/FormExample.svelte'
   import IconNavigationLab from './pages/IconNavigationLab.svelte'
+  import AcceptanceCriteriaLab from './pages/AcceptanceCriteriaLab.svelte'
 
   // Token Pages
   import Colors from './pages/Colors.svelte'
@@ -128,6 +130,7 @@
         { id: 'board-example', label: 'Board', icon: LayoutDashboard },
         { id: 'form-example', label: 'Form', icon: ClipboardPenLine },
         { id: 'icon-navigation-lab', label: 'Icon navigation lab', icon: Grid },
+        { id: 'acceptance-criteria-lab', label: 'Acceptance criteria lab', icon: ListChecks },
       ]
     },
     {
@@ -298,6 +301,8 @@
       <FormExample />
     {:else if currentPage === 'icon-navigation-lab'}
       <IconNavigationLab />
+    {:else if currentPage === 'acceptance-criteria-lab'}
+      <AcceptanceCriteriaLab />
     {:else if currentPage === 'colors'}
       <Colors />
     {:else if currentPage === 'typography'}
