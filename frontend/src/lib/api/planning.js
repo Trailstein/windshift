@@ -146,8 +146,10 @@ export const milestones = {
 export const iterationTypes = createCrudClient('/iteration-types');
 
 export const iterations = {
-  getAll: async (filters = {}, requestOptions = {}) =>
-    sortIterations((await listPlanning('/iterations', filters, requestOptions)) ?? []),
+  getAll: async (filters = {}, requestOptions = {}) => {
+    const rows = await listPlanning('/iterations', filters, requestOptions);
+    return filters.sort ? rows : sortIterations(rows);
+  },
   get: (id) => fetchV2Data(`/iterations/${id}`),
   create: (data) => planningCreate('/iterations', data),
   update: (id, data) =>

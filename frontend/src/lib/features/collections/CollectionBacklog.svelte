@@ -329,7 +329,10 @@
         const known = iterationsById.get(id);
         sections.set(id, {
           ...known, id, name: item.iteration_name || known?.name || `#${id}`,
-          status: item.iteration_status ?? known?.status, readOnly: !known,
+          status: item.iteration_status ?? known?.status,
+          start_date: item.iteration_start_date ?? known?.start_date,
+          end_date: item.iteration_end_date ?? known?.end_date,
+          readOnly: !known,
         });
         grouped.set(id, []);
       }
@@ -1101,6 +1104,8 @@
       iteration_id: iterationId,
       iteration_name: iteration?.name,
       iteration_status: iteration?.status,
+      iteration_start_date: iteration?.start_date,
+      iteration_end_date: iteration?.end_date,
     });
   }
 

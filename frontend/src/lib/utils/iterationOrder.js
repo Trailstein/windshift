@@ -37,3 +37,12 @@ function compareIterations(a, b) {
 export function sortIterations(iterations) {
   return [...iterations].sort(compareIterations);
 }
+
+export function latestActiveLocalIteration(iterations) {
+  let latest;
+  for (const iteration of iterations) {
+    if (iteration.is_global || iteration.status !== 'active') continue;
+    if (!latest || compareDatesThenIds(iteration, latest) > 0) latest = iteration;
+  }
+  return latest;
+}

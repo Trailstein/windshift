@@ -99,12 +99,13 @@ type Item struct {
 	StatusColor      string `json:"status_color,omitempty"`       // Color from the status category (joined field)
 	// StatusSince is when the item last entered its current status, derived from
 	// item_history (falls back to created_at when there is no recorded change).
-	StatusSince      *time.Time `json:"status_since,omitempty"`
-	IterationName    string     `json:"iteration_name,omitempty"`
-	IterationStatus  string     `json:"iteration_status,omitempty"`
-	IterationEndDate string     `json:"iteration_end_date,omitempty"`
-	ProjectName      string     `json:"project_name,omitempty"`      // Name of the time-tracking project this item belongs to (joined from time_projects via ProjectID)
-	TimeProjectName  string     `json:"time_project_name,omitempty"` // Name of the time-tracking project overriding worklog defaults (joined from time_projects via TimeProjectID)
+	StatusSince        *time.Time `json:"status_since,omitempty"`
+	IterationName      string     `json:"iteration_name,omitempty"`
+	IterationStatus    string     `json:"iteration_status,omitempty"`
+	IterationStartDate string     `json:"iteration_start_date,omitempty"`
+	IterationEndDate   string     `json:"iteration_end_date,omitempty"`
+	ProjectName        string     `json:"project_name,omitempty"`      // Name of the time-tracking project this item belongs to (joined from time_projects via ProjectID)
+	TimeProjectName    string     `json:"time_project_name,omitempty"` // Name of the time-tracking project overriding worklog defaults (joined from time_projects via TimeProjectID)
 	// EffectiveProjectID is the resolved project after walking InheritProject
 	// up the parent chain. Consumers that need "which time-tracking project
 	// applies to this item" should read this, not ProjectID directly.

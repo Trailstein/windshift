@@ -94,6 +94,7 @@
   import { agentRuns } from '../../stores/agentRuns.svelte.js';
   import { getVisibleColor, hexToRgb } from '../../utils/colorUtils.js';
   import { formatDateOnly } from '../../utils/dateFormatter.js';
+  import { latestActiveLocalIteration } from '../../utils/iterationOrder.js';
   import { showCreatedItemToast, showCreatedItemOutsideViewToast } from '../../utils/createdItemToast.js';
   import {
     childItemTypesForParent,
@@ -785,7 +786,7 @@
   }));
 
   // Iteration filter derived values
-  let activeLocalIteration = $derived(allIterations.find(i => !i.is_global && i.status === 'active'));
+  let activeLocalIteration = $derived(latestActiveLocalIteration(allIterations));
 
   let iterationFilterOptions = $derived.by(() => {
     const seen = new Set();
