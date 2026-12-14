@@ -213,7 +213,7 @@
       {#each visibleCollectionViewItems as view (view.id)}
         {@const isActive = $currentRoute.view === view.routeView}
         {@const ViewIcon = view.icon}
-        <Tooltip content={view.tooltip} placement="right">
+        <Tooltip content={view.tooltip} placement="right" suppressOpen={isActive}>
           <a
             href={getNavUrl(view.id)}
             data-testid="collection-nav-{view.id}"
