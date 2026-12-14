@@ -43,7 +43,7 @@
     resolveBacklogGrouping,
     resolveItemGroups,
   } from './backlogGroups.js';
-  import { sortBacklogIterations } from './backlogIterationOrder.js';
+  import { sortIterations } from '../../utils/iterationOrder.js';
   import BacklogIterationConfigDialog from './BacklogIterationConfigDialog.svelte';
   import { backlogStore } from '../../stores/backlogStore.svelte.js';
   import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
@@ -329,13 +329,16 @@
         const known = iterationsById.get(id);
         sections.set(id, {
           ...known, id, name: item.iteration_name || known?.name || `#${id}`,
-          status: item.iteration_status ?? known?.status, readOnly: !known,
+          status: item.iteration_status ?? known?.status,
+          start_date: item.iteration_start_date ?? known?.start_date,
+          end_date: item.iteration_end_date ?? known?.end_date,
+          readOnly: !known,
         });
         grouped.set(id, []);
       }
       grouped.get(id).push(item);
     }
-    const result = sortBacklogIterations([...sections.values()]).map(iteration => ({
+    const result = sortIterations([...sections.values()]).map(iteration => ({
       iteration, items: grouped.get(iteration.id) ?? [],
     }));
     if (openItems.length) {
@@ -727,7 +730,7 @@
 
   // --- Start / Complete iteration ---
   function updateIterationStatus(iteration, status) {
-    allIterations = allIterations.map(i => i.id === iteration.id ? { ...i, status } : i);
+    allIterations = sortIterations(allIterations.map(i => i.id === iteration.id ? { ...i, status } : i));
     reloadCollection();
     if (search.active) void collectionStore.runSearch(search.query);
   }
@@ -1101,6 +1104,8 @@
       iteration_id: iterationId,
       iteration_name: iteration?.name,
       iteration_status: iteration?.status,
+      iteration_start_date: iteration?.start_date,
+      iteration_end_date: iteration?.end_date,
     });
   }
 
