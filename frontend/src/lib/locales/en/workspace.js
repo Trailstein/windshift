@@ -493,6 +493,7 @@ export default {
     // Item Detail Description
     enterDescription: 'Enter description...',
     clickToEditDescription: 'Click to edit description',
+    descriptionChangedElsewhere: 'The description changed elsewhere. Saving your edits replaces the newer version. Cancel to see it.',
     clickToAddDescription: 'Click to add description',
     noDescriptionProvided: 'No description provided - click to add one',
     addLink: 'Add Link',

@@ -454,6 +454,7 @@ class ItemDetailStore {
         previousItem.workspace_id === itemData.workspace_id &&
         previousItem.item_type_id === itemData.item_type_id;
       if (!sameItem) {
+        this.editing = structuredClone(DEFAULT_EDITING_STATE);
         // Screen field state must never outlive the item that produced it: clear
         // it synchronously with the item assignment; #hydrateScreenFields refills
         // it from the summary or the workspace cache.
@@ -545,11 +546,7 @@ class ItemDetailStore {
 
       // Heavy optional panels such as diagrams, worklogs, history, SCM detail,
       // and agent logs remain deferred behind their existing loaders.
-      if (sameItem) {
-        this.#syncInactiveEditingFromItem();
-      } else {
-        this.#syncEditingFromItem();
-      }
+      this.#syncInactiveEditingFromItem();
       await fieldConfigPromise;
       // Screen-field hydration can outlive this request; a newer load that
       // started meanwhile owns the store now.
@@ -1378,25 +1375,6 @@ class ItemDetailStore {
 
   // === Auto-sync editing values when item loads/changes ===
 
-  #syncEditingFromItem() {
-    if (!this.item) return;
-    // A different item never inherits the previous item's open custom-field
-    // editors or drafts. Same-item reconciles use #syncInactiveEditingFromItem.
-    this.editing.customFields.owners = {};
-    for (const [editKey, itemKey] of Object.entries(FIELD_MAP)) {
-      if (editKey === 'milestone') {
-        // milestones is an array of objects on the item; the editing value
-        // tracks the array of IDs the picker binds to.
-        this.editing[editKey].value = (this.item.milestones || []).map((m) => m.id);
-        continue;
-      }
-      this.editing[editKey].value = STRING_FIELDS.has(editKey)
-        ? this.item[itemKey] || ''
-        : this.item[itemKey];
-    }
-    this.editing.customFields.values = { ...(this.item.custom_field_values || {}) };
-  }
-
   #syncFieldFromItem(field) {
     if (!this.item) return;
     if (FIELD_MAP[field] && this.editing[field]) {
@@ -1434,7 +1412,7 @@ class ItemDetailStore {
     const merged = { ...current, ...next };
 
     for (const [editKey, itemKey] of Object.entries(FIELD_MAP)) {
-      if (!this.editing[editKey]?.active) continue;
+      if (editKey === 'description' || !this.editing[editKey]?.active) continue;
 
       if (editKey === 'milestone') {
         merged.milestones = current.milestones;

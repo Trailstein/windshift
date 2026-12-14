@@ -289,6 +289,7 @@ export default {
     fitsCurrentParent: 'متوافق مع الأصل الحالي',
     enterDescription: 'أدخل الوصف...',
     clickToEditDescription: 'انقر لتعديل الوصف',
+    descriptionChangedElsewhere: 'تم تغيير الوصف في مكان آخر. سيؤدي حفظ تعديلاتك إلى استبدال النسخة الأحدث. اختر «إلغاء» لعرضها.',
     clickToAddDescription: 'انقر لإضافة وصف',
     noDescriptionProvided: 'لا يوجد وصف - انقر لإضافة واحد',
     addLink: 'إضافة رابط',

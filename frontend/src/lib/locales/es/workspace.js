@@ -289,6 +289,7 @@ export default {
     fitsCurrentParent: 'Compatible con el principal actual',
     enterDescription: 'Ingrese la descripción...',
     clickToEditDescription: 'Haga clic para editar la descripción',
+    descriptionChangedElsewhere: 'La descripción cambió en otro lugar. Si guarda sus cambios, reemplazará la versión más reciente. Seleccione Cancelar para verla.',
     clickToAddDescription: 'Haga clic para agregar una descripción',
     noDescriptionProvided: 'Sin descripción proporcionada - haga clic para agregar una',
     addLink: 'Agregar enlace',

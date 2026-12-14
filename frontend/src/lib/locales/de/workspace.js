@@ -301,6 +301,7 @@ export default {
     fitsCurrentParent: 'Passt zum aktuellen übergeordneten Vorgang',
     enterDescription: 'Beschreibung eingeben...',
     clickToEditDescription: 'Klicken, um Beschreibung zu bearbeiten',
+    descriptionChangedElsewhere: 'Die Beschreibung wurde anderswo geändert. Beim Speichern deiner Änderungen wird die neuere Version ersetzt. Wähle „Abbrechen“, um sie anzuzeigen.',
     clickToAddDescription: 'Klicken, um Beschreibung hinzuzufügen',
     noDescriptionProvided: 'Keine Beschreibung vorhanden - Klicken, um eine hinzuzufügen',
     addLink: 'Verknüpfung hinzufügen',

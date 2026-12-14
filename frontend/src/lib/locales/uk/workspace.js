@@ -507,6 +507,7 @@ export default {
     // Item Detail Description
     enterDescription: 'Введіть опис...',
     clickToEditDescription: 'Натисніть, щоб редагувати опис',
+    descriptionChangedElsewhere: 'Опис змінено в іншому місці. Збереження ваших змін замінить новішу версію. Натисніть «Скасувати», щоб переглянути її.',
     clickToAddDescription: 'Натисніть, щоб додати опис',
     noDescriptionProvided: 'Опису немає — натисніть, щоб додати',
     addLink: 'Додати зв’язок',

@@ -377,6 +377,7 @@ export default {
     // Item Detail Description
     enterDescription: 'Entrez une description...',
     clickToEditDescription: 'Cliquer pour modifier la description',
+    descriptionChangedElsewhere: 'La description a été modifiée ailleurs. Enregistrer vos modifications remplacera la nouvelle version. Sélectionnez « Annuler » pour la voir.',
     clickToAddDescription: 'Cliquer pour ajouter une description',
     noDescriptionProvided: 'Aucune description fournie - cliquer pour en ajouter une',
     addLink: 'Ajouter un lien',

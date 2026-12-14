@@ -63,6 +63,7 @@
   let itemGeneration = 0;
   async function loadItem(id) {
     const generation = ++itemGeneration;
+    editingDescription = false;
     loading = true;
     error = null;
     // Drop the previous task's attachment list and comment badge immediately

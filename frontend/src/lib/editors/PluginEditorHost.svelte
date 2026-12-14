@@ -46,11 +46,11 @@
     nativeEditor?.clear?.();
   }
 
-  export function getMarkdown() {
+  export function getMarkdown(options = {}) {
     // The bindable content lags edits by the listener debounce; read the live
     // document so commit-on-save cannot persist the previous state.
     if (nativeEditor?.getMarkdown) {
-      return nativeEditor.getMarkdown();
+      return nativeEditor.getMarkdown(options);
     }
     return content || '';
   }

@@ -488,6 +488,7 @@ export default {
     "fitsCurrentParent": "متناسب با والد فعلی",
     "enterDescription": "توضیحات را وارد کنید...",
     "clickToEditDescription": "برای ویرایش توضیحات کلیک کنید",
+    "descriptionChangedElsewhere": "توضیحات در جای دیگری تغییر کرده است. ذخیرهٔ تغییرات شما جایگزین نسخهٔ جدیدتر می‌شود. برای مشاهدهٔ آن «لغو» را انتخاب کنید.",
     "clickToAddDescription": "برای افزودن توضیحات کلیک کنید",
     "noDescriptionProvided": "هیچ توضیحی ارائه نشده است - برای افزودن یکی کلیک کنید",
     "addLink": "پیوند اضافه کنید",

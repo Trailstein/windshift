@@ -365,6 +365,7 @@ export default {
     "fitsCurrentParent": "현재 상위와 호환됨",
     "enterDescription": "설명 입력...",
     "clickToEditDescription": "클릭하여 설명 편집",
+    "descriptionChangedElsewhere": "다른 곳에서 설명이 변경되었습니다. 수정 사항을 저장하면 최신 버전을 덮어씁니다. 최신 버전을 보려면 취소를 선택하세요.",
     "clickToAddDescription": "클릭하여 설명 추가",
     "noDescriptionProvided": "설명이 없습니다 — 클릭하여 추가",
     "addLink": "연결 추가",

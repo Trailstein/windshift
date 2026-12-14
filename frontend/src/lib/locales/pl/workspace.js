@@ -507,6 +507,7 @@ export default {
     // Opis szczegółów elementu
     enterDescription: 'Wprowadź opis...',
     clickToEditDescription: 'Kliknij, aby edytować opis',
+    descriptionChangedElsewhere: 'Opis zmieniono w innym miejscu. Zapisanie zmian zastąpi nowszą wersję. Wybierz Anuluj, aby ją zobaczyć.',
     clickToAddDescription: 'Kliknij, aby dodać opis',
     noDescriptionProvided: 'Nie podano opisu — kliknij, aby go dodać',
     addLink: 'Dodaj link',

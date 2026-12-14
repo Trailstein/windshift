@@ -164,6 +164,7 @@
   let editor = $state(null);
   let disposed = false;
   let initialContent = content;
+  let initialDocument;
 
   async function destroyEditor(target) {
     if (!target) return;
@@ -1021,6 +1022,7 @@
         return;
       }
       editor = created;
+      if (!readonly) initialDocument = created.action((ctx) => ctx.get(editorViewCtx).state.doc);
       refreshSelectionContext();
     } catch (error) {
       if (!disposed) {
@@ -1161,10 +1163,14 @@
   // is asynchronous, so callers that must observe the latest edit synchronously
   // (commit-on-outside-click) read the document directly instead of the
   // bindable content value.
-  export function getMarkdown() {
+  export function getMarkdown({ preserveUnchanged = false } = {}) {
     if (!editor) return content || '';
     try {
-      return editor.action((ctx) => ctx.get(serializerCtx)(ctx.get(editorViewCtx).state.doc));
+      return editor.action((ctx) => {
+        const { doc } = ctx.get(editorViewCtx).state;
+        if (preserveUnchanged && initialDocument?.eq(doc)) return initialContent ?? '';
+        return ctx.get(serializerCtx)(doc);
+      });
     } catch {
       return content || '';
     }

@@ -298,6 +298,7 @@ export default {
     fitsCurrentParent: '匹配当前父事项',
     enterDescription: '输入描述...',
     clickToEditDescription: '点击编辑描述',
+    descriptionChangedElsewhere: '描述已在其他地方更改。保存您的修改将覆盖新版本。点击“取消”查看新版本。',
     clickToAddDescription: '点击添加描述',
     noDescriptionProvided: '暂无描述 - 点击添加',
     addLink: '添加链接',

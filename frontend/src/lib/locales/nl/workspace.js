@@ -493,6 +493,7 @@ export default {
     // Item Detail Description
     enterDescription: 'Beschrijving invoeren...',
     clickToEditDescription: 'Klik om de beschrijving te bewerken',
+    descriptionChangedElsewhere: 'De beschrijving is elders gewijzigd. Als je je wijzigingen opslaat, vervang je de nieuwere versie. Kies Annuleren om die versie te bekijken.',
     clickToAddDescription: 'Klik om een beschrijving toe te voegen',
     noDescriptionProvided: 'Geen beschrijving opgegeven - klik om er een toe te voegen',
     addLink: 'Koppeling toevoegen',

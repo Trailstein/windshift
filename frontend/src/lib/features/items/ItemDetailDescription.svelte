@@ -5,24 +5,17 @@
   import IconGraph from '@tabler/icons-svelte-runes/icons/graph';
   import Zap from '@lucide/svelte/icons/zap';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
-  import { tick } from 'svelte';
-  import Button from '../../components/Button.svelte';
   import Text from '../../components/Text.svelte';
   import FileInput from '../../components/FileInput.svelte';
   import MilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
-  import PluginEditorHost from '../../editors/PluginEditorHost.svelte';
+  import ItemDetailDescriptionEditor from './ItemDetailDescriptionEditor.svelte';
   import AttachmentDiagramList from '../assets/AttachmentDiagramList.svelte';
   import AIActionsDropdown from './itemdetailview/AIActionsDropdown.svelte';
-  import { getShortcut, matchesShortcut, getDisplayString } from '../../utils/keyboardShortcuts.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { attachmentStatus } from '../../stores/attachmentStatus.svelte.js';
   import { aiStore } from '../../stores/aiStore.svelte.js';
   import { isExternalRequest } from '../../utils/requestOrigin.js';
   import { onClickOutside } from 'runed';
-
-  // Get shortcut configurations
-  const saveShortcut = getShortcut('description', 'save');
-  const cancelShortcut = getShortcut('description', 'cancel');
 
   let {
     item,
@@ -74,9 +67,6 @@
   // read the item; direct agent-created items have no portal audience.
   const canToggleAttachmentVisibility = $derived(canEdit && isExternalRequest(item));
 
-  // Local state for editor content (initialized from prop when editing starts)
-  let editorContent = $state('');
-
   // Handle image insertions from attachments or uploads
   export function insertImage(imageData) {
     // If not currently editing, start editing first
@@ -122,46 +112,6 @@
     startEditingDescription();
   }
 
-  // Initialize editor content when editing starts
-  $effect(() => {
-    if (editingDescription) {
-      editorContent = editDescription;
-    }
-  });
-
-  // Focus editor when it becomes available during editing
-  // Both dependencies must be at the top level to be tracked properly
-  $effect(() => {
-    const isEditing = editingDescription;
-    const editor = milkdownEditor;
-    if (isEditing && editor) {
-      tick().then(() => editor.focusEnd());
-    }
-  });
-
-  function saveDescription() {
-    // Read the live editor value: the bound content is updated by Milkdown's
-    // debounced listener and can lag the last edit (e.g. a checkbox toggle).
-    const value = milkdownEditor?.getMarkdown?.() ?? editorContent;
-    onsavefield?.({ field: 'description', value });
-  }
-
-  function cancelEdit() {
-    oncanceledit?.({ field: 'description' });
-  }
-
-  function handleKeydown(event) {
-    // Check for save shortcut (Ctrl/Cmd+Enter)
-    if (matchesShortcut(event, saveShortcut)) {
-      event.preventDefault();
-      saveDescription();
-    } else if (matchesShortcut(event, cancelShortcut)) {
-      event.preventDefault();
-      event.stopPropagation(); // Stop propagation to prevent the modal from closing
-      cancelEdit();
-    }
-  }
-
   function handleDeleteAttachment(attachment) {
     onattachmentDelete?.(attachment);
   }
@@ -201,29 +151,18 @@
     </div>
   {/if}
   {#if editingDescription}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="space-y-3" onkeydown={handleKeydown} data-testid="item-description-editor">
-      <PluginEditorHost
+    {#key item.id}
+      <ItemDetailDescriptionEditor
         bind:this={milkdownEditor}
-        bind:content={editorContent}
-        placeholder={descriptionHint || t('items.enterDescription')}
-        showToolbar={true}
-        itemId={item.id}
-        entityType="item"
-        entityId={item.id}
-        workspaceId={item.workspace_id}
+        {item}
+        initialValue={editDescription}
+        {descriptionHint}
+        {saving}
         onImageInsert={handleImageInsert}
-        editorProviders={true}
+        onsave={(value) => onsavefield?.({ field: 'description', value })}
+        oncancel={() => oncanceledit?.({ field: 'description' })}
       />
-      <div class="flex items-center gap-2">
-        <Button variant="primary" onclick={saveDescription} disabled={saving} keyboardHint={getDisplayString(saveShortcut)} dataTestid="item-description-save">
-          {t('common.save')}
-        </Button>
-        <Button variant="default" onclick={cancelEdit}>
-          {t('common.cancel')}
-        </Button>
-      </div>
-    </div>
+    {/key}
   {:else if item.description}
     {#if canEdit}
       <div

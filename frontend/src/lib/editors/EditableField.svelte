@@ -32,6 +32,7 @@
 
   let editing = $state(false);
   let draft = $state(null);
+  let initialDraft;
   let saving = $state(false);
   let error = $state('');
   let committed = false;
@@ -46,7 +47,8 @@
 
   export function startEditing() {
     if (!editable || editing) return;
-    draft = toDraft(value);
+    initialDraft = toDraft(value);
+    draft = initialDraft;
     error = '';
     committed = false;
     editing = true;
@@ -66,7 +68,7 @@
 
   async function commit() {
     if (committed || saving || !editing) return;
-    if (draft === toDraft(value)) {
+    if (draft === initialDraft || draft === toDraft(value)) {
       cancelEditing();
       return;
     }
