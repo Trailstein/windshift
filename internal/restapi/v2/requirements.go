@@ -14,6 +14,23 @@ import (
 
 func registerRequirementRoutes(builder *routeBuilder, deps Deps) {
 	requirements := deps.RequirementApplication
+	const keySettings = "/workspaces/{workspace_id}/requirements/key-settings"
+	builder.Read(keySettings, AuthAuthenticated, []string{"workspaces:read"}, func(r *http.Request) (models.RequirementKeySettings, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return models.RequirementKeySettings{}, err
+		}
+		settings, err := requirements.KeySettings(user.ID, workspaceID)
+		return settings, requirementError(err)
+	})
+	builder.JSON(http.MethodPut, keySettings, http.StatusOK, false, AuthAuthenticated, []string{"workspaces:write"}, func(r *http.Request, input requirementSegmentRequest) (models.RequirementKeySettings, error) {
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return models.RequirementKeySettings{}, err
+		}
+		settings, err := requirements.SetKeySegment(auditActor(r, user), workspaceID, input.PreviousSegment, input.Segment, input.ConfirmExisting)
+		return settings, requirementError(err)
+	})
 	builder.Page("/workspaces/{workspace_id}/requirements", AuthAuthenticated, []string{"pages:read"}, listRequirements(requirements))
 	builder.Read("/workspaces/{workspace_id}/requirements/keys", AuthAuthenticated, []string{"pages:read"}, listRequirementKeys(requirements))
 	builder.Read("/workspaces/{workspace_id}/requirements/tree", AuthAuthenticated, []string{"pages:read"}, listRequirementTree(requirements))
@@ -24,6 +41,12 @@ func registerRequirementRoutes(builder *routeBuilder, deps Deps) {
 	builder.Read("/workspaces/{workspace_id}/requirements/{requirement_number}/history", AuthAuthenticated, []string{"pages:read"}, listRequirementHistory(requirements))
 	builder.Read("/workspaces/{workspace_id}/pages/{page_id}/requirement", AuthAuthenticated, []string{"pages:read"}, getPageRequirement(requirements))
 	builder.JSON(http.MethodPost, "/workspaces/{workspace_id}/pages/{page_id}/promote-to-requirement", http.StatusCreated, false, AuthAuthenticated, []string{"pages:write"}, promotePageToRequirement(requirements))
+}
+
+type requirementSegmentRequest struct {
+	Segment         string `json:"segment"`
+	PreviousSegment string `json:"previous_segment"`
+	ConfirmExisting bool   `json:"confirm_existing,omitempty"`
 }
 
 type createRequirementRequest struct {
@@ -316,7 +339,9 @@ func requirementError(err error) error {
 	switch {
 	case errors.Is(err, services.ErrRequirementNotFound), errors.Is(err, services.ErrPageNotFound), errors.Is(err, repository.ErrNotFound):
 		return newError(http.StatusNotFound, "not_found", "Requirement was not found")
-	case errors.Is(err, services.ErrRequirementAlreadyExists):
+	case errors.Is(err, services.ErrRequirementSegmentInvalid):
+		return newError(http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, services.ErrRequirementAlreadyExists), errors.Is(err, services.ErrRequirementSegmentConflict):
 		return newError(http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, services.ErrRequirementTypeInvalid), errors.Is(err, services.ErrRequirementStatusInvalid), errors.Is(err, services.ErrRequirementNoChanges), errors.Is(err, services.ErrPageTitleRequired), errors.Is(err, services.ErrPageMetadataInvalid):
 		return newError(http.StatusBadRequest, "invalid_request", err.Error())

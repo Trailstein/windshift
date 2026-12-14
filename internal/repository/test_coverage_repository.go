@@ -288,13 +288,14 @@ func (r *TestCoverageRepository) ListAllPageBackedRequirements(workspaceID int, 
 	}
 
 	placeholders, args := stringSlicePlaceholders(requirementTypes)
-	args = append([]any{workspaceID}, args...)
+	args = append([]any{models.DefaultRequirementKeySegment, workspaceID}, args...)
 
 	query := `
 		SELECT
 			r.page_id,
 			r.requirement_number,
 			w.key as workspace_key,
+			COALESCE(s.key_segment, ?),
 			p.title,
 			r.requirement_type,
 			r.status,
@@ -302,6 +303,7 @@ func (r *TestCoverageRepository) ListAllPageBackedRequirements(workspaceID int, 
 		FROM requirements r
 		JOIN pages p ON p.id = r.page_id
 		JOIN workspaces w ON w.id = r.workspace_id
+		LEFT JOIN requirement_sequences s ON s.workspace_id = r.workspace_id
 		WHERE r.workspace_id = ?
 		  AND p.archived_at IS NULL AND NOT r.demoted
 		  AND r.requirement_type IN (` + placeholders + `)
@@ -317,10 +319,12 @@ func (r *TestCoverageRepository) ListAllPageBackedRequirements(workspaceID int, 
 	items := []models.RequirementCoverageItem{}
 	for rows.Next() {
 		var item models.RequirementCoverageItem
+		var keys models.RequirementKeySettings
 		if err := rows.Scan(
 			&item.PageID,
 			&item.RequirementNumber,
-			&item.WorkspaceKey,
+			&keys.WorkspaceKey,
+			&keys.Segment,
 			&item.Title,
 			&item.RequirementType,
 			&item.Status,
@@ -328,7 +332,8 @@ func (r *TestCoverageRepository) ListAllPageBackedRequirements(workspaceID int, 
 		); err != nil {
 			return nil, fmt.Errorf("failed to scan page-backed requirement row: %w", err)
 		}
-		item.RequirementKey = models.FormatRequirementKey(item.WorkspaceKey, item.RequirementNumber)
+		item.WorkspaceKey = keys.WorkspaceKey
+		item.RequirementKey = keys.Format(item.RequirementNumber)
 		item.IsCovered = item.LinkedTestCount > 0
 		items = append(items, item)
 	}

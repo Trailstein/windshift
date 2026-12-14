@@ -1,5 +1,9 @@
 export default {
   requirements: {
+    keySegment: 'Requirement key segment',
+    keyHint: 'Use 1–8 letters or digits, starting with a letter.',
+    changeKeys: 'Change requirement keys',
+    changeKeysMessage: 'This changes all requirement keys in this workspace. For example, {before} becomes {after}. Links still work, but text copied elsewhere will keep the old keys.',
     register: "Requirements register",
     coverageSource: "Coverage source",
     convert: "Convert to regular page",

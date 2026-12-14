@@ -928,6 +928,7 @@
     >
       {#snippet content(ctx)}
         {@const page = ctx.node}
+        {@const key = documents.get(page.id)?.key}
         {@const PageIcon = page.metadata?.icon ? workspaceIconMap[page.metadata.icon] : null}
         {@const pageColor = page.metadata?.color || 'var(--ds-text-subtle)'}
         <button
@@ -935,18 +936,18 @@
           class:active={ctx.active}
           class:dimmed={isAncestorOnly(page)}
           type="button"
+          title={key ? `${key} · ${page.title}` : page.title}
           onclick={() => selectPage(page.id)}
           data-testid="page-tree-page"
         >
-          {#if PageIcon}
+          {#if key}
+            <Lozenge color="blue" class="page-button__requirement-key">
+              {key.split('-').slice(-2).join('-')}
+            </Lozenge>
+          {:else if PageIcon}
             <PageIcon size={14} class="page-button__icon" style="color: {pageColor};" aria-hidden="true" />
           {/if}
           <span class="page-button__title">{page.title}</span>
-          {#if documents.has(page.id)}
-            <Lozenge color="blue" class="page-button__requirement-key">
-              {documents.get(page.id).key}
-            </Lozenge>
-          {/if}
         </button>
       {/snippet}
       {#snippet actions(ctx)}
@@ -1174,7 +1175,10 @@
 
   :global(.page-button__requirement-key) {
     flex-shrink: 0;
-    font-size: 0.625rem;
+    padding-inline: 0.25rem;
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+    direction: ltr;
   }
 
   .page-button:hover {

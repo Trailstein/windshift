@@ -1,5 +1,9 @@
 export default {
   requirements: {
+    keySegment: 'Kürzel für Anforderungsschlüssel',
+    keyHint: '1–8 Buchstaben oder Ziffern, beginnend mit einem Buchstaben.',
+    changeKeys: 'Anforderungsschlüssel ändern',
+    changeKeysMessage: 'Alle Anforderungsschlüssel in diesem Arbeitsbereich ändern sich. Beispielsweise wird {before} zu {after}. Links funktionieren weiterhin, aber kopierte Texte behalten die alten Schlüssel.',
     register: "Anforderungsverzeichnis",
     coverageSource: "Quelle für die Abdeckung",
     convert: "In normale Seite umwandeln",

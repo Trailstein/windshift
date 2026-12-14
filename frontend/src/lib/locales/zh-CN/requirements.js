@@ -1,5 +1,9 @@
 export default {
   requirements: {
+    keySegment: '需求编号标识段',
+    keyHint: '使用 1–8 个英文字母或数字，以字母开头。',
+    changeKeys: '更改需求编号',
+    changeKeysMessage: '此操作将更改此工作区的所有需求编号。例如，{before} 将变为 {after}。链接仍然有效，但复制到其他位置的文本将保留旧编号。',
     register: "需求登记表",
     coverageSource: "覆盖范围来源",
     convert: "转换为普通页面",

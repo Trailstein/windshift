@@ -7,6 +7,7 @@
 CREATE TABLE IF NOT EXISTS requirement_sequences (
     workspace_id INTEGER PRIMARY KEY,
     last_number INTEGER NOT NULL,
+    key_segment TEXT NOT NULL DEFAULT 'REQ',
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 

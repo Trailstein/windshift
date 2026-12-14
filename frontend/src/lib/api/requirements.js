@@ -17,6 +17,14 @@ import { buildQueryString } from './utils.js';
  */
 
 export const requirements = {
+  keySettings: (workspaceId) => fetchV2Data(`/workspaces/${workspaceId}/requirements/key-settings`),
+
+  setKeySegment: (workspaceId, body) =>
+    fetchV2Data(`/workspaces/${workspaceId}/requirements/key-settings`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
   /** @param {number} workspaceId @param {RequirementListParams} [params] */
   list: async (workspaceId, params = {}) => {
     const document = await fetchAPIV2(

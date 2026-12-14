@@ -45,6 +45,33 @@ func NewRequirementRepository(db database.Database) *RequirementRepository {
 	return &RequirementRepository{db: db}
 }
 
+func (r *WorkspaceRepository) RequirementKeySettings(workspaceID int) (models.RequirementKeySettings, error) {
+	var settings models.RequirementKeySettings
+	err := r.db.QueryRow(`
+		SELECT w.key, COALESCE(s.key_segment, ?), COALESCE(s.last_number, 0)
+		FROM workspaces w LEFT JOIN requirement_sequences s ON s.workspace_id = w.id
+		WHERE w.id = ?
+	`, models.DefaultRequirementKeySegment, workspaceID).Scan(&settings.WorkspaceKey, &settings.Segment, &settings.LastNumber)
+	if err != nil {
+		return settings, notFoundOrWrap(err, "read requirement key settings")
+	}
+	return settings, nil
+}
+
+func (r *WorkspaceRepository) SetRequirementKeySegment(workspaceID int, previous, segment string, confirmed bool) (bool, error) {
+	result, err := r.db.ExecWrite(`
+		INSERT INTO requirement_sequences (workspace_id, last_number, key_segment)
+		VALUES (?, 0, ?)
+		ON CONFLICT (workspace_id) DO UPDATE SET key_segment = excluded.key_segment
+		WHERE requirement_sequences.key_segment = ? AND (requirement_sequences.last_number = 0 OR ?)
+	`, workspaceID, segment, previous, confirmed)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed == 1, err
+}
+
 // NextNumberTx allocates the next immutable requirement number for workspaceID.
 // Sequences only increase, so deleting a requirement row never recycles its
 // number. Postgres takes a transaction-scoped advisory lock so concurrent
@@ -315,9 +342,12 @@ func (r *RequirementRepository) appendListWhere(query string, args []any, filter
 		}
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + strings.ToLower(q) + "%"
-		query += ` AND (LOWER(p.title) LIKE ? OR CAST(r.requirement_number AS TEXT) LIKE ?)`
-		args = append(args, like, like)
+		like := "%" + q + "%"
+		query += ` AND (LOWER(p.title) LIKE LOWER(?) OR LOWER((
+			SELECT w.key || '-' || COALESCE(s.key_segment, ?) || '-' FROM workspaces w
+			LEFT JOIN requirement_sequences s ON s.workspace_id = w.id WHERE w.id = r.workspace_id
+		) || CAST(r.requirement_number AS TEXT)) LIKE LOWER(?))`
+		args = append(args, like, models.DefaultRequirementKeySegment, like)
 	}
 	queryOut = query
 	argsOut = args

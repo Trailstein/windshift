@@ -1,5 +1,9 @@
 export default {
   requirements: {
+    keySegment: 'Segment klucza wymagania',
+    keyHint: 'Użyj od 1 do 8 liter lub cyfr, zaczynając od litery.',
+    changeKeys: 'Zmień klucze wymagań',
+    changeKeysMessage: 'Zmieni to wszystkie klucze wymagań w tym obszarze roboczym. Na przykład {before} zmieni się na {after}. Łącza nadal będą działać, ale tekst skopiowany w inne miejsca zachowa stare klucze.',
     register: "Rejestr wymagań",
     coverageSource: "Źródło pokrycia",
     convert: "Zamień na zwykłą stronę",

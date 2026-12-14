@@ -4813,6 +4813,16 @@ END $$;
 		SQLite:        `ALTER TABLE requirements ADD COLUMN demoted BOOLEAN NOT NULL DEFAULT FALSE`,
 		Postgres:      `ALTER TABLE requirements ADD COLUMN IF NOT EXISTS demoted BOOLEAN NOT NULL DEFAULT FALSE`,
 	},
+	{
+		Version:       "20261214_requirement_key_segment",
+		Name:          "Configure requirement keys per workspace and retain issued DOC keys",
+		CheckSQLite:   sqliteColumnCheck("requirement_sequences", "key_segment"),
+		CheckPostgres: pgColumnCheck("requirement_sequences", "key_segment"),
+		SQLite: `ALTER TABLE requirement_sequences ADD COLUMN key_segment TEXT NOT NULL DEFAULT 'REQ';
+			UPDATE requirement_sequences SET key_segment = 'DOC' WHERE last_number > 0;`,
+		Postgres: `ALTER TABLE requirement_sequences ADD COLUMN key_segment TEXT NOT NULL DEFAULT 'REQ';
+			UPDATE requirement_sequences SET key_segment = 'DOC' WHERE last_number > 0;`,
+	},
 }
 
 const generalChatDraftsMigration = `

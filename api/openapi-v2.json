@@ -43990,6 +43990,38 @@
         ],
         "type": "object"
       },
+      "GetWorkspacesWorkspaceIdRequirementsKeySettingsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "last_number": {
+                "description": "The last number value.",
+                "type": "integer"
+              },
+              "segment": {
+                "description": "The segment value.",
+                "type": "string"
+              },
+              "workspace_key": {
+                "description": "The workspace key value.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "last_number",
+              "segment",
+              "workspace_key"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "GetWorkspacesWorkspaceIdRequirementsKeysResult": {
         "additionalProperties": false,
         "properties": {
@@ -108392,6 +108424,60 @@
         ],
         "type": "object"
       },
+      "PutWorkspacesWorkspaceIdRequirementsKeySettingsPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm_existing": {
+            "description": "The confirm existing value.",
+            "type": "boolean"
+          },
+          "previous_segment": {
+            "description": "The previous segment value.",
+            "type": "string"
+          },
+          "segment": {
+            "description": "The segment value.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previous_segment",
+          "segment"
+        ],
+        "type": "object"
+      },
+      "PutWorkspacesWorkspaceIdRequirementsKeySettingsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "last_number": {
+                "description": "The last number value.",
+                "type": "integer"
+              },
+              "segment": {
+                "description": "The segment value.",
+                "type": "string"
+              },
+              "workspace_key": {
+                "description": "The workspace key value.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "last_number",
+              "segment",
+              "workspace_key"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "PutWorkspacesWorkspaceIdSlaCalendarsCalendarIdPayload": {
         "additionalProperties": false,
         "properties": {
@@ -141048,6 +141134,140 @@
         ],
         "x-required-scopes": [
           "pages:write"
+        ]
+      }
+    },
+    "/workspaces/{workspace_id}/requirements/key-settings": {
+      "get": {
+        "description": "Get workspace requirement key settings. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
+        "operationId": "getWorkspacesWorkspaceIdRequirementsKeySettings",
+        "parameters": [
+          {
+            "description": "The workspace identifier.",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetWorkspacesWorkspaceIdRequirementsKeySettingsResult"
+                }
+              }
+            },
+            "description": "Get workspace requirement key settings response."
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/PermissionError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Get workspace requirement key settings",
+        "tags": [
+          "Knowledge"
+        ],
+        "x-required-scopes": [
+          "workspaces:read"
+        ]
+      },
+      "put": {
+        "description": "Change the workspace requirement key segment. The server validates resource ownership and command preconditions before persisting changes. Unknown JSON fields are rejected when the operation accepts a body.",
+        "operationId": "putWorkspacesWorkspaceIdRequirementsKeySettings",
+        "parameters": [
+          {
+            "description": "The workspace identifier.",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutWorkspacesWorkspaceIdRequirementsKeySettingsPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutWorkspacesWorkspaceIdRequirementsKeySettingsResult"
+                }
+              }
+            },
+            "description": "Change the workspace requirement key segment response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/PermissionError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeError"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaTypeError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Change the workspace requirement key segment",
+        "tags": [
+          "Knowledge"
+        ],
+        "x-required-scopes": [
+          "workspaces:write"
         ]
       }
     },

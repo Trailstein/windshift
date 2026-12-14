@@ -24,10 +24,13 @@ type Requirement struct {
 	UpdatedAt         time.Time `json:"updated_at" db:"updated_at"`
 }
 
-// RequirementKeySegment is the type-independent middle part of a display
-// key. Requirement type is stored separately so renaming a document from a
-// functional requirement to a business rule does not break references.
-const RequirementKeySegment = "DOC"
+const DefaultRequirementKeySegment = "REQ"
+
+type RequirementKeySettings struct {
+	WorkspaceKey string `json:"workspace_key"`
+	Segment      string `json:"segment"`
+	LastNumber   int    `json:"last_number"`
+}
 
 const (
 	RequirementTypeBusinessRequirement      = "business_requirement"
@@ -108,10 +111,6 @@ func IsValidRequirementStatus(status string) bool {
 	return slices.Contains(RequirementStatuses, status)
 }
 
-// FormatRequirementKey builds the live display key. The prefix follows
-// workspaces.key at read time (same as work-item keys): renaming a
-// workspace changes CRM-DOC-42 to SALES-DOC-42 without rewriting
-// requirement_number.
-func FormatRequirementKey(workspaceKey string, number int) string {
-	return fmt.Sprintf("%s-%s-%d", workspaceKey, RequirementKeySegment, number)
+func (k RequirementKeySettings) Format(number int) string {
+	return fmt.Sprintf("%s-%s-%d", k.WorkspaceKey, k.Segment, number)
 }

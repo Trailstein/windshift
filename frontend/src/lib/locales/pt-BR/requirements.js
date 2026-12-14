@@ -1,5 +1,9 @@
 export default {
   requirements: {
+    keySegment: 'Segmento da chave de requisito',
+    keyHint: 'Use de 1 a 8 letras ou dígitos, começando com uma letra.',
+    changeKeys: 'Alterar chaves de requisitos',
+    changeKeysMessage: 'Todas as chaves de requisitos deste espaço serão alteradas. Por exemplo, {before} passará a ser {after}. Os links continuarão funcionando, mas o texto copiado em outros locais manterá as chaves antigas.',
     register: "Registro de requisitos",
     coverageSource: "Fonte da cobertura",
     convert: "Converter em página comum",

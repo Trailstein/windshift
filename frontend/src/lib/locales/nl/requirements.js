@@ -1,5 +1,9 @@
 export default {
   requirements: {
+    keySegment: 'Segment van de vereistesleutel',
+    keyHint: 'Gebruik 1–8 letters of cijfers en begin met een letter.',
+    changeKeys: 'Vereistesleutels wijzigen',
+    changeKeysMessage: 'Alle vereistesleutels in deze werkruimte veranderen. Zo wordt {before} bijvoorbeeld {after}. Links blijven werken, maar elders gekopieerde tekst behoudt de oude sleutels.',
     register: "Vereistenregister",
     coverageSource: "Bron voor dekking",
     convert: "Omzetten naar gewone pagina",

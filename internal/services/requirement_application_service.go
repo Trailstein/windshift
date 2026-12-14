@@ -2,6 +2,8 @@ package services
 
 import (
 	"errors"
+	"regexp"
+	"strings"
 
 	"windshift/internal/database"
 	"windshift/internal/logger"
@@ -75,6 +77,58 @@ func requireRequirementsEnabled(db database.Database, workspaceID int) error {
 	return nil
 }
 
+var (
+	requirementSegmentPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,7}$`)
+	ErrRequirementSegmentInvalid  = errors.New("requirement key segment must be 1–8 letters or digits, starting with a letter")
+	ErrRequirementSegmentConflict = errors.New("refresh the key settings and confirm the change to existing keys")
+)
+
+func (s *RequirementApplicationService) KeySettings(userID, workspaceID int) (models.RequirementKeySettings, error) {
+	if err := requireRequirementsEnabled(s.requirements.db, workspaceID); err != nil {
+		return models.RequirementKeySettings{}, err
+	}
+	admin, err := s.pageAuth.HasWorkspacePermissionFor(userID, workspaceID, models.PermissionWorkspaceAdmin)
+	if err != nil {
+		return models.RequirementKeySettings{}, err
+	}
+	if !admin {
+		return models.RequirementKeySettings{}, ErrRequirementNotFound
+	}
+	return s.workspaces.RequirementKeySettings(workspaceID)
+}
+
+func (s *RequirementApplicationService) SetKeySegment(actor AuditActor, workspaceID int, previous, segment string, confirmed bool) (models.RequirementKeySettings, error) {
+	settings, err := s.KeySettings(actor.UserID, workspaceID)
+	if err != nil {
+		return models.RequirementKeySettings{}, err
+	}
+	segment = strings.ToUpper(strings.TrimSpace(segment))
+	if !requirementSegmentPattern.MatchString(segment) {
+		return models.RequirementKeySettings{}, ErrRequirementSegmentInvalid
+	}
+	if settings.Segment == segment {
+		return settings, nil
+	}
+	if previous != settings.Segment {
+		return models.RequirementKeySettings{}, ErrRequirementSegmentConflict
+	}
+	changed, err := s.workspaces.SetRequirementKeySegment(workspaceID, previous, segment, confirmed)
+	if err != nil {
+		return models.RequirementKeySettings{}, err
+	}
+	if !changed {
+		return models.RequirementKeySettings{}, ErrRequirementSegmentConflict
+	}
+	s.auditor.LogEvent(logger.AuditEvent{
+		UserID: actor.UserID, Username: actor.Username, IPAddress: actor.IPAddress, UserAgent: actor.UserAgent,
+		ActionType: logger.ActionWorkspaceUpdate, ResourceType: logger.ResourceWorkspace,
+		ResourceID: &workspaceID, ResourceName: settings.WorkspaceKey, Success: true,
+		Details: mergeAuditDetails(map[string]any{"previous_requirement_segment": previous, "requirement_segment": segment}, actor),
+	})
+	settings.Segment = segment
+	return settings, nil
+}
+
 // List returns visible requirements in a workspace and the ACL-aware total for the filter.
 func (s *RequirementApplicationService) List(userID, workspaceID int, filter RequirementListFilter) ([]RequirementView, int, error) {
 	if err := requireRequirementsEnabled(s.requirements.db, workspaceID); err != nil {
@@ -106,14 +160,14 @@ func (s *RequirementApplicationService) List(userID, workspaceID int, filter Req
 	if err != nil {
 		return nil, 0, err
 	}
-	workspaceKey, err := s.workspaces.GetKey(workspaceID)
+	keys, err := s.workspaces.RequirementKeySettings(workspaceID)
 	if err != nil {
 		return nil, 0, err
 	}
 
 	views := make([]RequirementView, 0, len(rows))
 	for _, row := range rows {
-		views = append(views, requirementViewFromRow(row, workspaceKey))
+		views = append(views, requirementViewFromRow(row, keys))
 	}
 	if err := s.preloadViewLabels(views); err != nil {
 		return nil, 0, err
@@ -174,7 +228,7 @@ func (s *RequirementApplicationService) ListKeys(userID, workspaceID int) ([]Req
 	if err != nil {
 		return nil, err
 	}
-	workspaceKey, err := s.workspaces.GetKey(workspaceID)
+	keys, err := s.workspaces.RequirementKeySettings(workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +242,7 @@ func (s *RequirementApplicationService) ListKeys(userID, workspaceID int) ([]Req
 			PageID:            row.PageID,
 			RequirementNumber: row.RequirementNumber,
 			RequirementType:   row.RequirementType,
-			Key:               models.FormatRequirementKey(workspaceKey, row.RequirementNumber),
+			Key:               keys.Format(row.RequirementNumber),
 		})
 	}
 	return out, nil
@@ -381,7 +435,7 @@ func (s *RequirementApplicationService) buildView(req *models.Requirement) (*Req
 	if err != nil {
 		return nil, err
 	}
-	workspaceKey, err := s.workspaces.GetKey(req.WorkspaceID)
+	keys, err := s.workspaces.RequirementKeySettings(req.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +448,7 @@ func (s *RequirementApplicationService) buildView(req *models.Requirement) (*Req
 	}
 	return &RequirementView{
 		Requirement:     *req,
-		Key:             models.FormatRequirementKey(workspaceKey, req.RequirementNumber),
+		Key:             keys.Format(req.RequirementNumber),
 		PageTitle:       page.Title,
 		PageID:          req.PageID,
 		ParentID:        page.ParentID,
@@ -406,10 +460,10 @@ func (s *RequirementApplicationService) buildView(req *models.Requirement) (*Req
 	}, nil
 }
 
-func requirementViewFromRow(row repository.RequirementListRow, workspaceKey string) RequirementView {
+func requirementViewFromRow(row repository.RequirementListRow, keys models.RequirementKeySettings) RequirementView {
 	return RequirementView{
 		Requirement:     row.Requirement,
-		Key:             models.FormatRequirementKey(workspaceKey, row.Requirement.RequirementNumber),
+		Key:             keys.Format(row.Requirement.RequirementNumber),
 		PageTitle:       row.PageTitle,
 		PageID:          row.Requirement.PageID,
 		ParentID:        row.PageParentID,
