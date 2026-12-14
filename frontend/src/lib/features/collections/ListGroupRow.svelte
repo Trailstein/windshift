@@ -63,7 +63,7 @@
       {#if variant === 'group' && collapsible}
         <button
           type="button"
-          class="group-text inline-flex min-w-0 max-w-full items-center gap-1.5 rounded px-1 -mx-1 text-sm font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+          class="group-toggle inline-flex min-w-0 max-w-full items-center gap-1.5 rounded px-1 -mx-1 text-sm font-medium transition-colors"
           aria-expanded={!collapsed}
           aria-label={label}
           title={collapsed ? t('common.expand') : t('common.collapse')}
@@ -79,13 +79,13 @@
             <ColorDot {color} />
           {/if}
           <span class="truncate {noValue ? 'italic' : ''}">{label}</span>
-          <span class="group-subtle tabular-nums flex-shrink-0 font-normal">
+          <span class="group-subtle tabular-nums flex-shrink-0 font-normal" data-testid="list-group-count">
             {count}
           </span>
         </button>
       {:else}
         <div
-          class="group-text inline-flex min-w-0 max-w-full items-center gap-1.5 px-1 -mx-1 text-sm font-semibold"
+          class="inline-flex min-w-0 max-w-full items-center gap-1.5 px-1 -mx-1 text-sm font-semibold"
         >
           {#if color}
             <ColorDot {color} />
@@ -116,14 +116,15 @@
   .list-summary-row {
     border-top: 1px solid var(--ds-border);
     background-color: var(--ctx-surface, var(--ds-background-neutral));
+    color: var(--ds-text);
   }
 
-  .group-text {
-    color: var(--ctx-text, var(--ds-text));
+  .group-toggle:hover {
+    background-color: var(--ds-background-neutral-hovered);
   }
 
   .group-subtle,
   .group-sum-empty {
-    color: var(--ctx-text-subtle, var(--ds-text-subtle));
+    color: var(--ds-text-subtle);
   }
 </style>
