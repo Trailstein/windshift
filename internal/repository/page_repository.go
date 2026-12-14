@@ -235,7 +235,20 @@ func (r *PageRepository) GetByIDs(ids []int) ([]models.Page, error) {
 
 // GetByIDTx loads a single page within a transaction.
 func (r *PageRepository) GetByIDTx(tx database.Tx, id int) (*models.Page, error) {
-	row := tx.QueryRow("SELECT "+pageColumns+" FROM pages WHERE id = ?", id)
+	return r.getByIDTx(tx, id, false)
+}
+
+// GetByIDForUpdate reads the version a save will replace, locking it until commit.
+func (r *PageRepository) GetByIDForUpdate(tx database.Tx, id int) (*models.Page, error) {
+	return r.getByIDTx(tx, id, true)
+}
+
+func (r *PageRepository) getByIDTx(tx database.Tx, id int, lock bool) (*models.Page, error) {
+	query := "SELECT " + pageColumns + " FROM pages WHERE id = ?"
+	if lock && r.db.GetDriverName() == "postgres" {
+		query += " FOR UPDATE"
+	}
+	row := tx.QueryRow(query, id)
 	page, err := scanPage(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

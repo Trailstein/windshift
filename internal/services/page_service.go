@@ -234,7 +234,7 @@ func (s *PageService) Update(actorID int, in UpdatePageInput) (*models.Page, err
 	}
 
 	return database.WithTxResult(s.db, func(tx database.Tx) (*models.Page, error) {
-		existing, err := s.pages.GetByIDTx(tx, in.ID)
+		existing, err := s.pages.GetByIDForUpdate(tx, in.ID)
 		if err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
 				return nil, ErrPageNotFound
