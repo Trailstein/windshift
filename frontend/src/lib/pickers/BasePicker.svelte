@@ -333,20 +333,28 @@
     return !options.some((opt) => (opt.label ?? '').trim().toLowerCase() === query);
   }
 
+  let lastCommit = 0;
+
   async function handleCreateOption() {
     const query = getCreateQuery();
     if (!canCreateCurrentInput()) return;
-    const created = await onCreate?.(query);
-    if (created === false) return;
-    popoverSearchTerm = '';
     if (multiple && !popoverMode) {
+      const commit = ++lastCommit;
       $inputValue = '';
+      focusInput();
+      const created = await onCreate(query);
+      if (created === false && commit === lastCommit && !$inputValue && $open) {
+        $inputValue = query;
+      }
       return;
     }
+    if ((await onCreate(query)) === false) return;
+    popoverSearchTerm = '';
     $open = false;
   }
 
   function clearTypedQuery() {
+    lastCommit++;
     if (popoverMode) popoverSearchTerm = '';
     else $inputValue = '';
   }
@@ -360,12 +368,12 @@
     } else if (isItemSelected(match.value)) {
       clearTypedQuery();
     } else {
-      selectOption(match);
+      selectOption(match, true);
     }
   }
 
   // Perform selection on an option
-  function selectOption(opt) {
+  function selectOption(opt, keepOpen = false) {
     if (multiple) {
       const itemValue = opt.value;
       if (isItemSelected(itemValue)) {
@@ -386,13 +394,8 @@
           value = [...(value || []), itemValue];
         }
       }
-      if (popoverMode) {
-        popoverSearchTerm = '';
-        onChange(values);
-      } else {
-        $inputValue = '';
-        onChange(value);
-      }
+      clearTypedQuery();
+      onChange(popoverMode ? values : value);
     } else {
       value = opt.value;
       if (!popoverMode) {
@@ -402,7 +405,7 @@
     }
     // Keep the dropdown open while building a multi-selection in popover mode
     // (matches the pre-refactor ItemPicker); single-select always closes.
-    if (!(multiple && popoverMode)) {
+    if (!keepOpen && !(multiple && popoverMode)) {
       // Return focus to the in-modal trigger after selecting so the next Tab
       // continues inside the dialog instead of escaping behind it — the core
       // WI-455 case (e.g. picking an assignee on the create screen).
@@ -416,7 +419,7 @@
     if (multiple && separatorKeys.includes(event.key) && !event.isComposing) {
       event.preventDefault();
       event.stopPropagation();
-      await commitTypedQuery();
+      if (!loading) await commitTypedQuery();
       return;
     }
 

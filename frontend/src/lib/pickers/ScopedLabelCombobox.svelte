@@ -31,23 +31,27 @@
   let internalLoading = $state(false);
   let error = $state(null);
   let loadToken = 0;
+  const pendingCreates = new Map();
 
   const labels = $derived([...(providedLabels ?? loadedLabels), ...createdLabels]);
-  const loading = $derived(providedLabels === null ? internalLoading : providedLoading);
+  const hasProvidedLabels = $derived(providedLabels !== null);
+  const loading = $derived(hasProvidedLabels ? providedLoading : internalLoading);
   const valueAsNames = $derived.by(() => parseLabelValue(value));
   const valueAsIds = $derived.by(() => labelIdsForNames(valueAsNames, labels));
 
   $effect(() => {
     loadKey;
-    if (providedLabels !== null || !loadLabels) return;
-    untrack(() => void refreshLabels());
+    if (!hasProvidedLabels && loadLabels) untrack(() => void refreshLabels(loadToken));
+    return () => {
+      loadToken++;
+      pendingCreates.clear();
+      createdLabels = [];
+    };
   });
 
-  async function refreshLabels() {
-    const token = ++loadToken;
+  async function refreshLabels(token) {
     internalLoading = true;
     error = null;
-    createdLabels = [];
     try {
       const response = await loadLabels();
       if (token === loadToken) loadedLabels = response || [];
@@ -69,46 +73,47 @@
     onSelect({ value, labels: selectedLabels });
   }
 
-  function findLabelByName(name) {
-    const key = name.toLowerCase();
-    return labels.find((label) => label.name?.toLowerCase() === key);
-  }
-
-  async function createLabelNamed(name) {
+  async function createLabelNamed(name, key, token) {
     try {
       const newLabel = await createLabel(name);
+      if (token !== loadToken) return null;
       if (newLabel) createdLabels = [...createdLabels, newLabel];
       return newLabel ?? null;
     } catch (createError) {
+      if (token !== loadToken) return null;
       console.error('Failed to create label:', createError);
       errorToast(t('dialogs.alerts.failedToCreateLabel', { error: createError.message }));
       return null;
+    } finally {
+      if (token === loadToken) pendingCreates.delete(key);
     }
   }
 
   async function handleCreate(searchQuery) {
-    if (!createLabel) return false;
-    const names = parseLabelValue(searchQuery).filter(
-      (name, index, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === index
-    );
+    if (!createLabel || loading) return false;
+    const names = parseLabelValue(searchQuery);
     if (names.length === 0) return false;
 
-    const selectedNames = [...valueAsNames];
+    const token = loadToken;
+    const seen = new Set();
+    const resolvedIds = [];
     let allResolved = true;
     for (const name of names) {
-      const label = findLabelByName(name) ?? (await createLabelNamed(name));
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let label = labels.find((label) => label.name?.toLowerCase() === key);
       if (!label) {
-        allResolved = false;
-      } else if (!selectedNames.includes(label.name)) {
-        selectedNames.push(label.name);
+        if (!pendingCreates.has(key)) pendingCreates.set(key, createLabelNamed(name, key, token));
+        label = await pendingCreates.get(key);
+        if (token !== loadToken) return;
       }
+      if (label) resolvedIds.push(label.id);
+      else allResolved = false;
     }
 
-    const selected = selectedNames
-      .map((labelName) => labels.find((label) => label.name === labelName))
-      .filter(Boolean);
-    value = selected.map((label) => label.name);
-    onSelect({ value, labels: selected });
+    const additions = resolvedIds.filter((id) => !valueAsIds.includes(id));
+    if (additions.length) handleChange([...valueAsIds, ...new Set(additions)]);
     return allResolved;
   }
 </script>
