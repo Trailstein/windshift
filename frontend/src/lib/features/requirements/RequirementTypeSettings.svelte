@@ -97,12 +97,12 @@
   </Button>
 </div>
 
-<Modal bind:isOpen={open} maxWidth="max-w-3xl" preventClose={saving} onSubmit={save} submitDisabled={invalid || saving}>
+<Modal bind:isOpen={open} maxWidth="max-w-4xl" maxHeight="calc(100dvh - 4rem)" preventClose={saving} onSubmit={save} submitDisabled={invalid || saving}>
   <ModalHeader title={t('requirements.manageTypes')} onClose={() => { if (!saving) open = false; }} />
   {#if selected}
-    <div class="grid min-h-0 overflow-y-auto sm:grid-cols-[16rem_1fr]">
-      <div class="flex flex-col border-ds-border bg-ds-surface-sunken p-3 sm:border-r">
-        <div class="max-h-36 overflow-y-auto sm:max-h-96">
+    <div class="grid min-h-0 overflow-y-auto sm:h-[36rem] sm:grid-cols-[18rem_1fr] sm:grid-rows-1">
+      <div class="flex flex-col border-ds-border bg-ds-surface-sunken px-3 py-2 sm:min-h-0 sm:border-r">
+        <div class="max-h-36 overflow-y-auto sm:max-h-none sm:flex-1">
           {#each types as type, i (i)}
             <button
               id={`requirement-type-${i}`}
@@ -119,11 +119,11 @@
             </button>
           {/each}
         </div>
-        <Button variant="ghost" size="sm" class="mt-2" icon={Plus} dataTestid="requirement-type-add" disabled={invalid || types.length >= 100 || saving} onclick={addType}>
+        <Button variant="ghost" size="sm" class="mt-1 shrink-0" icon={Plus} dataTestid="requirement-type-add" disabled={invalid || types.length >= 100 || saving} onclick={addType}>
           {t('requirements.addType')}
         </Button>
       </div>
-      <div class="flex min-w-0 flex-col gap-4 p-5">
+      <div class="flex min-w-0 flex-col gap-4 p-5 sm:overflow-y-auto">
         <FormField label={t('common.name')} required>
           <Input bind:inputRef={nameInput} bind:value={selected.name} maxlength={80} dataTestid="requirement-type-name" disabled={saving} />
         </FormField>
@@ -134,8 +134,8 @@
           <Checkbox bind:checked={selected.enabled} disabled={selected.default || saving} label={t('common.enabled')} dataTestid="requirement-type-enabled" />
           <Checkbox checked={selected.default} disabled={!selected.enabled || selected.default || saving} onchange={makeDefault} label={t('common.default')} dataTestid="requirement-type-default" />
         </div>
-        <FormField label={t('requirements.starterTemplate')}>
-          <Textarea bind:value={selected.template} rows={10} class="font-mono" data-testid="requirement-type-template" disabled={saving} />
+        <FormField label={t('requirements.starterTemplate')} class="sm:flex sm:min-h-40 sm:flex-1 sm:flex-col">
+          <Textarea bind:value={selected.template} rows={10} class="font-mono sm:min-h-0 sm:flex-1" data-testid="requirement-type-template" disabled={saving} />
         </FormField>
         {#if REQUIREMENT_TYPES.includes(selected.id)}
           <Button variant="ghost" size="sm" class="self-start" disabled={saving} onclick={() => {
