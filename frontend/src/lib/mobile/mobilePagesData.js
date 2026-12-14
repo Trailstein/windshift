@@ -85,18 +85,35 @@ export async function fetchWorkspacePageSections(workspaces, { signal } = {}) {
  *
  * @param {Array<{id: number, name: string}>} workspaces
  * @param {string} query
- * @param {{cap?: number, signal?: AbortSignal}} options
+ * @param {{cap?: number, signal?: AbortSignal, remainingPages?: AsyncIterable<Array<{id: number, name: string}>>}} options
  * @returns {Promise<any[]>}
  */
-export async function searchPagesAcrossWorkspaces(workspaces, query, { cap = 12, signal } = {}) {
-  const list = workspaces ?? [];
-  const nameById = new Map(list.map((ws) => [ws.id, ws.name]));
-  const rows = await fetchSummaryBatches(list, { q: query, limit: cap, signal, stopAt: cap });
-  return rows.slice(0, cap).map((row) => ({
-    ...pageFromSummary(row),
-    workspace_id: row.workspace_id,
-    workspace_name: nameById.get(row.workspace_id) ?? '',
-  }));
+export async function searchPagesAcrossWorkspaces(
+  workspaces,
+  query,
+  { cap = 12, signal, remainingPages } = {}
+) {
+  const results = [];
+  async function searchBatch(list) {
+    const limit = cap - results.length;
+    const nameById = new Map(list.map((ws) => [ws.id, ws.name]));
+    const rows = await fetchSummaryBatches(list, { q: query, limit, signal, stopAt: limit });
+    for (const row of rows.slice(0, limit)) {
+      results.push({
+        ...pageFromSummary(row),
+        workspace_id: row.workspace_id,
+        workspace_name: nameById.get(row.workspace_id) ?? '',
+      });
+    }
+  }
+  await searchBatch(workspaces ?? []);
+  if (remainingPages && results.length < cap && !signal?.aborted) {
+    for await (const batch of remainingPages) {
+      await searchBatch(batch);
+      if (results.length >= cap || signal?.aborted) break;
+    }
+  }
+  return results;
 }
 
 /**

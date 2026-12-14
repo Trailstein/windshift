@@ -10,9 +10,11 @@
   import './mobileHeroFields.css';
   import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import FileText from '@lucide/svelte/icons/file-text';
   import NativeSelect from '../components/NativeSelect.svelte';
   import DatePicker from '../pickers/DatePicker.svelte';
+  import WorkspacePicker from '../pickers/WorkspacePicker.svelte';
   import CustomFieldRenderer from '../features/items/CustomFieldRenderer.svelte';
   import { loadMobileItemDetailSummary } from './mobileItemDetailData.js';
   import MobileEditorPage from './MobileEditorPage.svelte';
@@ -132,13 +134,9 @@
 
   const templateLocked = $derived(!!mandatoryTemplate);
   const isChild = $derived(!!parent);
-  // Only workspaces where the user holds item.create are valid creation
-  // targets — same gate as the desktop create modal (WI-1438/1440).
-  const workspaces = $derived(
-    ($workspacesStore.regularWorkspaces ?? []).filter((ws) =>
-      workspacePermissions.canCreate(ws.id)
-    )
-  );
+  function canCreateIn(workspace) {
+    return workspacePermissions.canCreate(workspace.id);
+  }
   // Personal workspace is loaded on-demand; the store keeps it once fetched.
   const personalWorkspace = $derived($workspacesStore.personalWorkspace ?? null);
 
@@ -205,10 +203,9 @@
   const canSubmit = $derived(
     title.trim() !== '' &&
       !saving &&
-      // Work mode needs a workspace + item type; personal mode just needs a
-      // resolved personal workspace (item type resolves to the default on the
-      // server, matching the desktop personal-task creation path).
-      (isPersonal ? !!personalWorkspace : !!workspaceId && !!itemTypeId)
+      (isPersonal
+        ? !!personalWorkspace
+        : !!workspaceId && !!itemTypeId && !typesLoading && workspacePermissions.canCreate(workspaceId))
   );
 
   // Load parent context for sub-item creation: workspace + allowed sub-issue
@@ -248,8 +245,8 @@
   // resolves so the child types aren't clobbered by a workspace-default load.
   $effect(() => {
     if (isPersonal || parentId != null) return;
-    if (!workspaceId && workspaces.length > 0) {
-      workspaceId = workspaces[0].id;
+    if (!workspaceId) {
+      workspaceId = $workspacesStore.regularWorkspaces.find(canCreateIn)?.id ?? null;
     }
   });
 
@@ -311,17 +308,19 @@
     typesLoading = true;
     try {
       const res = await itemTypesApi.getAll({ workspace_id: wsId });
+      if (wsId !== workspaceId) return;
       itemTypes = Array.isArray(res) ? res : (res?.items ?? []);
       // Keep the current type if still valid, else default to the first.
       if (!itemTypes.some((t) => t.id === itemTypeId)) {
         itemTypeId = itemTypes[0]?.id ?? null;
       }
     } catch (err) {
+      if (wsId !== workspaceId) return;
       console.error('Failed to load item types:', err);
       itemTypes = [];
       itemTypeId = null;
     } finally {
-      typesLoading = false;
+      if (wsId === workspaceId) typesLoading = false;
     }
   }
 
@@ -873,14 +872,25 @@
            system property. Chips open sheets / native pickers. -->
       <div class="chips-bar" data-testid="create-properties">
         <div class="chips-scroll">
-          <div class="chip chip-control" data-testid="create-chip-workspace">
-            <NativeSelect
+          <div class="chip-wrap" data-testid="create-chip-workspace">
+            <WorkspacePicker
               bind:value={workspaceId}
-              disabled={isChild}
-              dataTestid="create-workspace"
+              multiple={false}
+              disabled={parentId != null}
+              filterWorkspace={canCreateIn}
+              triggerTestid="create-workspace"
+              searchTestid="create-workspace-search"
+              optionTestid={(opt) => `create-workspace-option-${opt.value}`}
               ariaLabel={t('common.workspace')}
-              options={workspaces.map((ws) => ({ value: ws.id, label: ws.name }))}
-            />
+              placeholder={t('common.workspace')}
+            >
+              {#snippet trigger(name)}
+                <span class="chip">
+                  <span class="chip-value">{name}</span>
+                  {#if parentId == null}<ChevronDown size={16} class="shrink-0" />{/if}
+                </span>
+              {/snippet}
+            </WorkspacePicker>
           </div>
           <div class="chip chip-control" data-testid="create-chip-type">
             <NativeSelect

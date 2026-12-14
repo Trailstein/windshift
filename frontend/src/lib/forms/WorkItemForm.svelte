@@ -165,8 +165,9 @@
 
   // Auto-select first workspace if only one exists
   $effect(() => {
-    if ($workspacesStore.regularWorkspaces.length === 1 && !store.formData.workspace_id) {
-      store.setWorkspace($workspacesStore.regularWorkspaces[0]);
+    const workspaces = $workspacesStore.regularWorkspaces;
+    if (workspaces.length === 1 && !store.formData.workspace_id && workspacePermissions.canCreate(workspaces[0].id)) {
+      store.setWorkspace(workspaces[0]);
     }
   });
 

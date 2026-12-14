@@ -22,12 +22,14 @@
   import Building from '@lucide/svelte/icons/building';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import FileText from '@lucide/svelte/icons/file-text';
   import { t } from '../stores/i18n.svelte.js';
   import Button from '../components/Button.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
   import CreateFormFrame from '../forms/CreateFormFrame.svelte';
   import ChipPicker from '../pickers/ChipPicker.svelte';
+  import WorkspacePicker from '../pickers/WorkspacePicker.svelte';
   import { getShortcut, matchesShortcut, getDisplayString } from '../utils/keyboardShortcuts.js';
   import { errorToast, surfaceError } from '../stores/toasts.svelte.js';
   import { showCreatedItemToast } from '../utils/createdItemToast.js';
@@ -244,14 +246,6 @@
     parentPickedHere = false;
     workItemFormStore.setParentItem(null, null);
   }
-
-  // The work-item create endpoint requires item.create in the target
-  // workspace (denied with 404), so the picker must only offer workspaces
-  // where creation is allowed. Mirrors CollectionBoard's quick-add filter;
-  // collections only need workspace access and stay unfiltered.
-  let creatableWorkspaces = $derived(
-    $workspacesStore.regularWorkspaces.filter((workspace) => workspacePermissions.canCreate(workspace.id))
-  );
 
   // Derived state for display
   let currentTypeName = $derived(typeLabels[selectedType] || 'Item');
@@ -727,16 +721,17 @@
 
         <!-- Workspace Selector (only for work-items) -->
         {#if selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
-          <ChipPicker
+          <WorkspacePicker
             value={workItemFormStore.formData.workspace_id}
-            items={creatableWorkspaces}
-            getValue={(w) => w.id}
-            getLabel={(w) => w.key || w.name}
-            icon={Building}
+            multiple={false}
+            filterWorkspace={(workspace) => workspacePermissions.canCreate(workspace.id)}
             placeholder={t('workspaces.workspace')}
-            searchable={true}
-            searchFields={['name', 'key']}
-            testId="create-workspace-chip"
+            ariaLabel={t('workspaces.workspace')}
+            triggerTestid="create-workspace-chip"
+            searchTestid="create-workspace-chip-search"
+            menuTestid="create-workspace-chip-dropdown"
+            scrollTestid="create-workspace-chip-listbox"
+            optionTestid={() => 'create-workspace-chip-option'}
             onSelect={(workspace) => {
               if (workspace) {
                 if (parentPickedHere && workspace.id !== workItemFormStore.formData.workspace_id) clearPickedParent();
@@ -744,7 +739,14 @@
               }
             }}
           >
-            {#snippet itemSnippet({ item })}
+            {#snippet trigger(name)}
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-sm cursor-pointer border border-ds-border bg-ds-surface hover:bg-ds-background-neutral-hovered">
+                <Building size={14} class="shrink-0 text-ds-text-subtle" />
+                <span class="truncate max-w-[120px]">{workItemFormStore.selectedWorkspace?.key || name}</span>
+                <ChevronDown size={12} class="shrink-0 text-ds-text-subtle" />
+              </span>
+            {/snippet}
+            {#snippet optionContent({ item })}
               {#if item.avatar_url}
                 <img
                   src={item.avatar_url}
@@ -769,7 +771,7 @@
                 </span>
               {/if}
             {/snippet}
-          </ChipPicker>
+          </WorkspacePicker>
           <ChevronRight size={14} style="color: var(--ds-text-subtle);" />
         {/if}
 

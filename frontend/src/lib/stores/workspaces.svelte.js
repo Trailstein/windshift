@@ -159,7 +159,7 @@ function createWorkspacesStore() {
 
           const nextWorkspaces = document?.data || [];
           workspaces.set(nextWorkspaces);
-          total.set(document?.pagination?.total ?? nextWorkspaces.length);
+          total.set(document?.pagination?.total_items ?? nextWorkspaces.length);
           // Don't set personalWorkspace here - it's loaded on-demand
           loaded.set(true);
           loadError.set(false);
@@ -186,23 +186,47 @@ function createWorkspacesStore() {
       return request;
     },
 
+    /** @param {{signal?: AbortSignal}} [options] */
+    async *remainingRegularPages({ signal } = {}) {
+      if (!get(truncated)) return;
+      const lifecycle = lifecycleGeneration;
+      const seen = new Set(get(workspaces).map((ws) => ws.id));
+      let lastPage = Math.ceil(get(total) / DIRECTORY_PAGE_SIZE);
+      for (let page = 2; page <= lastPage; page++) {
+        if (signal?.aborted || lifecycle !== lifecycleGeneration) return;
+        const document = await workspacesApi.getPage(
+          { page, page_size: DIRECTORY_PAGE_SIZE },
+          { signal }
+        );
+        if (signal?.aborted || lifecycle !== lifecycleGeneration) return;
+        lastPage = document.pagination?.total_pages ?? lastPage;
+        const rows = document.data.filter((ws) => !ws.is_personal && !seen.has(ws.id));
+        for (const ws of rows) seen.add(ws.id);
+        if (rows.length) yield rows;
+      }
+    },
+
     /**
      * Search name, key, and description beyond the cached directory page.
      * Calls share latest-query ownership unless a signal gives the caller
      * independent ownership without superseding other consumers.
      * @param {string} query
-     * @param {{ limit?: number, signal?: AbortSignal }} [options]
+     * @param {{ page?: number, limit?: number, signal?: AbortSignal }} [options]
      */
-    searchWorkspaces(query, { limit = 25, signal } = {}) {
+    searchWorkspaces(query, { page = 1, limit = 25, signal } = {}) {
       const trimmed = String(query ?? '').trim();
+      const filters = { page, page_size: limit, search: trimmed };
       if (signal) {
         const lifecycle = lifecycleGeneration;
         return workspacesApi
-          .getPage({ page: 1, page_size: limit, search: trimmed }, { signal })
+          .getPage(filters, { signal })
           .then((document) => {
             if (signal.aborted || lifecycle !== lifecycleGeneration)
               return { workspaces: [], total: 0 };
-            return { workspaces: document?.data || [], total: document?.pagination?.total ?? 0 };
+            return {
+              workspaces: document?.data || [],
+              total: document?.pagination?.total_items ?? 0,
+            };
           })
           .catch((error) => {
             if (
@@ -215,18 +239,18 @@ function createWorkspacesStore() {
             return { workspaces: [], total: 0 };
           });
       }
-      const key = `${limit}\u0000${trimmed}`;
+      const key = `${page}\u0000${limit}\u0000${trimmed}`;
       if (searchPromise?.key === key) return searchPromise.promise;
 
       const generation = ++searchGeneration;
       const request = workspacesApi
-        .getPage({ page: 1, page_size: limit, search: trimmed })
+        .getPage(filters)
         .then((document) => {
           if (searchPromise?.promise === request) searchPromise = null;
           if (generation !== searchGeneration) return { workspaces: [], total: 0 };
           return {
             workspaces: document?.data || [],
-            total: document?.pagination?.total ?? 0,
+            total: document?.pagination?.total_items ?? 0,
           };
         })
         .catch((error) => {

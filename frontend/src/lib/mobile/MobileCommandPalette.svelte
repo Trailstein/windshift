@@ -97,7 +97,12 @@
     try {
       const [itemsRes, pagesRes] = await Promise.allSettled([
         search.items({ query: trimmed, limit: 6, signal: ac.signal }),
-        searchPagesAcrossWorkspaces(workspacesForSearch, trimmed, { signal: ac.signal }),
+        searchPagesAcrossWorkspaces(workspacesForSearch, trimmed, {
+          signal: ac.signal,
+          remainingPages: $workspacesStore.truncated
+            ? workspacesStore.remainingRegularPages({ signal: ac.signal })
+            : undefined,
+        }),
       ]);
       if (seq !== searchSeq) return;
       workItems = itemsRes.status === 'fulfilled' ? (itemsRes.value ?? []) : [];

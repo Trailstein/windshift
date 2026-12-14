@@ -82,7 +82,12 @@
       ];
       const [itemsRes, pagesRes, requirementsRes] = await Promise.allSettled([
         search.items({ query: trimmed, limit: 30, signal: ac.signal }),
-        searchPagesAcrossWorkspaces(workspaces, trimmed, { signal: ac.signal }),
+        searchPagesAcrossWorkspaces(workspaces, trimmed, {
+          signal: ac.signal,
+          remainingPages: $workspacesStore.truncated
+            ? workspacesStore.remainingRegularPages({ signal: ac.signal })
+            : undefined,
+        }),
         searchRequirementsAcrossWorkspaces(workspaces.filter((ws) => viewSettingsStore.requirementsEnabled(ws.id)), trimmed),
       ]);
       if (v !== version) return;

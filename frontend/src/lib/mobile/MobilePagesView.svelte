@@ -50,20 +50,26 @@
     loading = true;
     errored = false;
     try {
-      // MobileShell loads the workspace list eagerly, but this view mounts
-      // first; wait for it so the first request covers every workspace. The
-      // personal workspace is on-demand and pages live there too.
       await workspacesStore.load();
+      if (ac.signal.aborted) return;
+      if ($workspacesStore.loadError) {
+        errored = true;
+        return;
+      }
       if (!$workspacesStore.personalWorkspace) await workspacesStore.loadPersonalWorkspace?.();
       const workspaces = [
         ...($workspacesStore.personalWorkspace ? [$workspacesStore.personalWorkspace] : []),
         ...$workspacesStore.regularWorkspaces,
       ];
-      const loaded = await fetchWorkspacePageSections(workspaces, { signal: ac.signal });
-      if (seq !== loadSeq) return;
-      // fetchWorkspacePageSections swallows per-workspace failures (permission
-      // or deletion); only a hard throw above surfaces the error state.
+      const { signal } = ac;
+      const loaded = await fetchWorkspacePageSections(workspaces, { signal });
+      if (signal.aborted) return;
       sections = loaded;
+      for await (const batch of workspacesStore.remainingRegularPages({ signal })) {
+        const next = await fetchWorkspacePageSections(batch, { signal });
+        if (signal.aborted) return;
+        sections.push(...next);
+      }
     } catch (err) {
       if (seq === loadSeq && !ac.signal.aborted) {
         console.error('Failed to load pages:', err);

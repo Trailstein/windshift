@@ -1,9 +1,9 @@
 <script>
-  import { BasePicker } from '.';
-  import { onMount } from 'svelte';
+  import BasePicker from './BasePicker.svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import Button from '../components/Button.svelte';
   import { workspacesStore } from '../stores/workspaces.svelte.js';
   import Briefcase from '@lucide/svelte/icons/briefcase';
-  import Package from '@lucide/svelte/icons/package';
   import { workspaceIconMap } from '../utils/icons.js';
   import { t } from '../stores/i18n.svelte.js';
 
@@ -16,6 +16,14 @@
     multiple = true,
     allowClear = false,
     items = null,
+    filterWorkspace = null,
+    trigger = null,
+    triggerTestid = undefined,
+    searchTestid = undefined,
+    menuTestid = undefined,
+    scrollTestid = undefined,
+    optionContent = null,
+    ariaLabel = undefined,
     optionTestid = null,
     class: className = '',
     onChange = () => {},
@@ -26,11 +34,12 @@
   const resolvedPlaceholder = $derived(placeholder || t('pickers.selectWorkspaces'));
 
   let loadedWorkspaces = $state([]);
-  let searchedWorkspaces = $state(null);
+  let search = $state(null);
   // Server results replace the cached page while a search is active; before
   // the first response (and once the query clears) the cached page applies
   // with instant local filtering.
-  let workspaces = $derived(items ?? (searchedWorkspaces ?? loadedWorkspaces));
+  const candidates = $derived(items ?? search?.workspaces ?? loadedWorkspaces);
+  const workspaces = $derived(filterWorkspace ? candidates.filter(filterWorkspace) : candidates);
   let loading = $state(false);
   let error = $state(null);
 
@@ -51,7 +60,7 @@
   }
 
   function resolveMissingWorkspaceLabel(id) {
-    const ws = knownById.get(id);
+    const ws = items?.find((workspace) => workspace.id === id) ?? knownById.get(id);
     if (ws) return ws.name || ws.key || `#${id}`;
     return `#${id}`;
   }
@@ -88,21 +97,45 @@
     return Briefcase;
   }
 
-  let workspaceSearchToken = 0;
+  const searchPageSize = 100;
+  let searchController;
+  const hasPages = $derived(search?.total > searchPageSize);
+  onDestroy(() => searchController?.abort());
 
-  async function handleSearchChange(query) {
+  async function handleSearchChange(query, page = 1) {
+    searchController?.abort();
     const trimmed = query.trim();
-    const token = ++workspaceSearchToken;
     if (!trimmed) {
-      searchedWorkspaces = null;
+      search = null;
       return;
     }
-    const result = await workspacesStore.searchWorkspaces(trimmed, { limit: 100 });
-    if (token !== workspaceSearchToken) return;
-    searchedWorkspaces = (result.workspaces || []).filter(w => !w.is_personal);
-    rememberWorkspaces(searchedWorkspaces);
+    searchController = new AbortController();
+    const { signal } = searchController;
+    const result = await workspacesStore.searchWorkspaces(trimmed, { page, limit: searchPageSize, signal });
+    if (signal.aborted) return;
+    const matches = (result.workspaces || []).filter(w => !w.is_personal);
+    search = { query: trimmed, page, total: result.total, workspaces: matches };
+    rememberWorkspaces(matches);
   }
 </script>
+
+{#snippet selectedTrigger()}
+  {@render trigger(value == null ? resolvedPlaceholder : resolveMissingWorkspaceLabel(value))}
+{/snippet}
+
+{#snippet searchPagination()}
+  <div class="flex items-center justify-between gap-2 p-2">
+    <Button size="small" variant="ghost" dataTestid="workspace-search-previous"
+      disabled={search.page === 1} onclick={() => handleSearchChange(search.query, search.page - 1)}>
+      {t('common.previous')}
+    </Button>
+    <span class="text-sm text-ds-text-subtle">{search.page} / {Math.ceil(search.total / searchPageSize)}</span>
+    <Button size="small" variant="ghost" dataTestid="workspace-search-next"
+      disabled={search.page * searchPageSize >= search.total} onclick={() => handleSearchChange(search.query, search.page + 1)}>
+      {t('common.next')}
+    </Button>
+  </div>
+{/snippet}
 
 <BasePicker
   bind:value
@@ -110,6 +143,16 @@
   {loading}
   {error}
   {id}
+  {ariaLabel}
+  {triggerTestid}
+  {searchTestid}
+  {menuTestid}
+  {scrollTestid}
+  searchPlaceholder={t('pickers.searchWorkspaces')}
+  children={trigger ? selectedTrigger : null}
+  itemSnippet={optionContent ?? workspaceRow}
+  footer={hasPages ? searchPagination : null}
+  keepOpenOnFooterTab={hasPages}
   {optionTestid}
   placeholder={resolvedPlaceholder}
   {label}
@@ -117,9 +160,10 @@
   class={className}
   multiple={multiple}
   {allowClear}
-  serverSearch={searchedWorkspaces !== null}
+  serverSearch={search !== null}
   resolveMissingLabel={resolveMissingWorkspaceLabel}
-  onSearchChange={handleSearchChange}
+  onSearchChange={items === null ? handleSearchChange : null}
+  onOpen={() => { if (trigger) handleSearchChange(''); }}
   searchFields={['name', 'key', 'description']}
   getValue={(workspace) => workspace?.id}
   getLabel={(workspace) => workspace?.name ?? ''}
@@ -141,7 +185,9 @@
     <span>{workspace.key ?? workspace.label ?? workspace.name ?? ''}</span>
   {/snippet}
 
-  {#snippet itemSnippet({ item: workspace, isSelected })}
+</BasePicker>
+
+{#snippet workspaceRow({ item: workspace })}
     <div class="flex items-center gap-3 flex-1 min-w-0">
       <!-- Workspace Icon/Avatar -->
       <div class="flex-shrink-0">
@@ -170,5 +216,4 @@
         {/if}
       </div>
     </div>
-  {/snippet}
-</BasePicker>
+{/snippet}
