@@ -43,7 +43,7 @@
     resolveBacklogGrouping,
     resolveItemGroups,
   } from './backlogGroups.js';
-  import { sortBacklogIterations } from './backlogIterationOrder.js';
+  import { sortIterations } from '../../utils/iterationOrder.js';
   import BacklogIterationConfigDialog from './BacklogIterationConfigDialog.svelte';
   import { backlogStore } from '../../stores/backlogStore.svelte.js';
   import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
@@ -335,7 +335,7 @@
       }
       grouped.get(id).push(item);
     }
-    const result = sortBacklogIterations([...sections.values()]).map(iteration => ({
+    const result = sortIterations([...sections.values()]).map(iteration => ({
       iteration, items: grouped.get(iteration.id) ?? [],
     }));
     if (openItems.length) {
@@ -727,7 +727,7 @@
 
   // --- Start / Complete iteration ---
   function updateIterationStatus(iteration, status) {
-    allIterations = allIterations.map(i => i.id === iteration.id ? { ...i, status } : i);
+    allIterations = sortIterations(allIterations.map(i => i.id === iteration.id ? { ...i, status } : i));
     reloadCollection();
     if (search.active) void collectionStore.runSearch(search.query);
   }
