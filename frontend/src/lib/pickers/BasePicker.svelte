@@ -120,6 +120,7 @@
   const popoverMode = $derived(children != null);
 
   const resolvedPlaceholder = $derived(placeholder || t('pickers.select'));
+  const resolvedSearchPlaceholder = $derived(searchPlaceholder || t('pickers.search'));
   const resolvedUnassignedLabel = $derived(unassignedLabel || t('pickers.unassigned'));
 
   // Expose input value for create functionality
@@ -133,8 +134,7 @@
   // svelte-ignore state_referenced_locally
   const {
     elements: { menu, input, option, label: labelEl },
-    states: { open, inputValue, touchedInput, selected },
-    helpers: { isSelected }
+    states: { open, inputValue, touchedInput, selected }
   } = createCombobox({
     forceVisible: true,
     // Keep the page scrollable and fit the menu around its moving trigger.
@@ -295,7 +295,6 @@
   // Track highlighted index for keyboard navigation
   let highlightedIndex = $state(0);
 
-  // Check if an item is selected (multi-select)
   function isItemSelected(itemValue) {
     if (popoverMode && multiple) {
       return Array.isArray(values) && values.includes(itemValue);
@@ -710,7 +709,8 @@
             <Search size={14} class="absolute left-2.5 top-1/2 -translate-y-1/2" style="color: var(--ds-text-subtle);" />
             <input bind:this={searchInputRef} bind:value={popoverSearchTerm} type="text"
                    data-testid={searchTestid}
-                   placeholder={searchPlaceholder || t('pickers.search')}
+                   placeholder={resolvedSearchPlaceholder}
+                   aria-label={resolvedSearchPlaceholder}
                    onkeydown={handleKeydown}
                    class="w-full pl-8 pr-3 py-2 rounded text-sm outline-none"
                    style="background-color: var(--ds-background-input); border: 1px solid var(--ds-border); color: var(--ds-text);"
@@ -730,10 +730,12 @@
               </div>
             {/if}
             {#each group.items as { opt, index } (opt.value ?? 'unassigned')}
-              {@const itemSelected = multiple ? isItemSelected(opt.value) : $isSelected(opt)}
+              {@const itemSelected = isItemSelected(opt.value)}
               {@const isHighlighted = highlightedIndex === index}
               {@const disabledByMax = atMaxSelections && !itemSelected}
               <div use:melt={$option(opt)} data-option-value={opt.value ?? ''}
+                   aria-selected={itemSelected}
+                   data-selected={itemSelected ? '' : undefined}
                    data-option-id={opt.value ?? ''}
                    data-testid={optionTestid ? optionTestid(opt) : undefined}
                    onclick={() => { if (!disabledByMax) selectOption(opt); }}
