@@ -267,6 +267,14 @@ export default {
     filterByIteration: 'Filtrer par itération',
     addGlobalIteration: 'Ajouter une itération',
     showCompletedIterations: 'Afficher les itérations terminées',
+    configureBacklog: 'Configurer les itérations du backlog',
+    showCompletedHint: 'Afficher les itérations terminées et annulées avec leurs éléments.',
+    showOpenFromCompleted: 'Regrouper les éléments ouverts des itérations closes',
+    showOpenFromCompletedHint:
+      'Afficher le travail inachevé dans une section distincte, même si les itérations terminées et annulées sont masquées.',
+    openFromCompleted: 'Éléments ouverts des itérations closes',
+    pinnedGlobalsHint:
+      'Sélectionnez les itérations globales à afficher même si elles sont vides. Celles qui contiennent des éléments correspondants apparaissent automatiquement. Les réglages ci-dessus s’appliquent aux itérations terminées.',
 
     // Status
     status: {

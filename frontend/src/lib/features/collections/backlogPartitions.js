@@ -2,10 +2,13 @@ function combineQL(baseQL, partitionQL) {
   return baseQL ? `(${baseQL}) AND (${partitionQL})` : partitionQL;
 }
 
-export function normalizeBacklogIterationIds(iterationIds) {
-  return [
-    ...new Set((iterationIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)),
-  ].sort((left, right) => left - right);
+export function backlogVisibilityQL(baseQL, closedIterations) {
+  if (closedIterations == null || closedIterations === 'all') return baseQL;
+  const visible = 'iterationStatus IS NULL OR iterationStatus NOT IN ("completed", "cancelled")';
+  return combineQL(
+    baseQL,
+    closedIterations === 'open' ? `${visible} OR statusCompleted = false` : visible
+  );
 }
 
 /**
@@ -13,15 +16,9 @@ export function normalizeBacklogIterationIds(iterationIds) {
  * items are loaded completely; everything else remains in the paginated
  * Backlog section.
  */
-export function buildBacklogPartitionQueries(baseQL, iterationIds) {
-  const ids = normalizeBacklogIterationIds(iterationIds);
-  if (ids.length === 0) {
-    return { iterationQL: null, remainderQL: baseQL || undefined };
-  }
-
-  const idList = ids.join(', ');
+export function buildBacklogPartitionQueries(baseQL) {
   return {
-    iterationQL: combineQL(baseQL, `iterationId IN (${idList})`),
-    remainderQL: combineQL(baseQL, `iterationId IS NULL OR iterationId NOT IN (${idList})`),
+    iterationQL: combineQL(baseQL, 'iterationId IS NOT NULL'),
+    remainderQL: combineQL(baseQL, 'iterationId IS NULL'),
   };
 }

@@ -270,6 +270,14 @@ export default {
     filterByIteration: 'Filter by iteration',
     addGlobalIteration: 'Add Iteration',
     showCompletedIterations: 'Show completed iterations',
+    configureBacklog: 'Configure backlog iterations',
+    showCompletedHint: 'Show completed and cancelled iterations with their items.',
+    showOpenFromCompleted: 'Group open items from closed iterations',
+    showOpenFromCompletedHint:
+      'Keep unfinished work in a separate section, even when completed and cancelled iterations are hidden.',
+    openFromCompleted: 'Open items from closed iterations',
+    pinnedGlobalsHint:
+      'Select global iterations to keep visible when empty. Those with matching items appear automatically. Completed iterations follow the settings above.',
 
     // Status
     status: {

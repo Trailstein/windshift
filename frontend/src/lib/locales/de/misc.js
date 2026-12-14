@@ -145,6 +145,14 @@ export default {
     filterByIteration: 'Nach Iteration filtern',
     addGlobalIteration: 'Iteration hinzufügen',
     showCompletedIterations: 'Abgeschlossene Iterationen anzeigen',
+    configureBacklog: 'Iterationen im Backlog konfigurieren',
+    showCompletedHint: 'Abgeschlossene und abgebrochene Iterationen mit ihren Einträgen anzeigen.',
+    showOpenFromCompleted: 'Offene Einträge aus geschlossenen Iterationen gruppieren',
+    showOpenFromCompletedHint:
+      'Offene Einträge in einem eigenen Abschnitt anzeigen, auch wenn abgeschlossene und abgebrochene Iterationen ausgeblendet sind.',
+    openFromCompleted: 'Offene Einträge aus geschlossenen Iterationen',
+    pinnedGlobalsHint:
+      'Ausgewählte globale Iterationen bleiben auch leer sichtbar. Iterationen mit passenden Einträgen erscheinen automatisch. Für abgeschlossene Iterationen gelten die Einstellungen oben.',
 
     // Status
     status: {

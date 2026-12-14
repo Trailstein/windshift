@@ -283,7 +283,7 @@ func (r *ItemRepository) groupPageContext() bool {
 func hydrateItemPage(groupContext, omitDescriptions bool, extraColumns string) string {
 	columns := itemPageColumns(omitDescriptions)
 	workspace := `w.name as workspace_name, w.key as workspace_key, it.name as item_type_name, COALESCE(it.builtin_key, '') as item_type_builtin_key, COALESCE(it.icon, '') as item_type_icon, COALESCE(it.color, '') as item_type_color`
-	projects := `iter.name as iteration_name, COALESCE(CAST(iter.end_date AS TEXT), '') as iteration_end_date, proj.name as project_name, tp.name as time_project_name`
+	projects := `iter.name as iteration_name, COALESCE(iter.status, '') as iteration_status, COALESCE(CAST(iter.end_date AS TEXT), '') as iteration_end_date, proj.name as project_name, tp.name as time_project_name`
 	from := ` FROM page_items page JOIN items i ON i.id = page.id` + itemPageContextJoins
 	var prefix string
 	if groupContext {
@@ -293,7 +293,7 @@ func hydrateItemPage(groupContext, omitDescriptions bool, extraColumns string) s
 			workspace + `, ` + projects + extraColumns + from + `)`
 		columns = itemPageColumns(false)
 		workspace = `i.workspace_name, i.workspace_key, i.item_type_name, i.item_type_builtin_key, i.item_type_icon, i.item_type_color`
-		projects = `i.iteration_name, i.iteration_end_date, i.project_name, i.time_project_name`
+		projects = `i.iteration_name, i.iteration_status, i.iteration_end_date, i.project_name, i.time_project_name`
 		from = ` FROM page_context i`
 	}
 	return prefix + ` SELECT ` + columns + `, ` + workspace + `,
@@ -1182,7 +1182,7 @@ func scanItemRow(scanner interface{ Scan(dest ...any) error }, extra ...any) (mo
 	dest = append(dest,
 		&item.ID, &item.WorkspaceID, &item.WorkspaceItemNumber, &itemTypeID, &item.Title, &item.Description,
 		&statusID, &priorityID, &dueDate, &startDate, &endDate, &item.IsTask, &iterationID, &projectID, &inheritProject, &timeProjectID, &assigneeID, &creatorID, &customFieldValuesJSON, &calendarDataJSON, &parentID,
-		&storyPoints, &estimateMinutes, &fracIndex, &item.CreatedAt, &item.UpdatedAt, &lastActiveAt, &item.WorkspaceName, &item.WorkspaceKey, &itemTypeName, &itemTypeBuiltinKey, &itemTypeIcon, &itemTypeColor, &parentTitle, &parentWorkspaceItemNumber, &iterationName, &iterationEndDate, &projectName, &timeProjectName,
+		&storyPoints, &estimateMinutes, &fracIndex, &item.CreatedAt, &item.UpdatedAt, &lastActiveAt, &item.WorkspaceName, &item.WorkspaceKey, &itemTypeName, &itemTypeBuiltinKey, &itemTypeIcon, &itemTypeColor, &parentTitle, &parentWorkspaceItemNumber, &iterationName, &item.IterationStatus, &iterationEndDate, &projectName, &timeProjectName,
 		&assigneeName, &assigneeEmail, &assigneeAvatar, &creatorName, &creatorEmail, &statusName, &statusBuiltinKey, &statusColor, &priorityName, &priorityBuiltinKey, &priorityIcon, &priorityColor,
 		&statusSince, &statusCompleted,
 		&teamID, &incidentID, &teamName, &teamColor, &teamAvatar,

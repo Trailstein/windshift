@@ -101,6 +101,7 @@ type Item struct {
 	// item_history (falls back to created_at when there is no recorded change).
 	StatusSince      *time.Time `json:"status_since,omitempty"`
 	IterationName    string     `json:"iteration_name,omitempty"`
+	IterationStatus  string     `json:"iteration_status,omitempty"`
 	IterationEndDate string     `json:"iteration_end_date,omitempty"`
 	ProjectName      string     `json:"project_name,omitempty"`      // Name of the time-tracking project this item belongs to (joined from time_projects via ProjectID)
 	TimeProjectName  string     `json:"time_project_name,omitempty"` // Name of the time-tracking project overriding worklog defaults (joined from time_projects via TimeProjectID)

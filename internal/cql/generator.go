@@ -2475,6 +2475,8 @@ func (g *SQLGenerator) mapItemFieldName(fieldName string) (expr string, args []a
 		return prefix + "i.iteration_id", nil, nil
 	case "iterationname":
 		return prefix + "iter.name", nil, nil
+	case "iterationstatus", "iteration_status":
+		return prefix + "iter.status", nil, nil
 
 	// Project fields
 	case "project", "project_id", "projectid":

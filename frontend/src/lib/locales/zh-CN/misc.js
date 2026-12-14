@@ -247,6 +247,12 @@ export default {
     filterByIteration: '按迭代筛选',
     addGlobalIteration: '添加迭代',
     showCompletedIterations: '显示已完成的迭代',
+    configureBacklog: '配置待办列表中的迭代',
+    showCompletedHint: '显示已完成和已取消的迭代及其工作项。',
+    showOpenFromCompleted: '将已关闭迭代中的未完成工作项分组',
+    showOpenFromCompletedHint: '即使隐藏已完成和已取消的迭代，也在单独的分区中显示未完成的工作项。',
+    openFromCompleted: '已关闭迭代中的未完成工作项',
+    pinnedGlobalsHint: '选择即使为空也要显示的全局迭代。包含匹配工作项的迭代会自动显示。已完成的迭代遵循上方的设置。',
 
     // Status
     status: {

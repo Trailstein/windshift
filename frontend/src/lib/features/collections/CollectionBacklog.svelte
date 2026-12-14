@@ -15,7 +15,7 @@
   import { resolveCreatedItemMembership } from './collectionService.js';
   import { useGradientStyles, loadWorkspaceGradient } from '../../stores/workspaceGradient.svelte.js';
   import List from '@lucide/svelte/icons/list';
-  import Plus from '@lucide/svelte/icons/plus';
+  import CalendarRange from '@lucide/svelte/icons/calendar-range';
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
   import EmptyState from '../../components/EmptyState.svelte';
   import SearchInput from '../../components/SearchInput.svelte';
@@ -44,7 +44,7 @@
     resolveItemGroups,
   } from './backlogGroups.js';
   import { sortBacklogIterations } from './backlogIterationOrder.js';
-  import ItemPicker from '../../pickers/ItemPicker.svelte';
+  import BacklogIterationConfigDialog from './BacklogIterationConfigDialog.svelte';
   import { backlogStore } from '../../stores/backlogStore.svelte.js';
   import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
   import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
@@ -91,7 +91,10 @@
       remainingCount: () => collectionStore.backlogRemaining,
     }
   );
-  let backlogItems = $derived(search.items);
+  let backlogItems = $derived(search.items.filter(item =>
+    showCompletedIterations || !isClosedItemIteration(item) ||
+    (showOpenFromCompleted && !item.completed_at)
+  ));
   let backlogItemsById = $derived(new Map(backlogItems.map((item) => [item.id, item])));
 
   // Multi-select mirrors the board and list: the same composable owns the
@@ -140,10 +143,11 @@
   let allIterations = $state([]);
   let addedGlobalIds = $state(new Set());
   let collapsedSections = $state(new Set());
-  // Completed and cancelled iterations are terminal, so their sections stay
-  // hidden by default; the toggle mirrors the board's completed-milestone
-  // control and is persisted per view.
+  const openSectionId = 'open-from-completed';
+  let configuringIterations = $state(false);
   let showCompletedIterations = $state(false);
+  let showOpenFromCompleted = $state(false);
+  const closedIterations = $derived(showCompletedIterations ? 'all' : showOpenFromCompleted ? 'open' : 'hidden');
   let ancestorChains = $state(new Map());
   const ancestorTokens = new Map();
   let ancestorErrorShown = false;
@@ -164,14 +168,10 @@
   const collapsedKey = $derived(`backlog-collapsed-sections-${workspaceId}`);
 
   function restorePersistedState() {
-    const storedGlobal = collectionPreferences.viewStateValue(
-      workspaceId,
-      collectionId,
-      'backlog',
-      'global_iteration_ids'
-    );
+    const settings = collectionPreferences.getViewState(workspaceId, collectionId, 'backlog');
+    const storedGlobal = settings?.global_iteration_ids;
     if (Array.isArray(storedGlobal)) {
-      addedGlobalIds = new Set(storedGlobal);
+      addedGlobalIds = new Set(storedGlobal.map(Number));
     } else {
       try {
         const savedGlobal = localStorage.getItem(globalIdsKey);
@@ -179,12 +179,7 @@
       } catch { /* ignore */ }
     }
 
-    const storedCollapsed = collectionPreferences.viewStateValue(
-      workspaceId,
-      collectionId,
-      'backlog',
-      'collapsed_sections'
-    );
+    const storedCollapsed = settings?.collapsed_sections;
     if (Array.isArray(storedCollapsed)) {
       collapsedSections = new Set(storedCollapsed);
     } else {
@@ -194,30 +189,22 @@
       } catch { /* ignore */ }
     }
 
-    const storedShowCompleted = collectionPreferences.viewStateValue(
-      workspaceId,
-      collectionId,
-      'backlog',
-      'show_completed_iterations'
-    );
-    if (typeof storedShowCompleted === 'boolean') {
-      showCompletedIterations = storedShowCompleted;
-    }
-
-    const storedVisibleFields = collectionPreferences.viewStateValue(
-      workspaceId,
-      collectionId,
-      'backlog',
-      'visible_fields'
-    );
-    visibleFields = normalizeBacklogFields(storedVisibleFields);
+    showCompletedIterations = settings?.show_completed_iterations === true;
+    showOpenFromCompleted = settings?.show_open_from_completed_iterations === true;
+    visibleFields = normalizeBacklogFields(settings?.visible_fields);
   }
 
-  function setShowCompletedIterations(value) {
-    showCompletedIterations = value;
+  function saveIterationSettings(settings) {
+    showCompletedIterations = settings.showCompleted;
+    showOpenFromCompleted = settings.showOpenFromCompleted;
+    addedGlobalIds = new Set(settings.globalIds);
     collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
-      show_completed_iterations: value,
+      show_completed_iterations: showCompletedIterations,
+      show_open_from_completed_iterations: showOpenFromCompleted,
+      global_iteration_ids: settings.globalIds,
     });
+    configuringIterations = false;
+    void collectionStore.setBacklogIterationScope(closedIterations);
   }
 
   function setVisibleFields(fields) {
@@ -235,8 +222,8 @@
     );
   }
 
-  let backlogFieldMenuItems = $derived([
-    ...BACKLOG_FIELD_OPTIONS.map((field) => ({
+  let backlogFieldMenuItems = $derived(
+    BACKLOG_FIELD_OPTIONS.map((field) => ({
       id: `backlog-field-${field.id}`,
       testid: `backlog-field-${field.id}`,
       type: 'checkbox',
@@ -244,30 +231,13 @@
       checked: visibleFields.includes(field.id),
       closeOnSelect: false,
       onChange: (checked) => toggleVisibleField(field.id, checked),
-    })),
-    { id: 'backlog-fields-divider', type: 'divider' },
-    {
-      id: 'backlog-show-completed-iterations',
-      testid: 'backlog-show-completed-iterations',
-      type: 'checkbox',
-      title: t('iterations.showCompletedIterations'),
-      checked: showCompletedIterations,
-      closeOnSelect: false,
-      onChange: (checked) => setShowCompletedIterations(checked),
-    },
-  ]);
-
-  let backlogFieldsActive = $derived(
-    showCompletedIterations ||
-      visibleFields.length !== DEFAULT_BACKLOG_FIELDS.length ||
-      visibleFields.some((id) => !DEFAULT_BACKLOG_FIELDS.includes(id))
+    }))
   );
 
-  function persistGlobalIds() {
-    collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
-      global_iteration_ids: [...addedGlobalIds],
-    });
-  }
+  let backlogFieldsActive = $derived(
+    visibleFields.length !== DEFAULT_BACKLOG_FIELDS.length ||
+      visibleFields.some((id) => !DEFAULT_BACKLOG_FIELDS.includes(id))
+  );
 
   /**
    * Group collapse keys accumulate per sprint and parent. Drop keys whose
@@ -280,8 +250,8 @@
    */
   function pruneCollapsedKeys(keys) {
     if (allIterations.length === 0) return keys;
-    const sectionIds = new Set(['unassigned', ...allIterations.map((iteration) => String(iteration.id))]);
-    const visibleSectionIds = new Set(['unassigned', ...visibleIterations.map((iteration) => String(iteration.id))]);
+    const sectionIds = new Set(['unassigned', openSectionId, ...allIterations.map((iteration) => String(iteration.id))]);
+    const visibleSectionIds = new Set(['unassigned', ...iterationSections.map(({ iteration }) => String(iteration.id))]);
     const groupKeys = liveGroupCollapseKeys();
     return keys.filter((key) => {
       const text = String(key);
@@ -294,7 +264,7 @@
 
   /** @returns {Set<string>|null} null when the loaded data cannot prove a group is gone */
   function liveGroupCollapseKeys() {
-    if (!groupsByItemId || search.active || collectionStore.backlogHasMore || collectionStore.effectiveBacklogSubFilterQL) return null;
+    if (!groupsByItemId || search.active || collectionStore.backlogHasMore || collectionStore.subFilterQL) return null;
     const unresolved = backlogItems.some((item) =>
       needsGroupAncestors(item, itemTypesById, grouping) && !ancestorChains.has(item.id)
     );
@@ -318,49 +288,67 @@
   }
 
   // Derived iteration groupings
-  function isClosedIteration(iteration) {
-    return iteration?.status === 'completed' || iteration?.status === 'cancelled';
+  function isClosed(status) {
+    return status === 'completed' || status === 'cancelled';
   }
 
-  let closedIterationIds = $derived(
-    new Set(allIterations.filter(isClosedIteration).map(i => i.id))
-  );
+  const iterationsById = $derived(new Map(allIterations.map(iteration => [iteration.id, iteration])));
+  const globalIterations = $derived([...iterationsById.values()].filter(iteration => iteration.is_global));
+
+  function isClosedItemIteration(item) {
+    return item.iteration_id != null && isClosed(item.iteration_status ?? iterationsById.get(item.iteration_id)?.status);
+  }
 
   function isSectionClosed(sectionId) {
     if (sectionId == null || sectionId === 'unassigned') return false;
-    const id = typeof sectionId === 'string' ? parseInt(sectionId, 10) : sectionId;
-    return closedIterationIds.has(id);
+    const section = sectionsById.get(String(sectionId));
+    return !section || section.iteration.readOnly || isClosed(section.iteration.status);
   }
 
-  let localIterations = $derived(
-    allIterations.filter(i => !i.is_global && (showCompletedIterations || !isClosedIteration(i)))
-  );
-  let addedGlobalIterations = $derived(
-    allIterations.filter(
-      i => i.is_global && addedGlobalIds.has(i.id) && (showCompletedIterations || !isClosedIteration(i))
+  const visibleIterations = $derived(
+    [...iterationsById.values()].filter(i =>
+      (!i.is_global || addedGlobalIds.has(i.id)) && (showCompletedIterations || !isClosed(i.status))
     )
   );
   let assignableIterations = $derived(
     allIterations.filter(i => i.status === 'planned' || i.status === 'active')
   );
 
-  let visibleIterations = $derived.by(() =>
-    sortBacklogIterations([...localIterations, ...addedGlobalIterations])
-  );
-
-  let visibleIterationIds = $derived(new Set(visibleIterations.map(i => i.id)));
-
-  // Group items by iteration
-  let iterationSections = $derived.by(() => {
-    return visibleIterations.map(iteration => ({
-      iteration,
-      items: backlogItems.filter(i => i.iteration_id === iteration.id),
+  const iterationSections = $derived.by(() => {
+    const sections = new Map(visibleIterations.map(i => [i.id, i]));
+    const grouped = new Map();
+    const openItems = [];
+    for (const item of backlogItems) {
+      const id = item.iteration_id;
+      if (!id) continue;
+      if (showOpenFromCompleted && isClosedItemIteration(item) && !item.completed_at) {
+        openItems.push(item);
+        continue;
+      }
+      if (!grouped.has(id)) {
+        const known = iterationsById.get(id);
+        sections.set(id, {
+          ...known, id, name: item.iteration_name || known?.name || `#${id}`,
+          status: item.iteration_status ?? known?.status, readOnly: !known,
+        });
+        grouped.set(id, []);
+      }
+      grouped.get(id).push(item);
+    }
+    const result = sortBacklogIterations([...sections.values()]).map(iteration => ({
+      iteration, items: grouped.get(iteration.id) ?? [],
     }));
+    if (openItems.length) {
+      result.push({
+        iteration: { id: openSectionId, name: t('iterations.openFromCompleted'), readOnly: true },
+        items: openItems,
+      });
+    }
+    return result;
   });
 
-  let unassignedItems = $derived(
-    backlogItems.filter(i => !i.iteration_id || !visibleIterationIds.has(i.iteration_id))
-  );
+  const sectionsById = $derived(new Map(iterationSections.map(section => [String(section.iteration.id), section])));
+  const unassignedItems = $derived(backlogItems.filter(i => !i.iteration_id));
   let grouping = $derived(
     resolveBacklogGrouping(itemTypes || [], backlogViewSettings.backlog_group_item_type_id)
   );
@@ -421,20 +409,17 @@
   ));
 
   /**
-   * Sections whose group counts may be incomplete. Backlog paging fills the
-   * unassigned section last; search pages can cut off any section.
-   *
    * @returns {Set<number|string>}
    */
   function partialGroupSectionIds() {
-    if (!search.active) return new Set(collectionStore.backlogHasMore ? ['unassigned'] : []);
     if (!search.hasMore) return new Set();
+    if (workspaceId && !search.active) return new Set(['unassigned']);
     return new Set([...iterationSections.map((section) => section.iteration.id), 'unassigned']);
   }
 
   function iterationNameFor(parent) {
     if (!parent?.iteration_id) return '';
-    return allIterations.find((iteration) => iteration.id === parent.iteration_id)?.name ?? parent.iteration_name ?? '';
+    return iterationsById.get(parent.iteration_id)?.name ?? parent.iteration_name ?? '';
   }
 
   function setGroupDragEdge(dragKey, closestEdge) {
@@ -471,10 +456,10 @@
    * @returns {'move'|'reorder'|null}
    */
   function groupDropMode(data, targetKey, targetGroupId = null) {
-    if (data?.type !== 'backlog-group' || search.active) return null;
+    if (data?.type !== 'backlog-group' || search.active || isSectionClosed(targetKey)) return null;
     if (String(data.sectionId) !== String(targetKey)) {
       const canMove = data.itemIds.length > 0 || data.headerInSourceSection;
-      return canMove && !isSectionClosed(targetKey) ? 'move' : null;
+      return canMove ? 'move' : null;
     }
     return targetGroupId != null && targetGroupId !== data.groupId && data.reorderable ? 'reorder' : null;
   }
@@ -571,35 +556,6 @@
   });
 
   const backlogDragRevision = $derived(backlogItems.map((item) => `${item.id}:${item.iteration_id}:${item.frac_index}`).join('|'));
-
-  // Global iterations available to add (not already visible, not completed/cancelled, deduplicated)
-  let availableGlobalIterations = $derived.by(() => {
-    const seen = new Set();
-    return allIterations.filter(i => {
-      if (!i.is_global || addedGlobalIds.has(i.id) || isClosedIteration(i)) return false;
-      if (seen.has(i.id)) return false;
-      seen.add(i.id);
-      return true;
-    });
-  });
-
-  let addIterationPickerValue = $state(null);
-
-  const iterationPickerConfig = {
-    primary: { text: (item) => item.name },
-    secondary: { text: (item) => item.status },
-    searchFields: ['name'],
-    getValue: (item) => item.id,
-    getLabel: (item) => item.name,
-  };
-
-  function handleIterationPickerSelect(iter) {
-    if (iter?.id) {
-      addGlobalIteration(iter.id);
-    }
-    // Reset picker so it can be used again
-    addIterationPickerValue = null;
-  }
 
   // Field availability resolves through the shared effective-config cache,
   // keyed by (workspace, item type). Rows render before metadata; a pair that
@@ -724,11 +680,7 @@
       if (signal.aborted) return;
     }
     restorePersistedState();
-    await collectionStore.loadBacklog(
-      workspaceId,
-      collectionId,
-      visibleIterations.map((iteration) => iteration.id)
-    );
+    await collectionStore.loadBacklog(workspaceId, collectionId, closedIterations);
     if (signal.aborted) return;
     loading = false;
     try {
@@ -737,14 +689,6 @@
     } catch (error) {
       if (!signal.aborted) console.error('Failed to load backlog board configuration:', error);
     }
-  });
-
-  // Iteration visibility can change without remounting the view (completed
-  // toggle or global iteration picker). Keep the server-side split aligned
-  // with the sections currently rendered.
-  $effect(() => {
-    const iterationIds = visibleIterations.map((iteration) => iteration.id);
-    if (!loading) void collectionStore.setBacklogIterationScope(iterationIds);
   });
 
   // Keep backlog count in sync
@@ -782,6 +726,12 @@
   }
 
   // --- Start / Complete iteration ---
+  function updateIterationStatus(iteration, status) {
+    allIterations = allIterations.map(i => i.id === iteration.id ? { ...i, status } : i);
+    reloadCollection();
+    if (search.active) void collectionStore.runSearch(search.query);
+  }
+
   async function startIteration(iteration) {
     try {
       await iterations.update(iteration.id, {
@@ -789,9 +739,7 @@
         is_global: iteration.is_global,
         workspace_id: iteration.workspace_id,
       });
-      allIterations = allIterations.map(i =>
-        i.id === iteration.id ? { ...i, status: 'active' } : i
-      );
+      updateIterationStatus(iteration, 'active');
       successToast(t('iterations.iterationStarted', { name: iteration.name }));
     } catch (error) {
       console.error('Failed to start iteration:', error);
@@ -819,30 +767,21 @@
     try {
       const targetIterationId = moveTarget.type === 'iteration' ? moveTarget.iterationId : null;
       await iterations.complete(iteration.id, targetIterationId);
-      allIterations = allIterations.map(i =>
-        i.id === iteration.id ? { ...i, status: 'completed' } : i
-      );
+      updateIterationStatus(iteration, 'completed');
       successToast(t('iterations.iterationCompleted', { name: iteration.name }));
-      reloadCollection();
     } catch (error) {
       console.error('Failed to complete iteration:', error);
       errorToast(error?.message || t('iterations.failedToSaveIteration'));
     }
   }
 
-  // --- Global iteration add / remove ---
-  function addGlobalIteration(iterationId) {
-    const next = new Set(addedGlobalIds);
-    next.add(iterationId);
-    addedGlobalIds = next;
-    persistGlobalIds();
-  }
-
   function removeGlobalIteration(iteration) {
     const next = new Set(addedGlobalIds);
     next.delete(iteration.id);
     addedGlobalIds = next;
-    persistGlobalIds();
+    collectionPreferences.patchViewState(workspaceId, collectionId, 'backlog', {
+      global_iteration_ids: [...next],
+    });
   }
 
   function setItemActionPending(itemId, pending) {
@@ -891,10 +830,7 @@
         warningToast(t('iterations.activeScopeWarning'));
       }
       await items.update(item.id, { iteration_id: iteration.id });
-      collectionStore.patchItem(item.id, {
-        iteration_id: iteration.id,
-        iteration_name: iteration.name,
-      });
+      patchIteration(item.id, iteration.id);
       successToast(t('collections.assignedToIteration', {
         title: item.title,
         iteration: iteration.name,
@@ -913,8 +849,7 @@
   // Get items belonging to a specific section
   function getSectionItems(sectionId) {
     if (sectionId === 'unassigned') return unassignedItems;
-    const numId = typeof sectionId === 'string' ? parseInt(sectionId) : sectionId;
-    return backlogItems.filter(i => i.iteration_id === numId);
+    return sectionsById.get(String(sectionId))?.items ?? [];
   }
 
   /**
@@ -996,7 +931,7 @@
       element,
       getDragData: () => {
         const item = backlogItemsById.get(itemId);
-        return { item, type: 'work-item', sectionId: item?.iteration_id || 'unassigned' };
+        return { item, type: 'work-item', sectionId: sectionKey() };
       },
       getDropData: () => ({ sectionId: sectionKey() }),
       canDrop: ({ source }) => {
@@ -1113,7 +1048,7 @@
           warningToast(t('iterations.activeScopeWarning'));
         }
         await items.update(draggedItem.id, { iteration_id: targetIterationId });
-        collectionStore.patchItem(draggedItem.id, { iteration_id: targetIterationId });
+        patchIteration(draggedItem.id, targetIterationId);
       }
 
       return {
@@ -1147,7 +1082,7 @@
       }
       if (ids.length === 1) await items.update(ids[0], { iteration_id: targetIterationId });
       else await items.bulkUpdate(ids, { iteration_id: targetIterationId });
-      for (const id of ids) collectionStore.patchItem(id, { iteration_id: targetIterationId });
+      for (const id of ids) patchIteration(id, targetIterationId);
       if (ids.length > 1) {
         successToast(t('collections.movedEpicGroup', { count: ids.length, target: sectionName(targetKey) }));
       }
@@ -1158,6 +1093,15 @@
       reloadCollection();
       setTimeout(() => pendingDrops.delete(dropId), 500);
     }
+  }
+
+  function patchIteration(itemId, iterationId) {
+    const iteration = iterationsById.get(iterationId);
+    collectionStore.patchItem(itemId, {
+      iteration_id: iterationId,
+      iteration_name: iteration?.name,
+      iteration_status: iteration?.status,
+    });
   }
 
   async function moveGroup(data, targetKey) {
@@ -1172,8 +1116,9 @@
     const groupTitleText = groupTitle(data.groupId);
     const target = sectionName(targetKey);
     const movingIds = new Set(data.itemIds);
-    const filtered = Boolean(collectionStore.effectiveBacklogSubFilterQL);
-    const partialSource = filtered || (collectionStore.backlogHasMore && String(data.sectionId) === 'unassigned');
+    const filtered = Boolean(collectionStore.subFilterQL);
+    const source = sectionsById.get(String(data.sectionId))?.iteration.id ?? 'unassigned';
+    const partialSource = filtered || partialGroupSectionIds().has(source);
     const wholeGroup = !filtered && !collectionStore.backlogHasMore && backlogItems.every(
       (item) => item.id === data.groupId || groupOf(item.id) !== data.groupId || movingIds.has(item.id)
     );
@@ -1224,29 +1169,16 @@
         >
           {#snippet actions()}
             <div class="flex flex-wrap items-center justify-end gap-3">
-              {#if availableGlobalIterations.length > 0}
-                <ItemPicker
-                  bind:value={addIterationPickerValue}
-                  items={availableGlobalIterations}
-                  config={iterationPickerConfig}
-                  placeholder={t('iterations.addGlobalIteration')}
-                  allowClear={false}
-                  showSelectedInTrigger={false}
-                  onSelect={handleIterationPickerSelect}
-                >
-                  {#snippet children()}
-                    <span
-                      class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-lg border transition-colors"
-                      style="{styles.glassStyle?.(12) ?? ''} {styles.glassTextStyle ?? ''}"
-                    >
-                      <Plus class="w-4 h-4" />
-                      {t('iterations.addGlobalIteration')}
-                    </span>
-                  {/snippet}
-                </ItemPicker>
-              {/if}
               <ButtonGroup testid="backlog-controls-group">
                 {#snippet children(segment)}
+                  <button type="button" class={segment}
+                    data-active={showCompletedIterations || showOpenFromCompleted || addedGlobalIds.size > 0}
+                    aria-haspopup="dialog" title={t('iterations.configureBacklog')}
+                    onclick={() => (configuringIterations = true)}
+                    data-testid="backlog-configure-iterations">
+                    <CalendarRange class="w-4 h-4" />
+                    {t('iterations.title')}
+                  </button>
                   <DropdownMenu
                     items={backlogFieldMenuItems}
                     triggerIcon={SlidersHorizontal}
@@ -1333,7 +1265,7 @@
                   iteration={entry.section.iteration} items={entry.section.items}
                   collapsed={collapsedSections.has(entry.sectionId)}
                   {workspace} {itemTypes} {statuses} {priorities} {statusCategories} {styles} {dragState}
-                  isGlobalAdded={addedGlobalIds.has(entry.sectionId)}
+                  isGlobalAdded={addedGlobalIds.has(entry.sectionId) && !entry.section.items.length}
                   sectionHighlight={sectionDropHighlight.get(String(entry.sectionId)) || false}
                   onToggleCollapse={toggleCollapse} onStartIteration={startIteration}
                   onCompleteIteration={completeIteration} onRemoveGlobal={removeGlobalIteration}
@@ -1362,7 +1294,7 @@
                   class="flex items-center justify-center py-6 px-4 rounded-lg border-2 border-dashed text-[color:var(--ctx-text-subtle,var(--ds-text-subtle))] border-[color:var(--ctx-border,var(--ds-border))]"
                   data-section-drop-zone data-iteration-id={entry.sectionId}
                   data-testid={`backlog-empty-section-${entry.sectionId}`}
-                >{t('collections.dragItemsHere')}</div>
+                >{isSectionClosed(entry.sectionId) ? t('common.noItems') : t('collections.dragItemsHere')}</div>
               {:else}
                 <BacklogItemRow virtualRow={virtual} deferred={false} groupId={entry.groupId}
                   item={entry.item} sectionId={entry.sectionId}
@@ -1417,6 +1349,14 @@
       {t('collections.workspaceNotFound')}
     </div>
   </div>
+{/if}
+
+{#if configuringIterations}
+  <BacklogIterationConfigDialog
+    {globalIterations} pinnedIds={addedGlobalIds}
+    showCompleted={showCompletedIterations} {showOpenFromCompleted}
+    onsave={saveIterationSettings} onclose={() => (configuringIterations = false)}
+  />
 {/if}
 
 <!-- Complete Iteration Dialog -->

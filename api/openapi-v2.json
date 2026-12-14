@@ -12020,6 +12020,10 @@
                   "description": "The iteration name value.",
                   "type": "string"
                 },
+                "iteration_status": {
+                  "description": "The iteration status value.",
+                  "type": "string"
+                },
                 "key": {
                   "description": "The key value.",
                   "type": "string"
@@ -13142,6 +13146,10 @@
                           },
                           "iteration_name": {
                             "description": "The iteration name value.",
+                            "type": "string"
+                          },
+                          "iteration_status": {
+                            "description": "The iteration status value.",
                             "type": "string"
                           },
                           "key": {
@@ -14516,6 +14524,10 @@
                 },
                 "iteration_name": {
                   "description": "The iteration name value.",
+                  "type": "string"
+                },
+                "iteration_status": {
+                  "description": "The iteration status value.",
                   "type": "string"
                 },
                 "key": {
@@ -16006,6 +16018,10 @@
                   "description": "The iteration name value.",
                   "type": "string"
                 },
+                "iteration_status": {
+                  "description": "The iteration status value.",
+                  "type": "string"
+                },
                 "key": {
                   "description": "The key value.",
                   "type": "string"
@@ -17230,6 +17246,10 @@
                   "description": "The iteration name value.",
                   "type": "string"
                 },
+                "iteration_status": {
+                  "description": "The iteration status value.",
+                  "type": "string"
+                },
                 "key": {
                   "description": "The key value.",
                   "type": "string"
@@ -18247,6 +18267,10 @@
                     },
                     "iteration_name": {
                       "description": "The iteration name value.",
+                      "type": "string"
+                    },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
                       "type": "string"
                     },
                     "key": {
@@ -19310,6 +19334,10 @@
                     },
                     "iteration_name": {
                       "description": "The iteration name value.",
+                      "type": "string"
+                    },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
                       "type": "string"
                     },
                     "key": {
@@ -20430,6 +20458,10 @@
                   },
                   "iteration_name": {
                     "description": "The iteration name value.",
+                    "type": "string"
+                  },
+                  "iteration_status": {
+                    "description": "The iteration status value.",
                     "type": "string"
                   },
                   "key": {
@@ -23672,6 +23704,10 @@
                   "description": "The iteration name value.",
                   "type": "string"
                 },
+                "iteration_status": {
+                  "description": "The iteration status value.",
+                  "type": "string"
+                },
                 "key": {
                   "description": "The key value.",
                   "type": "string"
@@ -24901,6 +24937,10 @@
               },
               "iteration_name": {
                 "description": "The iteration name value.",
+                "type": "string"
+              },
+              "iteration_status": {
+                "description": "The iteration status value.",
                 "type": "string"
               },
               "key": {
@@ -26874,6 +26914,10 @@
                   "description": "The iteration name value.",
                   "type": "string"
                 },
+                "iteration_status": {
+                  "description": "The iteration status value.",
+                  "type": "string"
+                },
                 "key": {
                   "description": "The key value.",
                   "type": "string"
@@ -27916,6 +27960,10 @@
                 },
                 "iteration_name": {
                   "description": "The iteration name value.",
+                  "type": "string"
+                },
+                "iteration_status": {
+                  "description": "The iteration status value.",
                   "type": "string"
                 },
                 "key": {
@@ -47532,6 +47580,10 @@
                   "description": "The iteration name value.",
                   "type": "string"
                 },
+                "iteration_status": {
+                  "description": "The iteration status value.",
+                  "type": "string"
+                },
                 "key": {
                   "description": "The key value.",
                   "type": "string"
@@ -50162,6 +50214,10 @@
                       "description": "The iteration name value.",
                       "type": "string"
                     },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
+                      "type": "string"
+                    },
                     "key": {
                       "description": "The key value.",
                       "type": "string"
@@ -51223,6 +51279,10 @@
                     },
                     "iteration_name": {
                       "description": "The iteration name value.",
+                      "type": "string"
+                    },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
                       "type": "string"
                     },
                     "key": {
@@ -52343,6 +52403,10 @@
                   },
                   "iteration_name": {
                     "description": "The iteration name value.",
+                    "type": "string"
+                  },
+                  "iteration_status": {
+                    "description": "The iteration status value.",
                     "type": "string"
                   },
                   "key": {
@@ -54625,6 +54689,10 @@
               },
               "iteration_name": {
                 "description": "The iteration name value.",
+                "type": "string"
+              },
+              "iteration_status": {
+                "description": "The iteration status value.",
                 "type": "string"
               },
               "key": {
@@ -60805,6 +60873,10 @@
                 "description": "The iteration name value.",
                 "type": "string"
               },
+              "iteration_status": {
+                "description": "The iteration status value.",
+                "type": "string"
+              },
               "key": {
                 "description": "The key value.",
                 "type": "string"
@@ -62026,6 +62098,10 @@
               },
               "iteration_name": {
                 "description": "The iteration name value.",
+                "type": "string"
+              },
+              "iteration_status": {
+                "description": "The iteration status value.",
                 "type": "string"
               },
               "key": {
@@ -77923,6 +77999,10 @@
                         "description": "The iteration name value.",
                         "type": "string"
                       },
+                      "iteration_status": {
+                        "description": "The iteration status value.",
+                        "type": "string"
+                      },
                       "key": {
                         "description": "The key value.",
                         "type": "string"
@@ -78965,6 +79045,10 @@
                 },
                 "iteration_name": {
                   "description": "The iteration name value.",
+                  "type": "string"
+                },
+                "iteration_status": {
+                  "description": "The iteration status value.",
                   "type": "string"
                 },
                 "key": {
@@ -80204,6 +80288,10 @@
                       "description": "The iteration name value.",
                       "type": "string"
                     },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
+                      "type": "string"
+                    },
                     "key": {
                       "description": "The key value.",
                       "type": "string"
@@ -81360,6 +81448,10 @@
                       "description": "The iteration name value.",
                       "type": "string"
                     },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
+                      "type": "string"
+                    },
                     "key": {
                       "description": "The key value.",
                       "type": "string"
@@ -82459,6 +82551,10 @@
                       },
                       "iteration_name": {
                         "description": "The iteration name value.",
+                        "type": "string"
+                      },
+                      "iteration_status": {
+                        "description": "The iteration status value.",
                         "type": "string"
                       },
                       "key": {
@@ -83635,6 +83731,10 @@
                 "description": "The iteration name value.",
                 "type": "string"
               },
+              "iteration_status": {
+                "description": "The iteration status value.",
+                "type": "string"
+              },
               "key": {
                 "description": "The key value.",
                 "type": "string"
@@ -84790,6 +84890,10 @@
               },
               "iteration_name": {
                 "description": "The iteration name value.",
+                "type": "string"
+              },
+              "iteration_status": {
+                "description": "The iteration status value.",
                 "type": "string"
               },
               "key": {
@@ -86337,6 +86441,10 @@
                   },
                   "iteration_name": {
                     "description": "The iteration name value.",
+                    "type": "string"
+                  },
+                  "iteration_status": {
+                    "description": "The iteration status value.",
                     "type": "string"
                   },
                   "key": {
@@ -88130,6 +88238,10 @@
                     "description": "The iteration name value.",
                     "type": "string"
                   },
+                  "iteration_status": {
+                    "description": "The iteration status value.",
+                    "type": "string"
+                  },
                   "key": {
                     "description": "The key value.",
                     "type": "string"
@@ -89298,6 +89410,10 @@
                 "description": "The iteration name value.",
                 "type": "string"
               },
+              "iteration_status": {
+                "description": "The iteration status value.",
+                "type": "string"
+              },
               "key": {
                 "description": "The key value.",
                 "type": "string"
@@ -90408,6 +90524,10 @@
                     },
                     "iteration_name": {
                       "description": "The iteration name value.",
+                      "type": "string"
+                    },
+                    "iteration_status": {
+                      "description": "The iteration status value.",
                       "type": "string"
                     },
                     "key": {

@@ -6,7 +6,7 @@ interface BacklogItem {
   workspace_id?: number;
 }
 interface BacklogSection {
-  iteration: { id: number } | null;
+  iteration: { id: number | string } | null;
   items: BacklogItem[];
 }
 interface GroupedRows {
