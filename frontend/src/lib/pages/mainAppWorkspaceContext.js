@@ -59,6 +59,7 @@ const SHELL_SECTION_PARAMS = {
   'delegated-admin': ['tab'],
   'team-detail': ['section'],
   'workspace-pages': ['pageId'],
+  'workspace-requirements': ['requirementNumber'],
 };
 
 export function mainAppNavigationIdentity(route, personalWorkspaceId) {

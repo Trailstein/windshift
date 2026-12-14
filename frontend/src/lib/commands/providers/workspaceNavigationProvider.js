@@ -59,6 +59,11 @@ export function workspaceNavigationProvider(ctx) {
     const enabledNav = new Set(viewSettingsStore.enabledNavIds(workspaceId));
     for (const view of workspaceOnlyViews) {
       if (!enabledNav.has(view.id)) continue;
+      if (
+        view.id === 'requirements' &&
+        !workspacePermissions.hasPermission(workspaceId, 'page.view')
+      )
+        continue;
       if (view.id === 'agents' && !workspacePermissions.canAdminWorkspace(workspaceId)) continue;
       const label = t(view.labelKey);
       out.push(

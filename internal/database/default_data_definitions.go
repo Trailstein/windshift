@@ -91,14 +91,15 @@ type defaultLinkType struct {
 }
 
 var defaultLinkTypes = []defaultLinkType{
-	{"tests", "Tests", "Test case tests work item", "tests", "tested by", "#10b981", true, strPtr(`["item","test_case"]`)},
-	{"implements", "Implements", "Work item implements another work item", "implements", "implemented by", "#3b82f6", true, nil},
+	{"tests", "Tests", "Test case tests work item or requirement page", "tests", "tested by", "#10b981", true, strPtr(`["item","test_case","page"]`)},
+	{"implements", "Implements", "Work item implements another work item or requirement page", "implements", "implemented by", "#3b82f6", true, strPtr(`["item","item","page"]`)},
 	{"depends_on", "Depends On", "Work item depends on another work item", "depends on", "blocks", "#f59e0b", true, nil},
 	{"relates_to", "Relates To", "General bidirectional relationship", "relates to", "relates to", "#6b7280", true, nil},
 	{"links_to", "Links To", "General directional link", "links to", "linked from", "#64748b", true, nil},
 	{"duplicates", "Duplicates", "Work item is a duplicate of another", "duplicates", "duplicated by", "#ef4444", true, nil},
 	{"child_of", "Child Of", "Alternative hierarchy relationship", "child of", "parent of", "#8b5cf6", true, nil},
 	{"page", "Page", "Work item references a knowledge page", "references page", "referenced by", "#0ea5e9", true, strPtr(`["item","page"]`)},
+	{"specifies", "Specifies", "Requirement page specifies another requirement page", "specifies", "specified by", "#6366f1", true, strPtr(`["page","page"]`)},
 }
 
 type defaultSystemSetting struct {

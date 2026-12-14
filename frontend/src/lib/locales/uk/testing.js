@@ -294,6 +294,7 @@ export default {
     noRequirementTypesConfigured: 'Типи вимог не налаштовано',
     selectItemTypesForCoverage: 'Виберіть типи елементів, які потрібно відстежувати у звітах про покриття',
     selectItemTypesForCoverageAnalysis: 'Виберіть типи елементів, які потрібно включити до аналізу покриття',
+    selectRequirementTypesForCoverageAnalysis: 'Виберіть типи вимог для аналізу покриття',
     saveConfiguration: 'Зберегти конфігурацію',
     overview: 'Огляд',
     failures: 'Збої',

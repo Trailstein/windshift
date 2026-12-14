@@ -9,6 +9,7 @@
   import ClipboardList from '@lucide/svelte/icons/clipboard-list';
   import History from '@lucide/svelte/icons/history';
   import Copy from '@lucide/svelte/icons/copy';
+  import FileText from '@lucide/svelte/icons/file-text';
   import Modal from './Modal.svelte';
   import Button from '../components/Button.svelte';
   import BackButton from '../components/BackButton.svelte';
@@ -26,6 +27,11 @@
   import { testCasePriorities, testCaseStatuses } from '../features/testing/testCaseOptions.js';
   import { formatAuthenticatedDateTime as formatDateTimeLocale } from '../utils/authenticatedDateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { surfaceError } from '../stores/toasts.svelte.js';
+  import { links } from '../api/configuration.js';
+  import { buildRequirementKeyByPageId, pageHref } from '../features/requirements/requirementKeyMap.js';
+  import Lozenge from '../components/Lozenge.svelte';
+  import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
 
   let {
@@ -45,6 +51,8 @@
   let testCase = $state(null);
   let testSteps = $state([]);
   let executions = $state([]);
+  let pageLinks = $state([]);
+  let requirementKeyByPageId = $state(new Map());
   let lastLoadedId = $state(null);
   const workspaceTestsBasePath = $derived.by(() => workspaceId ? `/workspaces/${workspaceId}/tests` : '/workspaces');
 
@@ -73,6 +81,8 @@
 
     loading = true;
     error = null;
+    pageLinks = [];
+    requirementKeyByPageId = new Map();
 
     try {
       const caseData = await tests.testCases.get(workspaceId, numericId);
@@ -94,12 +104,64 @@
       testSteps = Array.isArray(stepsData) ? stepsData : [];
       executions = connections?.executions || [];
       lastLoadedId = numericId;
+
+      if (workspaceId) {
+        const [keys, linksResp] = await Promise.all([
+          viewSettingsStore.load(workspaceId).then(() =>
+            viewSettingsStore.requirementsEnabled(workspaceId) ? buildRequirementKeyByPageId(workspaceId) : new Map()),
+          links.getForItem('test-cases', numericId).catch((linkErr) => {
+            surfaceError(linkErr, { context: 'load test case page links', silent: true });
+            return null;
+          }),
+        ]);
+        requirementKeyByPageId = keys;
+        pageLinks = linksResp ? pageLinksForTestCase(linksResp, numericId) : [];
+      }
     } catch (err) {
       console.error('Failed to load test case detail:', err);
       error = err?.message || 'Failed to load test case';
     } finally {
       loading = false;
     }
+  }
+
+  function pageLinksForTestCase(linksResp, testCaseId) {
+    const outgoing = Array.isArray(linksResp?.outgoing) ? linksResp.outgoing : [];
+    const incoming = Array.isArray(linksResp?.incoming) ? linksResp.incoming : [];
+    const seen = new Set();
+    const merged = [];
+    for (const link of [...incoming, ...outgoing]) {
+      if (!link || link.id == null || seen.has(link.id)) continue;
+      const otherType = link.source_type === 'test_case' && link.source_id === testCaseId
+        ? link.target_type
+        : link.target_type === 'test_case' && link.target_id === testCaseId
+          ? link.source_type
+          : null;
+      if (otherType !== 'page') continue;
+      seen.add(link.id);
+      merged.push(link);
+    }
+    return merged;
+  }
+
+  function linkedPageFromTestLink(link) {
+    const testIsSource = link.source_type === 'test_case' && link.source_id === testCase?.id;
+    const testIsTarget = link.target_type === 'test_case' && link.target_id === testCase?.id;
+    if (testIsSource) {
+      return {
+        id: link.target_id,
+        title: link.target_title,
+        workspaceId: link.target_workspace_id,
+      };
+    }
+    if (testIsTarget) {
+      return {
+        id: link.source_id,
+        title: link.source_title,
+        workspaceId: link.source_workspace_id,
+      };
+    }
+    return null;
   }
 
   let isBdd = $derived(testCase?.format === 'bdd');
@@ -360,6 +422,45 @@
                 {/each}
               </div>
             {/if}
+          </div>
+        </Card>
+        {/if}
+
+        {#if pageLinks.length}
+        <Card variant="raised" padding="none" rounded="xl" shadow class="overflow-hidden">
+          {#snippet header()}
+            <h2 class="text-lg font-medium flex items-center gap-2 text-ds-text">
+              <FileText class="w-5 h-5 text-ds-interactive" />
+              {t('requirements.traceability.linkedPages')} ({pageLinks.length})
+            </h2>
+          {/snippet}
+          <div class="p-6">
+              <div class="space-y-2">
+                {#each pageLinks as link (link.id)}
+                  {@const linkedPage = linkedPageFromTestLink(link)}
+                  {#if linkedPage}
+                    {@const reqMeta = requirementKeyByPageId.get(linkedPage.id)}
+                    {@const href = pageHref(linkedPage.workspaceId || workspaceId, linkedPage.id, reqMeta)}
+                    <Panel
+                      href={href}
+                      class="border-ds-border bg-ds-surface"
+                      padding="default"
+                      rounded="lg"
+                      interactive
+                      onclick={closeOnPlainClick}
+                    >
+                      <div class="flex items-center gap-2 min-w-0">
+                        {#if reqMeta?.key}
+                          <Lozenge color="blue">{reqMeta.key}</Lozenge>
+                        {/if}
+                        <span class="text-sm truncate text-ds-text">
+                          {linkedPage.title}
+                        </span>
+                      </div>
+                    </Panel>
+                  {/if}
+                {/each}
+              </div>
           </div>
         </Card>
         {/if}

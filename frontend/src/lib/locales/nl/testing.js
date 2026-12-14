@@ -288,6 +288,7 @@ export default {
     noRequirementTypesConfigured: 'Geen vereistentypes geconfigureerd',
     selectItemTypesForCoverage: 'Selecteer itemtypes om te volgen voor dekkinsrapportage',
     selectItemTypesForCoverageAnalysis: 'Selecteer itemtypes voor de dekkingsanalyse',
+    selectRequirementTypesForCoverageAnalysis: 'Selecteer requirementtypen voor de dekkingsanalyse',
     saveConfiguration: 'Configuratie opslaan',
     overview: 'Overzicht',
     failures: 'Mislukkingen',

@@ -19,10 +19,7 @@ export const ALL_NAV_IDS = [...ALL_VIEW_IDS, ...workspaceOnlyViews.map((view) =>
 // Registry order for nav ids, so locally applied sets match server ordering.
 const NAV_ID_ORDER = new Map(ALL_NAV_IDS.map((id, index) => [id, index]));
 
-// Workspace-scope fallback when a scope has no explicit enabled-views setting:
-// everything except the support queue, which is opt-in via the helpdesk pack.
-// Mirrors models.DefaultWorkspaceNavItemIDs on the backend.
-export const DEFAULT_NAV_IDS = ALL_NAV_IDS.filter((id) => id !== 'queue');
+export const DEFAULT_NAV_IDS = ALL_NAV_IDS.filter((id) => id !== 'queue' && id !== 'requirements');
 
 /** @typedef {{ views: string[], inherited: boolean, loaded: boolean }} ViewSettingsEntry */
 
@@ -177,6 +174,8 @@ function createViewSettingsStore() {
     },
     load,
     entryFor,
+    requirementsEnabled: (workspaceId) =>
+      Boolean(workspaceId) && enabledNavIds(workspaceId).includes('requirements'),
     applyEnabledViews,
     enabledViewIds,
     enabledNavIds,

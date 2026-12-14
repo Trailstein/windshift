@@ -268,6 +268,7 @@ export default {
     noRequirementTypesConfigured: 'لم يتم تكوين أنواع متطلبات',
     selectItemTypesForCoverage: 'اختر أنواع العناصر لتتبعها في تقارير التغطية',
     selectItemTypesForCoverageAnalysis: 'اختر أنواع العناصر لتضمينها في تحليل التغطية',
+    selectRequirementTypesForCoverageAnalysis: 'اختر أنواع المتطلبات لتضمينها في تحليل التغطية',
     saveConfiguration: 'حفظ التكوين',
     overview: 'نظرة عامة',
     failures: 'حالات الفشل',

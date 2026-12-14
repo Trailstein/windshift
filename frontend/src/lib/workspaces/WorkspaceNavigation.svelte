@@ -73,6 +73,7 @@
   const activeTestNavId = $derived.by(() => getActiveTestNavId($currentRoute));
   const isSettingsView = $derived(SETTINGS_VIEWS.includes($currentRoute.view));
   const isPagesView = $derived(['workspace-pages', 'workspace-pages-archived'].includes($currentRoute.view));
+  const requirementsOnly = $derived(['workspace-requirements', 'workspace-requirement-create'].includes($currentRoute.view) && viewSettingsStore.requirementsEnabled(workspaceId));
   // Collection-scoped views filtered by the scope's enabled-views setting.
   const visibleWorkspaceViews = $derived.by(() => {
     const enabled = new Set(viewSettingsStore.enabledViewIds(workspaceId, currentCollectionId));
@@ -105,7 +106,7 @@
       if (!enabledNavSet.has(view.id)) return false;
       if (view.id === 'agents') return canAdmin;
       if (view.id === 'actions') return canManageActions;
-      if (view.id === 'pages') return canViewPages;
+      if (view.id === 'pages' || view.id === 'requirements') return canViewPages;
       return true;
     });
   });
@@ -582,20 +583,20 @@
   >
     <WorkspaceAdminNav {workspaceId} />
   </ScrollableSidebar>
-{:else if isPagesView}
+{:else if isPagesView || requirementsOnly}
   <!-- Pages drilldown uses the page tree beneath its back link. -->
   <ScrollableSidebar
     class="workspace-resizable-sidebar sidebar-mode-panel relative h-full flex-shrink-0 {sidebarBgClass} border-r flex flex-col py-4"
     style="width: {sidebarWidth}px; min-width: {MIN_WIDTH}px; max-width: {MAX_WIDTH}px; {sidebarBgStyle}"
     data-testid="workspace-pages-sidebar"
-    aria-label={t('pages.treeHeading')}
+    aria-label={t(requirementsOnly ? 'requirements.navTitle' : 'pages.treeHeading')}
     header={drilldownSidebarHeader}
     footer={sidebarResizeHandle}
     scrollContent={false}
     reserveScrollbarSpace={false}
   >
     <div class="flex h-full min-h-0">
-      <PagesNavSidebar {workspaceId} embedded />
+      <PagesNavSidebar {workspaceId} {requirementsOnly} embedded />
     </div>
   </ScrollableSidebar>
 {:else if $currentWorkspace?.is_personal}

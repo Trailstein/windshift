@@ -24,6 +24,7 @@ export default {
     menuPermissions: 'Uprawnienia',
     menuHistory: 'Historia',
     menuPrint: 'Drukuj',
+    menuPromoteToRequirement: 'Awansuj do wymagania',
     menuArchive: 'Archiwizuj',
 
     // Widok do druku / zapisu do PDF (otwierany w nowej karcie)

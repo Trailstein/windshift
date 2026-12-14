@@ -17,6 +17,7 @@ export default {
     "menuPermissions": "Berechtigungen",
     "menuHistory": "Verlauf",
     "menuPrint": "Drucken",
+    "menuPromoteToRequirement": "Zur Anforderung befördern",
     "menuArchive": "Archiv",
     "print": {
       "button": "Drucken",

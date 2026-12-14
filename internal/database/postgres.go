@@ -172,6 +172,9 @@ var pagesSchemaPostgres string
 //go:embed schema/page_labels_postgres.sql
 var pageLabelsSchemaPostgres string
 
+//go:embed schema/requirements_postgres.sql
+var requirementsSchemaPostgres string
+
 //go:embed schema/canned_responses_postgres.sql
 var cannedResponsesSchemaPostgres string
 
@@ -699,6 +702,7 @@ func (p *PostgresDB) getPostgresSchemaFiles() []schemaFile {
 		{"integrations_postgres.sql", integrationsSchemaPostgres},
 		{"pages_postgres.sql", pagesSchemaPostgres},
 		{"page_labels_postgres.sql", pageLabelsSchemaPostgres},
+		{"requirements_postgres.sql", requirementsSchemaPostgres},
 		{"canned_responses_postgres.sql", cannedResponsesSchemaPostgres},
 		{"queues_postgres.sql", queuesSchemaPostgres},
 		{"item_participants_postgres.sql", itemParticipantsSchemaPostgres},

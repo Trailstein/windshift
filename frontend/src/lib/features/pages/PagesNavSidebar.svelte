@@ -13,15 +13,15 @@
   import Book from '@tabler/icons-svelte-runes/icons/book';
   import X from '@tabler/icons-svelte-runes/icons/x';
   import Search from '@tabler/icons-svelte-runes/icons/search';
-  import ChevronRight from '@tabler/icons-svelte-runes/icons/chevron-right';
-  import ChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
   import ChevronsDown from '@tabler/icons-svelte-runes/icons/chevrons-down';
   import ChevronsUp from '@tabler/icons-svelte-runes/icons/chevrons-up';
   import Archive from '@tabler/icons-svelte-runes/icons/archive';
   import DropdownMenu from '../../layout/DropdownMenu.svelte';
   import ScrollableSidebar from '../../layout/ScrollableSidebar.svelte';
   import EmptyState from '../../components/EmptyState.svelte';
+  import Lozenge from '../../components/Lozenge.svelte';
   import Tooltip from '../../components/Tooltip.svelte';
+  import TreeView from '../../components/TreeView.svelte';
   import Input from '../../components/Input.svelte';
   import PageMoveDialog from './PageMoveDialog.svelte';
   import PagePermissionsDialog from './PagePermissionsDialog.svelte';
@@ -31,8 +31,14 @@
   import { pagesTreeRefresh } from './pagesTreeRefresh.svelte.js';
   import { pagesFocusTitle } from './pagesFocusTitle.svelte.js';
   import { pagesFilter } from './pagesFilter.svelte.js';
+  import { buildRequirementKeyByPageId } from '../requirements/requirementKeyMap.js';
 
-  let { workspaceId, embedded = false } = $props();
+  import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
+  import Button from '../../components/Button.svelte';
+
+  let { workspaceId, embedded = false, requirementsOnly = false } = $props();
+  const heading = $derived(t(requirementsOnly ? 'requirements.navTitle' : 'pages.treeHeading'));
+  const addLabel = $derived(t(requirementsOnly ? 'requirements.create' : 'pages.addPageAria'));
 
   let pages = $state([]);
   // Caller's effective level per page id ('view'|'edit'|'admin'), loaded
@@ -54,6 +60,18 @@
   // Lets the filter row render colored chips for active filters even when
   // the picker popover is closed.
   let labelLookup = $state(/** @type {Map<number, any>} */ (new Map()));
+  let documents = $state(new Map());
+  const documentPageIds = $derived.by(() => {
+    if (!requirementsOnly) return null;
+    const ids = new Set();
+    for (const page of pages) {
+      if (!documents.has(page.id)) continue;
+      ids.add(page.id);
+      for (const id of (page.path || '').split('/').filter(Boolean)) ids.add(Number(id));
+    }
+    return ids;
+  });
+  const treePages = $derived(documentPageIds ? pages.filter((page) => documentPageIds.has(page.id)) : pages);
 
   // Set of page ids whose subtree is currently shown. Persisted to
   // localStorage per workspace; first visit defaults to "every root
@@ -63,7 +81,7 @@
   let expandedIds = $state(/** @type {Set<number>} */ (new Set()));
 
   function expandedStorageKey(wsId) {
-    return `pagesTree_expanded_${wsId}`;
+    return `${requirementsOnly ? 'requirements' : 'pages'}Tree_expanded_${wsId}`;
   }
 
   function loadExpanded(wsId, rootIds) {
@@ -171,17 +189,42 @@
   }
 
   function isAncestorOnly(page) {
+    if (requirementsOnly && !documents.has(page.id)) return true;
     // Visible only because of the ancestor-context rule; rendered dimmer
     // so the user can tell which rows are the actual matches.
     if (visibleIds === null) return false;
     return visibleIds.has(page.id) && !isPageHit(page);
   }
 
+  function pageRowClass(ctx) {
+    const dropMode = dndState.get(ctx.key)?.dropMode;
+    const classes = [];
+    if (isAncestorOnly(ctx.node)) classes.push('dimmed');
+    if (dropMode === 'top') classes.push('drop-top');
+    else if (dropMode === 'bottom') classes.push('drop-bottom');
+    else if (dropMode === 'child') classes.push('drop-on');
+    return classes.join(' ');
+  }
+
+  function pageRowAttrs(ctx) {
+    const page = ctx.node;
+    const hasChildren = (childCountById.get(page.id) || 0) > 0;
+    const isExpanded = effectiveExpanded.has(page.id);
+    const isOver = dndState.get(page.id)?.over;
+    const dropMode = dndState.get(page.id)?.dropMode;
+    return {
+      'data-page-row': page.id,
+      'data-page-id': page.id,
+      'data-expanded': hasChildren ? String(isExpanded) : undefined,
+      'data-drop-mode': isOver ? dropMode : undefined,
+    };
+  }
+
   // Number of direct children per page id. Drives the per-row chevron
   // (only render it on rows that actually have children).
   let childCountById = $derived.by(() => {
     const m = new Map();
-    for (const p of pages) {
+    for (const p of treePages) {
       const parent = p.parent_id;
       if (parent == null) continue;
       m.set(parent, (m.get(parent) || 0) + 1);
@@ -222,13 +265,20 @@
   // drag/drop sees only draggable rows.
   let visibleRows = $derived.by(() => {
     const out = [];
-    for (const page of pages) {
+    for (const page of treePages) {
       if (visibleIds !== null && !visibleIds.has(page.id)) continue;
       if (isCollapseHidden(page)) continue;
       out.push(page);
     }
     return out;
   });
+
+  let treeNodes = $derived.by(() =>
+    visibleRows.map((page) => ({
+      ...page,
+      hasChildren: (childCountById.get(page.id) || 0) > 0,
+    }))
+  );
 
   function onFilterToggle(label) {
     labelLookup.set(label.id, label);
@@ -283,8 +333,8 @@
     const q = searchQuery.trim().toLowerCase();
     if (!q) return null;
     const visible = new Set();
-    for (const page of pages) {
-      if (!page.title?.toLowerCase().includes(q)) continue;
+    for (const page of treePages) {
+      if (!matchesTitleOrKey(page, q)) continue;
       visible.add(page.id);
       const segments = (page.path || '').split('/').filter(Boolean);
       for (const seg of segments) {
@@ -295,32 +345,46 @@
     return visible;
   });
 
+  function matchesTitleOrKey(page, q) {
+    return page.title?.toLowerCase().includes(q) || documents.get(page.id)?.key?.toLowerCase().includes(q);
+  }
+
   function isSearchHit(page) {
     if (titleMatchIds === null) return false;
     const q = searchQuery.trim().toLowerCase();
-    return Boolean(q) && page.title?.toLowerCase().includes(q);
+    return Boolean(q) && matchesTitleOrKey(page, q);
   }
 
   // The currently active page id comes from the route param, not local state —
   // navigating back/forward (or PagesView selecting via a different path) must
   // keep the sidebar's highlight in sync.
-  let activePageId = $derived(
-    $currentRoute?.params?.pageId ? Number($currentRoute.params.pageId) : null
-  );
+  let activePageId = $derived.by(() => {
+    if (!requirementsOnly) return Number($currentRoute.params.pageId) || null;
+    const number = Number($currentRoute.params.requirementNumber);
+    return treePages.find((page) => documents.get(page.id)?.requirement_number === number)?.id ?? null;
+  });
 
-  // Reveal the active page in the tree: navigating to a page (sidebar
-  // click, deep link, in-page link, search result) expands every ancestor
-  // so the highlighted row is actually visible. Runs once per navigation —
-  // the lastRevealedId guard keeps it from fighting the user if they
-  // manually collapse an ancestor while staying on the page.
-  let lastRevealedId = null;
+  $effect(() => {
+    const route = $currentRoute;
+    if (!requirementsOnly || loading || route.view !== 'workspace-requirements' ||
+      route.params.requirementNumber || route.query.view === 'register') return;
+    const first = treePages.find((page) => documents.has(page.id));
+    if (first) navigate(documentUrl(first.id), { replace: true });
+  });
+
+  let lastRevealedPath = null;
   $effect(() => {
     const id = activePageId;
     const lookup = pageById;
-    if (id == null || lastRevealedId === id) return;
+    if (id == null) {
+      lastRevealedPath = null;
+      return;
+    }
     const page = lookup.get(id);
     if (!page) return; // tree not loaded yet, or page not in this workspace
-    lastRevealedId = id;
+    const path = `${page.path}:${id}`;
+    if (lastRevealedPath === path) return;
+    lastRevealedPath = path;
     untrack(() => {
       const ancestorIds = (page.path || '')
         .split('/')
@@ -362,14 +426,19 @@
     }
   });
 
+  let treeRequest = 0;
   async function loadTree() {
+    const request = ++treeRequest;
     loading = true;
     try {
-      const [tree, levels] = await Promise.all([
+      const [tree, levels, keys] = await Promise.all([
         pagesApi.getAll(workspaceId),
         pagesApi.getEffectiveLevels(workspaceId).catch(() => null),
+        viewSettingsStore.requirementsEnabled(workspaceId) ? buildRequirementKeyByPageId(workspaceId) : new Map(),
       ]);
+      if (request !== treeRequest) return;
       pages = orderPagesDepthFirst(tree || []);
+      documents = keys;
       // A failed levels lookup degrades to hiding management actions for
       // this pass; the server still enforces everything.
       effectiveLevels = new Map(
@@ -395,21 +464,34 @@
     } catch (err) {
       errorToast(err?.message || t('pages.errorLoadTree'));
     } finally {
-      loading = false;
+      if (request === treeRequest) loading = false;
     }
   }
 
+  function documentUrl(id) {
+    const number = requirementsOnly && documents.get(id)?.requirement_number;
+    return number ? `/workspaces/${workspaceId}/requirements/${number}` : `/workspaces/${workspaceId}/pages/${id}`;
+  }
+
   function selectPage(id) {
+    if (requirementsOnly && !documents.has(id)) {
+      toggleNode(id);
+      return;
+    }
     // Selecting a page opens its own subtree so its direct children are
     // immediately available. Descendant subtrees keep their existing state.
     if ((childCountById.get(id) || 0) > 0 && !expandedIds.has(id)) {
       expandedIds = new Set(expandedIds).add(id);
       persistExpanded();
     }
-    navigate(`/workspaces/${workspaceId}/pages/${id}`);
+    navigate(documentUrl(id));
   }
 
   async function createPage(parentId) {
+    if (requirementsOnly) {
+      navigate(`/workspaces/${workspaceId}/requirements/new${parentId ? `?parent=${parentId}` : ''}`);
+      return;
+    }
     if (creating) return;
     creating = true;
     try {
@@ -448,7 +530,7 @@
     try {
       await pagesApi.archivePage(workspaceId, page.id);
       if (activePageId === page.id) {
-        navigate(`/workspaces/${workspaceId}/pages`);
+        navigate(`/workspaces/${workspaceId}/${requirementsOnly ? 'requirements' : 'pages'}`);
       }
       await loadTree();
     } catch (err) {
@@ -458,7 +540,7 @@
 
   function requestRename(page) {
     if (activePageId !== page.id) {
-      navigate(`/workspaces/${workspaceId}/pages/${page.id}`);
+      navigate(documentUrl(page.id));
     }
     pagesFocusTitle.request(page.id);
   }
@@ -662,7 +744,7 @@
 {#snippet sidebarHeader()}
   <header class="header">
     <div class="title-row">
-      <h2>{t('pages.treeHeading')}</h2>
+      <h2>{heading}</h2>
       <div class="title-actions">
         <Tooltip content={t('pages.searchAria')} placement="bottom" class="inline-flex">
           <button
@@ -700,7 +782,7 @@
             <ChevronsUp size={16} />
           </button>
         </Tooltip>
-        {#if workspacePermissions.canAdminWorkspace(workspaceId)}
+        {#if !requirementsOnly && workspacePermissions.canAdminWorkspace(workspaceId)}
           <Tooltip content={t('pages.archivedOpenAria')} placement="bottom" class="inline-flex">
             <button
               class="header-button"
@@ -715,14 +797,14 @@
           </Tooltip>
         {/if}
         {#if workspacePermissions.canCreatePages(workspaceId)}
-          <Tooltip content={t('pages.addPageAria')} placement="bottom" class="inline-flex">
+          <Tooltip content={addLabel} placement="bottom" class="inline-flex">
             <button
               id="pages-add-button"
               class="header-button"
               type="button"
               onclick={() => createPage(null)}
               disabled={creating}
-              aria-label={t('pages.addPageAria')}
+              aria-label={addLabel}
             >
               <Plus size={16} />
             </button>
@@ -731,6 +813,11 @@
       </div>
     </div>
   </header>
+  {#if requirementsOnly}
+    <Button variant="ghost" size="sm" dataTestid="requirements-register" onclick={() => navigate(`/workspaces/${workspaceId}/requirements?view=register`)}>
+      {t('requirements.register')}
+    </Button>
+  {/if}
 
   {#if searchOpen}
     <div class="search-row" data-testid="pages-search-row">
@@ -807,85 +894,66 @@
   as="aside"
   class="pages-sidebar {embedded ? 'pages-sidebar--embedded' : ''}"
   data-testid="pages-nav-sidebar"
-  aria-label={t('pages.treeHeading')}
+  aria-label={heading}
   header={sidebarHeader}
   scrollTestid="pages-navigation-scroll"
 >
   {#if loading}
     <p class="status">{t('pages.treeLoading')}</p>
-  {:else if pages.length === 0}
+  {:else if treePages.length === 0}
     <div class="tree-empty">
       <EmptyState
         icon={Book}
-        title={t('pages.treeEmptyTitle')}
-        description={t('pages.treeEmptyDescription')}
+        title={t(requirementsOnly ? 'requirements.emptyTitle' : 'pages.treeEmptyTitle')}
+        description={t(requirementsOnly ? 'requirements.emptyDescription' : 'pages.treeEmptyDescription')}
       />
     </div>
   {:else}
-    <ul class="tree" data-testid="page-tree">
-      {#each visibleRows as page (page.id)}
-        {@const dropMode = dndState.get(page.id)?.dropMode}
-        {@const isOver = dndState.get(page.id)?.over}
-        {@const hasChildren = (childCountById.get(page.id) || 0) > 0}
-        {@const isExpanded = expandedIds.has(page.id)}
-        {@const dimmed = isAncestorOnly(page)}
+    <TreeView
+      nodes={treeNodes}
+      expandedIds={effectiveExpanded}
+      selectedId={activePageId}
+      testId="page-tree"
+      baseIndent={1}
+      indentStep={0.75}
+      rowTestid={(ctx) => `page-tree-item-${ctx.key}`}
+      rowClass={pageRowClass}
+      rowAttrs={pageRowAttrs}
+      rowAction={wirePageDnd}
+      rowActionParams={(ctx) => ctx.key}
+      toggleLabel={(ctx) => t('pages.toggleSubtreeAria', { title: ctx.node.title })}
+      toggleTooltip={(ctx) => t('pages.toggleSubtreeAria', { title: ctx.node.title })}
+      toggleTestid="page-tree-chevron"
+      onToggle={(ctx) => toggleNode(ctx.key)}
+    >
+      {#snippet content(ctx)}
+        {@const page = ctx.node}
         {@const PageIcon = page.metadata?.icon ? workspaceIconMap[page.metadata.icon] : null}
         {@const pageColor = page.metadata?.color || 'var(--ds-text-subtle)'}
-        <li
-          class="tree-item"
-          class:active={activePageId === page.id}
-          class:drop-top={dropMode === 'top'}
-          class:drop-bottom={dropMode === 'bottom'}
-          class:drop-on={dropMode === 'child'}
-          class:dimmed
-          use:wirePageDnd={page.id}
-          data-page-row={page.id}
-          data-testid={`page-tree-item-${page.id}`}
-          data-page-id={page.id}
-          data-expanded={hasChildren ? String(isExpanded) : undefined}
-          data-drop-mode={isOver ? dropMode : undefined}
-          style="padding-left: {1 + page.depth * 0.75}rem"
+        <button
+          class="page-button"
+          class:active={ctx.active}
+          class:dimmed={isAncestorOnly(page)}
+          type="button"
+          onclick={() => selectPage(page.id)}
+          data-testid="page-tree-page"
         >
-          {#if hasChildren}
-            <Tooltip
-              content={t('pages.toggleSubtreeAria', { title: page.title })}
-              placement="bottom"
-              class="inline-flex"
-            >
-              <button
-                type="button"
-                class="chevron"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  toggleNode(page.id);
-                }}
-                aria-expanded={isExpanded}
-                aria-label={t('pages.toggleSubtreeAria', { title: page.title })}
-                data-testid="page-tree-chevron"
-              >
-                {#if isExpanded}
-                  <ChevronDown size={14} />
-                {:else}
-                  <ChevronRight size={14} />
-                {/if}
-              </button>
-            </Tooltip>
-          {:else}
-            <span class="chevron chevron--placeholder" aria-hidden="true"></span>
+          {#if PageIcon}
+            <PageIcon size={14} class="page-button__icon" style="color: {pageColor};" aria-hidden="true" />
           {/if}
-          <button
-            class="page-button"
-            type="button"
-            onclick={() => selectPage(page.id)}
-            data-testid="page-tree-page"
-          >
-            {#if PageIcon}
-              <PageIcon size={14} class="page-button__icon" style="color: {pageColor};" aria-hidden="true" />
-            {/if}
-            <span class="page-button__title">{page.title}</span>
-          </button>
-          <span class="kebab-slot">
-            {#if kebabItems(page).length > 0}
+          <span class="page-button__title">{page.title}</span>
+          {#if documents.has(page.id)}
+            <Lozenge color="blue" class="page-button__requirement-key">
+              {documents.get(page.id).key}
+            </Lozenge>
+          {/if}
+        </button>
+      {/snippet}
+      {#snippet actions(ctx)}
+        {@const page = ctx.node}
+        <span class="kebab-slot">
+          {#if kebabItems(page).length > 0}
+            <Tooltip content={t('common.actions')} placement="bottom" class="inline-flex">
               <DropdownMenu
                 triggerIcon={Dots}
                 triggerIconClass="w-4 h-4"
@@ -894,15 +962,13 @@
                 iconOnly={true}
                 placement="bottom-end"
                 triggerClass="kebab-trigger"
-                triggerLabel={t('common.actions')}
-                triggerTooltip={t('common.actions')}
                 triggerTestid="page-kebab"
               />
-            {/if}
-          </span>
-        </li>
-      {/each}
-    </ul>
+            </Tooltip>
+          {/if}
+        </span>
+      {/snippet}
+    </TreeView>
   {/if}
 </ScrollableSidebar>
 
@@ -1068,93 +1134,14 @@
     text-decoration: underline;
   }
 
-  .tree {
-    list-style: none;
-    padding: 0.5rem 0;
-    margin: 0;
-  }
-
-  .tree-item {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding-right: 0.5rem;
-    transition: background-color var(--duration-fast, 100ms) ease;
-  }
-
-  .tree-item.dimmed .page-button {
+  .page-button.dimmed {
     color: var(--ds-text-subtle);
     opacity: 0.7;
   }
 
-  .chevron {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.125rem;
-    height: 1.125rem;
-    flex-shrink: 0;
-    border: none;
-    background: transparent;
-    color: var(--ds-text-subtle);
-    border-radius: 0.25rem;
-    cursor: pointer;
-    padding: 0;
-  }
-
-  .chevron:hover {
-    background: var(--ds-background-neutral-hovered);
-    color: var(--ds-text);
-  }
-
-  /* Empty slot keeps title text aligned with rows that DO have a chevron,
-     so leaf and branch rows share a left edge. */
-  .chevron--placeholder {
-    cursor: default;
-  }
-
-  .chevron--placeholder::before {
-    content: '';
-    width: 0.25rem;
-    height: 0.25rem;
-    border: 1px solid currentColor;
-    border-radius: 9999px;
-    opacity: 0.7;
-  }
-
-  .chevron--placeholder:hover {
-    background: transparent;
-    color: var(--ds-text-subtle);
-  }
-
-  .tree-item.active .page-button {
-    background: color-mix(in srgb, var(--ds-interactive) 12%, transparent);
+  .page-button.active {
+    background: var(--ds-surface-selected);
     font-weight: var(--ds-weight-medium);
-  }
-
-  /* Drop affordances: a thin line for sibling drops, full-row tint for child drops */
-  .tree-item.drop-top::before,
-  .tree-item.drop-bottom::after {
-    content: '';
-    position: absolute;
-    left: 0.25rem;
-    right: 0.25rem;
-    height: 2px;
-    background: var(--ds-border-focused, #3b82f6);
-    pointer-events: none;
-  }
-
-  .tree-item.drop-top::before {
-    top: -1px;
-  }
-
-  .tree-item.drop-bottom::after {
-    bottom: -1px;
-  }
-
-  .tree-item.drop-on {
-    background: color-mix(in srgb, var(--ds-border-focused, #3b82f6) 12%, transparent);
   }
 
   .page-button {
@@ -1185,6 +1172,11 @@
     text-overflow: ellipsis;
   }
 
+  :global(.page-button__requirement-key) {
+    flex-shrink: 0;
+    font-size: 0.625rem;
+  }
+
   .page-button:hover {
     background: var(--ds-background-neutral-hovered);
   }
@@ -1194,8 +1186,8 @@
     transition: opacity var(--duration-fast, 100ms) ease;
   }
 
-  .tree-item:hover .kebab-slot,
-  .tree-item:focus-within .kebab-slot {
+  :global(.tree-item:hover) .kebab-slot,
+  :global(.tree-item:focus-within) .kebab-slot {
     opacity: 1;
   }
 

@@ -288,6 +288,7 @@ export default {
     noRequirementTypesConfigured: 'No requirement types configured',
     selectItemTypesForCoverage: 'Select item types to track for coverage reporting',
     selectItemTypesForCoverageAnalysis: 'Select item types to include in coverage analysis',
+    selectRequirementTypesForCoverageAnalysis: 'Select requirement types to include in coverage analysis',
     saveConfiguration: 'Save Configuration',
     overview: 'Overview',
     failures: 'Failures',
