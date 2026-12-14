@@ -759,7 +759,7 @@
           {#if managed && !requirementContext}
             <button
               type="button"
-              class="requirement-key-badge"
+              class="inline-flex shrink-0 cursor-pointer self-center border-0 bg-transparent p-0"
               onclick={openRequirementRegistry}
               title={t('requirements.openInRegistry')}
               data-testid="page-requirement-key"
@@ -775,8 +775,10 @@
             {@render documentMeta({ title: draftTitle, canEdit: canEditPage })}
           </div>
         {:else if managed}
-          <div class="flex items-center gap-2 text-sm text-ds-text-subtle">
-            <span>{requirementTypeLabel(t, currentRequirement.requirement_type, catalog.types)}</span>
+          <div class="document-meta flex flex-wrap items-center gap-2 text-sm text-ds-text-subtle">
+            <span data-testid="page-requirement-type">
+              {requirementTypeLabel(t, currentRequirement.requirement_type, catalog.types)}
+            </span>
             <Lozenge>{t(`requirements.status.${currentRequirement.status}`)}</Lozenge>
             <span>{requirementOwner || t('requirements.mobile.ownerUnset')}</span>
           </div>
@@ -900,13 +902,5 @@
     .requirement-context [data-testid='page-canvas']:not(.canvas-expanded) {
       max-width: min(75%, 68rem);
     }
-  }
-
-  .requirement-key-badge {
-    flex-shrink: 0;
-    border: none;
-    background: transparent;
-    padding: 0;
-    cursor: pointer;
   }
 </style>
