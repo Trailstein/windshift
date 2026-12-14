@@ -17,8 +17,7 @@ cd frontend
 
 # Clean install dependencies
 echo "Installing dependencies..."
-rm -rf node_modules package-lock.json
-npm install
+npm ci
 
 echo "Running Vite build..."
 npm run build
