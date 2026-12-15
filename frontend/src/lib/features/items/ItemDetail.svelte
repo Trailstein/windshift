@@ -8,6 +8,7 @@
   import { onMount, onDestroy, untrack } from 'svelte';
   import { copyToClipboard } from '../../utils/clipboard.js';
   import { useEventListener } from 'runed';
+  import { actions } from '../../api/actions.js';
   import { time } from '../../api/time.js';
   import { recurrence } from '../../api/recurrence.js';
   import { items as itemsApi } from '../../api/items.js';
@@ -1112,10 +1113,9 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   // Handler for executing a manual action
-  async function handleExecuteAction(detail) {
-    const action = detail;
+  async function handleExecuteAction(action) {
     try {
-      await itemDetailStore.executeAction(action.id);
+      await actions.execute(itemDetailStore.workspaceId, action.id, item.id);
       successToast(t('actions.test.executionQueued'));
     } catch (err) {
       console.error('Failed to execute action:', err);
@@ -1384,12 +1384,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     dropdownItems={itemDetailStore.dropdownItems}
     statusOptions={itemDetailStore.statusOptions}
     pendingApproval={itemDetailStore.pendingApproval}
-    hasApprovalHistory={itemDetailStore.hasApprovalHistory}
-    hasPersonalTasks={itemDetailStore.hasPersonalTasks}
-    hasIntegrationLinks={itemDetailStore.hasIntegrationLinks}
-    hasZammadLinks={itemDetailStore.hasZammadLinks}
-    scmAvailable={itemDetailStore.scmAvailable}
-    hasAgentRuns={itemDetailStore.hasAgentRuns}
     onapprovalsChanged={() => itemDetailStore.loadItem(workspaceId, itemDetailStore.itemId)}
     editingDescription={itemDetailStore.editing.description.active}
     editDescription={itemDetailStore.editing.description.value}

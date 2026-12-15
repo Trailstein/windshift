@@ -3,6 +3,7 @@
   import { deleteDiagram } from '../../api/misc.js';
   import { confirm } from '../../composables/useConfirm.js';
   import { t } from '../../stores/i18n.svelte.js';
+  import { itemDetailStore } from '../../stores/itemDetailStore.svelte.js';
   import { errorToast, successToast } from '../../stores/toasts.svelte.js';
   import ItemDetailBreadcrumbs from '../items/ItemDetailBreadcrumbs.svelte';
   import ItemDetailHeader from '../items/ItemDetailHeader.svelte';
@@ -30,12 +31,6 @@
     dropdownItems = [],
     statusOptions = [],
     pendingApproval = null,
-    hasApprovalHistory = null,
-    hasPersonalTasks = null,
-    hasIntegrationLinks = null,
-    hasZammadLinks = null,
-    scmAvailable = null,
-    hasAgentRuns = null,
     editingDescription = false,
     editDescription = '',
     itemLinks = [],
@@ -453,7 +448,7 @@
             {timeWorklogs}
             {activeTimer}
             {statusOptions}
-            {hasAgentRuns}
+            hasAgentRuns={itemDetailStore.panelAvailability.hasAgentRuns}
             onswitchtab={handleSwitchTab}
             onstarttimer={handleStartTimer}
             onlogtime={handleLogTime}
@@ -482,11 +477,11 @@
             {workspace}
             {statusOptions}
             {pendingApproval}
-            {hasApprovalHistory}
-            {hasPersonalTasks}
-            {hasIntegrationLinks}
-            {hasZammadLinks}
-            {scmAvailable}
+            hasApprovalHistory={itemDetailStore.panelAvailability.hasApprovalHistory}
+            hasPersonalTasks={itemDetailStore.panelAvailability.hasPersonalTasks}
+            hasIntegrationLinks={itemDetailStore.panelAvailability.hasIntegrationLinks}
+            hasZammadLinks={itemDetailStore.panelAvailability.hasZammadLinks}
+            scmAvailable={itemDetailStore.panelAvailability.scmAvailable}
             {onapprovalsChanged}
             {editingStatus}
             {editingPriority}

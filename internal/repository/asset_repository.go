@@ -706,6 +706,11 @@ func (r *AssetRepository) GetAssetSetCoreByID(setID int) (*models.AssetManagemen
 
 // Role and permission operations.
 
+const effectiveAssetRoleColumns = `ar.id AS role_id, ar.name, COALESCE(ar.description, '') AS description,
+	COALESCE(ar.is_system, FALSE) AS is_system, COALESCE(ar.display_order, 0) AS display_order`
+
+const effectiveAssetRoleOrder = `COALESCE(ar.display_order, 0) DESC, ar.id ASC`
+
 // GetUserSetRole returns the role a user has for an asset set
 // Priority: Direct User Role > Group Role > Everyone Default
 // Note: System admin check should be done in the handler layer
@@ -713,7 +718,7 @@ func (r *AssetRepository) GetUserSetRole(userID, setID int) (*models.AssetRole, 
 	var role models.AssetRole
 
 	err := r.db.QueryRow(`
-		SELECT ar.id, ar.name, ar.description, ar.is_system, ar.display_order
+		SELECT `+effectiveAssetRoleColumns+`
 		FROM user_asset_set_roles uasr
 		JOIN asset_roles ar ON uasr.role_id = ar.id
 		WHERE uasr.set_id = ? AND uasr.user_id = ?
@@ -727,13 +732,13 @@ func (r *AssetRepository) GetUserSetRole(userID, setID int) (*models.AssetRole, 
 	}
 
 	err = r.db.QueryRow(`
-		SELECT ar.id, ar.name, ar.description, ar.is_system, ar.display_order
+		SELECT `+effectiveAssetRoleColumns+`
 		FROM group_asset_set_roles gasr
 		JOIN groups g ON g.id = gasr.group_id AND g.is_active = TRUE
 		JOIN group_members gm ON gasr.group_id = gm.group_id
 		JOIN asset_roles ar ON gasr.role_id = ar.id
 		WHERE gasr.set_id = ? AND gm.user_id = ?
-		ORDER BY ar.display_order DESC
+		ORDER BY `+effectiveAssetRoleOrder+`
 		LIMIT 1
 	`, setID, userID).Scan(&role.ID, &role.Name, &role.Description, &role.IsSystem, &role.DisplayOrder)
 
@@ -758,8 +763,8 @@ func (r *AssetRepository) GetUserSetRole(userID, setID int) (*models.AssetRole, 
 	}
 
 	err = r.db.QueryRow(`
-		SELECT id, name, description, is_system, display_order
-		FROM asset_roles WHERE id = ?
+		SELECT `+effectiveAssetRoleColumns+`
+		FROM asset_roles ar WHERE ar.id = ?
 	`, roleID.Int64).Scan(&role.ID, &role.Name, &role.Description, &role.IsSystem, &role.DisplayOrder)
 
 	if err != nil {
@@ -785,10 +790,10 @@ func (r *AssetRepository) GetUserSetRoles(userID int, setIDs []int) (map[int]*mo
 	rows, err := r.db.Query(`
 		SELECT set_id, role_id, name, description, is_system, display_order
 		FROM (
-			SELECT candidates.set_id, ar.id AS role_id, ar.name, ar.description, ar.is_system, ar.display_order,
+			SELECT candidates.set_id, `+effectiveAssetRoleColumns+`,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY candidates.set_id
-			           ORDER BY candidates.source_rank ASC, ar.display_order DESC, ar.id ASC
+			           ORDER BY candidates.source_rank ASC, `+effectiveAssetRoleOrder+`
 			       ) AS rn
 			FROM (
 				SELECT uasr.set_id, uasr.role_id, 0 AS source_rank
@@ -816,16 +821,13 @@ func (r *AssetRepository) GetUserSetRoles(userID int, setIDs []int) (map[int]*mo
 	for rows.Next() {
 		var setID int
 		var role models.AssetRole
-		var description sql.NullString
-		if err := rows.Scan(&setID, &role.ID, &role.Name, &description, &role.IsSystem, &role.DisplayOrder); err != nil {
+		if err := rows.Scan(&setID, &role.ID, &role.Name, &role.Description, &role.IsSystem, &role.DisplayOrder); err != nil {
 			return nil, fmt.Errorf("failed to scan user asset role: %w", err)
 		}
 		if _, ok := requested[setID]; !ok {
 			continue
 		}
-		role.Description = description.String
-		roleCopy := role
-		roles[setID] = &roleCopy
+		roles[setID] = &role
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to iterate user asset roles: %w", err)
