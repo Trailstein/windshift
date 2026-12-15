@@ -3,6 +3,8 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -19,6 +21,8 @@ func sanitizeLeaveRequest(req *models.UserLeavePeriodRequest) {
 		sanitize.Pair{Target: &req.StartDate, Policy: sanitize.ShortIdentifier},
 		sanitize.Pair{Target: &req.EndDate, Policy: sanitize.ShortIdentifier},
 	)
+	req.StartDate = strings.TrimSuffix(req.StartDate, "T00:00:00Z")
+	req.EndDate = strings.TrimSuffix(req.EndDate, "T00:00:00Z")
 }
 
 type LeaveHandler struct {
@@ -50,7 +54,17 @@ func (h *LeaveHandler) validateLeaveRequest(w http.ResponseWriter, r *http.Reque
 		respondValidationError(w, r, "end_date is required")
 		return false
 	}
-	if req.EndDate < req.StartDate {
+	start, err := time.Parse(time.DateOnly, req.StartDate)
+	if err != nil || start.Year() == 0 {
+		respondValidationError(w, r, "start_date must be a valid date (YYYY-MM-DD)")
+		return false
+	}
+	end, err := time.Parse(time.DateOnly, req.EndDate)
+	if err != nil || end.Year() == 0 {
+		respondValidationError(w, r, "end_date must be a valid date (YYYY-MM-DD)")
+		return false
+	}
+	if end.Before(start) {
 		respondValidationError(w, r, "end_date must be greater than or equal to start_date")
 		return false
 	}
