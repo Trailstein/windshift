@@ -891,15 +891,27 @@ func (r *OnCallRepository) populateNotificationRules(rules []models.OnCallEscala
 }
 
 func (r *OnCallRepository) SetEscalationRules(policyID int, rules []models.EscalationRuleInput) error {
-	// Delete existing rules (cascade deletes notification rules)
-	if _, err := r.db.ExecWrite("DELETE FROM on_call_escalation_rules WHERE policy_id = ?", policyID); err != nil {
+	return database.WithTx(r.db, func(tx database.Tx) error {
+		now := time.Now()
+		result, err := tx.Exec(`UPDATE on_call_escalation_policies SET updated_at = ? WHERE id = ?`, now, policyID)
+		if err != nil {
+			return err
+		}
+		if err := requireAffected(result); err != nil {
+			return err
+		}
+		return replaceEscalationRules(tx, policyID, rules, now)
+	})
+}
+
+func replaceEscalationRules(tx database.Tx, policyID int, rules []models.EscalationRuleInput, now time.Time) error {
+	if _, err := tx.Exec("DELETE FROM on_call_escalation_rules WHERE policy_id = ?", policyID); err != nil {
 		return err
 	}
 
-	now := time.Now()
 	for _, rule := range rules {
 		var ruleID int64
-		err := r.db.QueryRowWrite(`
+		err := tx.QueryRow(`
 			INSERT INTO on_call_escalation_rules (policy_id, step_order, escalation_delay_minutes, target_type, target_id, created_at)
 			VALUES (?, ?, ?, ?, ?, ?) RETURNING id
 		`, policyID, rule.StepOrder, rule.EscalationDelayMinutes, rule.TargetType, rule.TargetID, now).Scan(&ruleID)
@@ -907,9 +919,8 @@ func (r *OnCallRepository) SetEscalationRules(policyID int, rules []models.Escal
 			return fmt.Errorf("failed to create escalation rule: %w", err)
 		}
 
-		// Create notification rules for this step
 		for _, nr := range rule.NotificationRules {
-			_, err := r.db.ExecWrite(`
+			_, err := tx.Exec(`
 				INSERT INTO on_call_notification_rules (escalation_rule_id, notification_type, delay_minutes, repeat_interval_minutes, repeat_count, created_at)
 				VALUES (?, ?, ?, ?, ?, ?)
 			`, ruleID, nr.NotificationType, nr.DelayMinutes, nr.RepeatIntervalMinutes, nr.RepeatCount, now)
