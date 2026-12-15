@@ -6,7 +6,10 @@ import {
   resetAuthenticatedShellState,
   runAuthenticatedShellBootstrap,
 } from '../services/authenticatedShellBootstrap.js';
-import { refreshAuthenticatedShellUI } from '../services/authenticatedShellUI.js';
+import {
+  refreshAuthenticatedShellUI,
+  watchPermissionRefresh,
+} from '../services/authenticatedShellUI.js';
 import { activityStore } from '../stores/activityStore.svelte.js';
 import { authStore } from '../stores/auth.svelte.js';
 import { capabilitiesStore } from '../stores/capabilities.svelte.js';
@@ -71,6 +74,7 @@ export function useMainAppLifecycle({
 
     const user = authStore.currentUser;
     const userId = user?.id;
+    const stopPermissionRefresh = watchPermissionRefresh(userId);
     const { criticalTasks, deferredTasks } = buildAuthenticatedShellTasks({
       user,
       userId,
@@ -89,6 +93,7 @@ export function useMainAppLifecycle({
     });
 
     return () => {
+      stopPermissionRefresh?.();
       stopNotificationPoller();
       homepageStore.reset();
       resetAuthenticatedShellState();

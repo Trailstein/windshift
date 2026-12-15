@@ -11,6 +11,7 @@
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { startNotificationPoller, stopNotificationPoller } from '../stores/notifications.js';
   import { resetAuthenticatedShellState } from '../services/authenticatedShellBootstrap.js';
+  import { watchPermissionRefresh } from '../services/authenticatedShellUI.js';
   import { referenceDisplayCache } from '../stores/referenceDisplayCache.svelte.js';
   import { registerMobileServiceWorker } from './pushClient.js';
   import MobileNav from './MobileNav.svelte';
@@ -96,9 +97,11 @@
     workspacesStore.load();
     aiStore.load();
     const userId = authStore.currentUser?.id;
+    const stopPermissionRefresh = watchPermissionRefresh(userId);
     if (userId) workspacePermissions.loadPermissions(userId);
 
     return () => {
+      stopPermissionRefresh?.();
       stopNotificationPoller();
       homepageStore.reset();
       resetAuthenticatedShellState();

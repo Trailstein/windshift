@@ -2,16 +2,21 @@ import { get } from 'svelte/store';
 import { shellBootstrap, themes } from '../api/admin.js';
 import { aiStore } from '../stores/aiStore.svelte.js';
 import { attachmentStatus } from '../stores/attachmentStatus.svelte.js';
+import { authStore } from '../stores/auth.svelte.js';
 import { brandStore } from '../stores/brand.svelte.js';
 import { capabilitiesStore } from '../stores/capabilities.svelte.js';
 import { collectionPreferences } from '../stores/collectionPreferences.svelte.js';
 import { moduleSettings } from '../stores/moduleSettings.js';
+import { refreshPermissionProfile } from '../stores/permissionProfile.js';
 import { permissionStore } from '../stores/permissions.svelte.js';
 import { themeStore } from '../stores/theme.svelte.js';
 import { workItemStalenessSettings } from '../stores/workItemStalenessSettings.svelte.js';
 import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
+import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
 import { currentWorkspace, workspacesStore } from '../stores/workspaces.svelte.js';
+import { onBackgroundSyncAvailable } from '../utils/backgroundSync.js';
 
+const PERMISSION_REFRESH_INTERVAL_MS = 30 * 60_000;
 let refreshGeneration = 0;
 let shellUILoadGeneration = 0;
 let shellUILoadAudience = null;
@@ -31,13 +36,48 @@ export function hydrateAuthenticatedShellUI(bootstrap) {
   aiStore.hydrate(bootstrap.ai);
   capabilitiesStore.hydrate(bootstrap.features);
   workItemStalenessSettings.hydrate(bootstrap.work_item_staleness);
+  hydrateShellPermissions(bootstrap);
+  return true;
+}
+
+function hydrateShellPermissions(bootstrap) {
   permissionStore.setHasAssetSets(bootstrap.has_asset_sets === true);
   permissionStore.setHasPortals(bootstrap.has_portals === true);
   permissionStore.setHasActivePortals(bootstrap.has_active_portals === true);
   permissionStore.setManagesChannels(bootstrap.manages_channels === true);
   permissionStore.setOwnsBoards(bootstrap.owns_boards === true);
   permissionStore.setManagesAssetSets(bootstrap.manages_asset_sets === true);
-  return true;
+}
+
+export function watchPermissionRefresh(userId) {
+  if (!userId) return;
+  let active = true;
+  let nextRefresh = Date.now() + PERMISSION_REFRESH_INTERVAL_MS;
+  const isCurrent = () => active && authStore.currentUser?.id === userId;
+  const unsubscribe = onBackgroundSyncAvailable(async () => {
+    if (!isCurrent() || Date.now() < nextRefresh) return;
+    nextRefresh = Infinity;
+    const generation = refreshGeneration;
+    const [profile, shell] = await Promise.allSettled([
+      refreshPermissionProfile(userId, isCurrent),
+      shellBootstrap.get(),
+    ]);
+    nextRefresh = Date.now() + PERMISSION_REFRESH_INTERVAL_MS;
+    if (!isCurrent()) return;
+    if (shell.status === 'fulfilled' && shell.value && generation === refreshGeneration) {
+      hydrateShellPermissions(shell.value);
+    }
+    if (profile.status === 'fulfilled' && profile.value) {
+      await Promise.all([
+        permissionStore.loadUserPermissions(userId),
+        workspacePermissions.loadPermissions(userId),
+      ]);
+    }
+  });
+  return () => {
+    active = false;
+    unsubscribe();
+  };
 }
 
 /**

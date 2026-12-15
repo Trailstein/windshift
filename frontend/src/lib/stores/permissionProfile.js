@@ -36,6 +36,14 @@ export function loadPermissionProfile(userId) {
   return request;
 }
 
+export async function refreshPermissionProfile(userId, isCurrent) {
+  const key = cacheKey(userId);
+  const profile = await permissions.getUserPermissions(userId);
+  if (!isCurrent() || key !== cacheKey(userId)) return false;
+  profiles.set(key, Promise.resolve(profile));
+  return true;
+}
+
 export function clearPermissionProfiles() {
   generation += 1;
   profiles.clear();
