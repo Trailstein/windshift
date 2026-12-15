@@ -4843,6 +4843,26 @@ END $$;
 			INSERT INTO requirement_history SELECT * FROM saved_requirement_history;
 			DROP TABLE saved_requirement_history;`,
 	},
+	{
+		Version:       "20261215_saml_consumed_assertions",
+		Name:          "Track single-use SAML assertion IDs per provider",
+		CheckSQLite:   sqliteIndexCheck("idx_saml_consumed_assertions_expires"),
+		CheckPostgres: pgIndexCheck("idx_saml_consumed_assertions_expires"),
+		SQLite: `CREATE TABLE IF NOT EXISTS saml_consumed_assertions (
+			provider_id INTEGER NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+			assertion_id TEXT NOT NULL,
+			expires_at DATETIME NOT NULL,
+			PRIMARY KEY (provider_id, assertion_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_saml_consumed_assertions_expires ON saml_consumed_assertions(expires_at);`,
+		Postgres: `CREATE TABLE IF NOT EXISTS saml_consumed_assertions (
+			provider_id INTEGER NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+			assertion_id TEXT NOT NULL,
+			expires_at TIMESTAMPTZ NOT NULL,
+			PRIMARY KEY (provider_id, assertion_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_saml_consumed_assertions_expires ON saml_consumed_assertions(expires_at);`,
+	},
 }
 
 const requirementTypedLinksCheck = `

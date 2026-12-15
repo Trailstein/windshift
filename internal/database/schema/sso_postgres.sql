@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS sso_state_tokens (
 CREATE INDEX IF NOT EXISTS idx_sso_state_tokens_expires ON sso_state_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_sso_state_tokens_provider ON sso_state_tokens(provider_id);
 
+CREATE TABLE IF NOT EXISTS saml_consumed_assertions (
+	provider_id INTEGER NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+	assertion_id TEXT NOT NULL,
+	expires_at TIMESTAMPTZ NOT NULL,
+	PRIMARY KEY (provider_id, assertion_id)
+);
+CREATE INDEX IF NOT EXISTS idx_saml_consumed_assertions_expires ON saml_consumed_assertions(expires_at);
+
 -- Function to automatically clean up expired state tokens
 CREATE OR REPLACE FUNCTION cleanup_expired_sso_state_tokens()
 RETURNS void AS $$

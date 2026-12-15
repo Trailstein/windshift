@@ -76,16 +76,34 @@ func (r *SSOStateRepository) Delete(id int) error {
 // Consume atomically claims a state value so concurrent callbacks cannot replay it.
 func (r *SSOStateRepository) Consume(state string, providerID int, now time.Time) (*SSOStateToken, error) {
 	var token SSOStateToken
-	var nonce sql.NullString
+	var requestID, nonce sql.NullString
 	err := r.db.QueryRowWrite(`DELETE FROM sso_state_tokens
 		WHERE state = ? AND provider_id = ? AND expires_at > ?
-		RETURNING id, nonce, redirect_uri, remember_me, resource_kind, resource_id`, state, providerID, now).
-		Scan(&token.ID, &nonce, &token.RedirectURI, &token.RememberMe, &token.ResourceKind, &token.ResourceID)
+		RETURNING id, request_id, nonce, redirect_uri, remember_me, resource_kind, resource_id`, state, providerID, now).
+		Scan(&token.ID, &requestID, &nonce, &token.RedirectURI, &token.RememberMe, &token.ResourceKind, &token.ResourceID)
 	if err != nil {
 		return nil, err
 	}
+	token.RequestID = requestID.String
 	token.Nonce = nonce.String
 	return &token, nil
+}
+
+// ClaimSAMLAssertion reserves a validated assertion across all server instances until it expires.
+func (r *SSOStateRepository) ClaimSAMLAssertion(providerID int, assertionID string, expiresAt, now time.Time) (bool, error) {
+	if assertionID == "" || !expiresAt.After(now) {
+		return false, nil
+	}
+	if _, err := r.db.ExecWrite("DELETE FROM saml_consumed_assertions WHERE expires_at < ?", now.UTC()); err != nil {
+		return false, err
+	}
+	result, err := r.db.ExecWrite(`INSERT INTO saml_consumed_assertions (provider_id, assertion_id, expires_at)
+		VALUES (?, ?, ?) ON CONFLICT (provider_id, assertion_id) DO NOTHING`, providerID, assertionID, expiresAt.UTC())
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
 }
 
 func (r *SSOStateRepository) BindCustomerResource(state string, providerID int, kind string, id int) error {

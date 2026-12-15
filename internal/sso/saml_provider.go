@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"encoding/xml"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/samlsp"
@@ -133,13 +136,21 @@ func (s *SAMLServiceProvider) MakeAuthenticationRequest(relayState string) (*url
 // AllowIDPInitiated=false an empty or mismatched InResponseTo is rejected,
 // which defeats replay of a captured or forged assertion.
 func (s *SAMLServiceProvider) ParseResponse(r *http.Request, expectedRequestID string) (*SAMLAssertionInfo, error) {
+	if expectedRequestID == "" {
+		return nil, ErrSAMLAssertionInvalid
+	}
 	possibleRequestIDs := []string{expectedRequestID}
 	assertion, err := s.SP.ParseResponse(r, possibleRequestIDs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSAMLAssertionInvalid, err)
 	}
+	if strings.TrimSpace(assertion.ID) == "" || assertion.Subject.NameID == nil {
+		return nil, ErrSAMLAssertionInvalid
+	}
 
 	info := &SAMLAssertionInfo{
+		ID:         assertion.ID,
+		ExpiresAt:  assertion.Conditions.NotOnOrAfter.Add(saml.MaxClockSkew),
 		NameID:     assertion.Subject.NameID.Value,
 		Attributes: make(map[string][]string),
 	}
@@ -163,6 +174,8 @@ func (s *SAMLServiceProvider) ParseResponse(r *http.Request, expectedRequestID s
 
 // SAMLAssertionInfo contains the parsed information from a SAML assertion.
 type SAMLAssertionInfo struct {
+	ID         string
+	ExpiresAt  time.Time
 	NameID     string              // Subject NameID
 	Attributes map[string][]string // Attribute name -> values
 }
@@ -238,7 +251,7 @@ func buildIDPMetadata(provider *SSOProvider) (*saml.EntityDescriptor, error) {
 			KeyInfo: saml.KeyInfo{
 				X509Data: saml.X509Data{
 					X509Certificates: []saml.X509Certificate{
-						{Data: encodeCertDER(cert)},
+						{Data: base64.StdEncoding.EncodeToString(cert.Raw)},
 					},
 				},
 			},
@@ -266,14 +279,6 @@ func parsePEMCertificate(pemData string) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("failed to parse certificate: %w", err)
 	}
 	return cert, nil
-}
-
-// encodeCertDER returns the base64-encoded DER bytes of a certificate.
-func encodeCertDER(cert *x509.Certificate) string {
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: cert.Raw,
-	}))
 }
 
 // Ensure SAMLServiceProvider key types are compatible at compile time

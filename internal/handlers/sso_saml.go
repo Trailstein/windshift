@@ -140,18 +140,6 @@ func (h *SSOHandler) SAMLLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
 }
 
-// samlResponseParser is the subset of the SAML service provider the ACS
-// handler parses assertions with.
-type samlResponseParser interface {
-	ParseResponse(r *http.Request, expectedRequestID string) (*sso.SAMLAssertionInfo, error)
-}
-
-// parseSAMLResponse parses the assertion with the provider's SP. Tests swap it
-// to exercise the callback without a signed assertion.
-var parseSAMLResponse = func(sp samlResponseParser, r *http.Request, expectedRequestID string) (*sso.SAMLAssertionInfo, error) {
-	return sp.ParseResponse(r, expectedRequestID)
-}
-
 // SAMLAssertionConsumerService handles the SAML response from the IdP.
 // POST /api/sso/{slug}/saml/acs
 func (h *SSOHandler) SAMLAssertionConsumerService(w http.ResponseWriter, r *http.Request) {
@@ -171,10 +159,8 @@ func (h *SSOHandler) SAMLAssertionConsumerService(w http.ResponseWriter, r *http
 		return
 	}
 
-	// Validate the state token first so its recorded AuthnRequest ID can bind
-	// the assertion. Looking it up before parsing also means a replayed
-	// assertion whose state token was already consumed is rejected here.
-	token, err := repository.NewSSOStateRepository(h.db).GetValid(relayState, provider.ID, time.Now())
+	states := repository.NewSSOStateRepository(h.db)
+	token, err := states.Consume(relayState, provider.ID, time.Now())
 	if err != nil {
 		slog.Warn("SAML state token not found, rejecting request", "provider", provider.Slug)
 		h.redirectWithError(w, r, "Invalid or expired authentication request. Please try again.")
@@ -187,14 +173,21 @@ func (h *SSOHandler) SAMLAssertionConsumerService(w http.ResponseWriter, r *http
 		slog.String("provider", provider.Slug),
 		slog.Bool("remember_me", rememberMe),
 	)
-	// Delete used state token (single-use)
-	_ = repository.NewSSOStateRepository(h.db).Delete(token.ID)
 
-	// Parse and validate the SAML response, requiring the assertion's
-	// InResponseTo to match the AuthnRequest we issued for this state token.
-	assertionInfo, err := parseSAMLResponse(sp, r, token.RequestID)
+	assertionInfo, err := sp.ParseResponse(r, token.RequestID)
 	if err != nil {
 		slog.Error("SAML assertion validation failed", "error", err, "provider", provider.Slug)
+		h.redirectWithError(w, r, "Authentication failed: invalid SAML response")
+		return
+	}
+	claimed, err := states.ClaimSAMLAssertion(provider.ID, assertionInfo.ID, assertionInfo.ExpiresAt, time.Now())
+	if err != nil {
+		slog.Error("failed to record SAML assertion", "error", err, "provider", provider.Slug)
+		h.redirectWithError(w, r, "Internal server error")
+		return
+	}
+	if !claimed {
+		slog.Warn("reused or expired SAML assertion rejected", "provider", provider.Slug)
 		h.redirectWithError(w, r, "Authentication failed: invalid SAML response")
 		return
 	}
