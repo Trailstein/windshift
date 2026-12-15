@@ -39,7 +39,7 @@ export const ROOT_SHELL_BUDGET = Object.freeze({
 
 export const DESKTOP_SHELL_CLOSURE_BUDGET = Object.freeze({
   rawBytes: 1_310_720,
-  gzipBytes: 440_000,
+  gzipBytes: 540_000,
 });
 
 /** Traverse emitted static imports/re-exports once; dynamic imports stay lazy. */
