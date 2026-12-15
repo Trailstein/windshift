@@ -124,12 +124,8 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 	}
 	canView, err := s.permissions.HasWorkspacePermission(userID, item.WorkspaceID, models.PermissionItemView)
 	if err != nil || !canView {
-		if presence, presenceErr := repository.NewItemRepository(s.db).GetDetailSummaryPresenceContext(ctx, item.WorkspaceID, item.ID); presenceErr == nil {
-			result.SCMAvailable = presence.SCMAvailable
-			result.HasAgentRuns = presence.HasAgentRuns
-			result.HasApprovalHistory = presence.HasApprovalHistory
-			result.HasIntegrationLinks = presence.HasIntegrationLinks
-			result.HasZammadLinks = presence.HasZammadLinks
+		if exists, historyErr := repository.NewApprovalRepository(s.db).HasRequestHistory(ctx, item.ID); historyErr == nil {
+			result.HasApprovalHistory = exists
 		}
 		if view, gateErr := repository.NewApprovalRepository(s.db).FindGatedTransitionsForItem(ctx, item.ID, userID); gateErr == nil && view != nil {
 			result.Transitions.PendingApproval = &PendingApprovalSummary{

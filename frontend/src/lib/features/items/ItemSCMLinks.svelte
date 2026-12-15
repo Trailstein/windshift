@@ -319,22 +319,13 @@
       {:else if error}
         <p class="text-xs py-2" style="color: var(--ds-text-danger);">{error}</p>
       {:else if links.length === 0 && !connectionStatus?.connected}
-        <!-- User hasn't connected their SCM account -->
-        <div class="py-3 px-3 rounded-md" style="background-color: var(--ds-background-neutral);">
-          <div class="flex items-center gap-2 mb-2">
-            <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-            <Text size="sm" weight="medium">{t('scm.connectYourAccount', { provider: connectionStatus?.provider_name || 'Git' })}</Text>
-          </div>
-          <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
-            {t('scm.connectToCreate')}
-          </p>
-          <Button size="sm" variant="primary" onclick={startOAuthConnect}>
-            {t('scm.connect', { provider: connectionStatus?.provider_name || t('common.account') })}
-          </Button>
-        </div>
+        {@render connectPrompt()}
       {:else if links.length === 0}
         <p class="text-xs py-2" style="color: var(--ds-text-subtle);">{t('scm.noLinksYet')}</p>
       {:else}
+        {#if !connectionStatus?.connected}
+          {@render connectPrompt()}
+        {/if}
         {#if pullRequests.length > 0}
           <section class="space-y-1.5">
             <div class="flex items-center gap-2 px-1">
@@ -388,6 +379,21 @@
   {/if}
 </div>
 {/if}
+
+{#snippet connectPrompt()}
+  <div class="py-3 px-3 rounded-md" style="background-color: var(--ds-background-neutral);">
+    <div class="flex items-center gap-2 mb-2">
+      <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
+      <Text size="sm" weight="medium">{t('scm.connectYourAccount', { provider: connectionStatus?.provider_name || 'Git' })}</Text>
+    </div>
+    <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
+      {t('scm.connectToCreate')}
+    </p>
+    <Button size="sm" variant="primary" onclick={startOAuthConnect}>
+      {t('scm.connect', { provider: connectionStatus?.provider_name || t('common.account') })}
+    </Button>
+  </div>
+{/snippet}
 
 {#snippet linkRow(link)}
   {@const LinkIcon = getLinkIcon(link.link_type)}

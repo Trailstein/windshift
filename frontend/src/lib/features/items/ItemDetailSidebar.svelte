@@ -721,7 +721,7 @@
         </button>
         {#if approvalsExpanded}
           <div class="mt-2 px-1">
-            {#key `${item.id}:${item.status_id ?? ''}`}
+            {#key item}
               <ApprovalsTimeline
                 itemId={item.id}
                 canCancel={canEdit}

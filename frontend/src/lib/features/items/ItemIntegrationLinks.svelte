@@ -189,6 +189,9 @@
       {:else if error}
         <p class="text-xs py-2" style="color: var(--ds-text-danger);">{error}</p>
       {:else if links.length > 0}
+        {#if !hasConnection && hasProviders}
+          {@render connectPrompt()}
+        {/if}
         {#each links as link}
           <div
             class="group flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors hover:bg-[var(--ds-background-neutral)]"
@@ -248,18 +251,7 @@
             {/if}
           </div>
         {/each}      {:else if !hasConnection && hasProviders}
-        <div class="py-3 px-3 rounded-md" style="background-color: var(--ds-background-neutral);">
-          <div class="flex items-center gap-2 mb-2">
-            <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-            <Text size="sm" weight="medium">{t('integrations.connectAccount')}</Text>
-          </div>
-          <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
-            {t('integrations.connectToLink')}
-          </p>
-          <Button size="sm" variant="primary" onclick={connectIntegration}>
-            {t('integrations.connect')}
-          </Button>
-        </div>
+        {@render connectPrompt()}
       {:else}
         <p class="text-xs py-2" style="color: var(--ds-text-subtle);">{t('integrations.noLinksYet')}</p>
       {/if}
@@ -267,3 +259,18 @@
   {/if}
 </div>
 {/if}
+
+{#snippet connectPrompt()}
+  <div class="py-3 px-3 rounded-md mb-2" style="background-color: var(--ds-background-neutral);">
+    <div class="flex items-center gap-2 mb-2">
+      <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
+      <Text size="sm" weight="medium">{t('integrations.connectAccount')}</Text>
+    </div>
+    <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
+      {t('integrations.connectToLink')}
+    </p>
+    <Button size="sm" variant="primary" onclick={connectIntegration}>
+      {t('integrations.connect')}
+    </Button>
+  </div>
+{/snippet}
