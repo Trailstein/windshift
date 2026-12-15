@@ -10,6 +10,7 @@ import (
 
 	"windshift/internal/database"
 	"windshift/internal/integrations/docmost"
+	"windshift/internal/models"
 	"windshift/internal/repository"
 )
 
@@ -243,29 +244,35 @@ func (s *KnowledgeRetrievalService) searchPages(in SearchInput) ([]KnowledgeResu
 		return nil, nil
 	}
 
-	// Re-check permission per result. The permission evaluator is cheap
-	// for the open-page case (which is what the workspace-tree default
-	// produces) and prevents content from a restricted page surfacing
-	// through search even if a hostile query somehow matched a hidden
-	// chunk.
-	out := make([]KnowledgeResult, 0, len(hits))
-	cache := make(map[int]bool, len(hits))
+	pageIDs := make([]int, 0, len(hits))
+	seenPageIDs := make(map[int]bool, len(hits))
 	for _, hit := range hits {
-		can, ok := cache[hit.PageID]
-		if !ok {
-			c, err := s.pageAuth.Can(in.UserID, in.WorkspaceID, hit.PageID, PageOpView)
-			if err != nil {
-				return nil, fmt.Errorf("permission check for page %d: %w", hit.PageID, err)
-			}
-			can = c
-			cache[hit.PageID] = c
+		if !seenPageIDs[hit.PageID] {
+			seenPageIDs[hit.PageID] = true
+			pageIDs = append(pageIDs, hit.PageID)
 		}
-		if !can {
+	}
+	pages, err := s.pages.GetMetaByIDs(pageIDs)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.pageAuth.ListVisiblePageIDsForPages(in.UserID, in.WorkspaceID, pageIDs, pages)
+	if err != nil {
+		return nil, fmt.Errorf("permission check for search pages: %w", err)
+	}
+	pagesByID := make(map[int]models.Page, len(pages))
+	for _, page := range pages {
+		pagesByID[page.ID] = page
+	}
+
+	out := make([]KnowledgeResult, 0, len(hits))
+	for _, hit := range hits {
+		if !visible[hit.PageID] {
 			continue
 		}
-		page, err := s.pages.GetByID(hit.PageID)
-		if err != nil {
-			return nil, err
+		page, ok := pagesByID[hit.PageID]
+		if !ok {
+			continue
 		}
 		out = append(out, KnowledgeResult{
 			Source:      KnowledgeSourcePage,

@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(user_id);
+-- CURRENT_TIMESTAMP omits the UTC suffix used by bound Go times.
+CREATE INDEX IF NOT EXISTS idx_notifications_user_timestamp_id
+    ON notifications(user_id, replace(timestamp, '+00:00', '') DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_timestamp ON notifications(timestamp);
 CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(read);
 CREATE INDEX IF NOT EXISTS idx_notifications_sent_at ON notifications(sent_at);

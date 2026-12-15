@@ -2178,6 +2178,7 @@ func (s *Server) initialize() error {
 		TicketImport:                 services.NewTicketImportService(s.db, permService, importScratch),
 		JiraCSV:                      jiracsv.New(s.db, importScratch, workspaceAppService, itemHandler.ItemCreationService()),
 		OperatorControls:             services.NewOperatorControlsService(s.db, attachmentStorage),
+		Notifications:                notificationHandler,
 		Diagnostics:                  diagnosticsHandler,
 		SessionMiddleware:            authMiddleware.OptionalAuth,
 		SearchAllowed:                s.searchLimiter.AllowRequest,

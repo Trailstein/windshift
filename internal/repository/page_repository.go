@@ -233,6 +233,50 @@ func (r *PageRepository) GetByIDs(ids []int) ([]models.Page, error) {
 	return out, rows.Err()
 }
 
+// GetMetaByIDs loads multiple pages without their body fields in a single
+// query. Missing ids are absent from the result; callers that need a specific
+// order should sort by id themselves.
+func (r *PageRepository) GetMetaByIDs(ids []int) ([]models.Page, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(ids))
+	placeholders := make([]string, len(ids))
+	for i, id := range ids {
+		args[i] = id
+		placeholders[i] = "?"
+	}
+	rows, err := r.db.Query("SELECT "+pageTreeColumns+" FROM pages WHERE id IN ("+strings.Join(placeholders, ", ")+")", args...)
+	if err != nil {
+		return nil, fmt.Errorf("get page metadata by ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]models.Page, 0, len(ids))
+	for rows.Next() {
+		page, scanErr := scanPageMeta(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan page metadata: %w", scanErr)
+		}
+		out = append(out, *page)
+	}
+	return out, rows.Err()
+}
+
+// GetMetaByID loads page metadata without body fields. Used by visibility
+// checks that only need workspace, archive, path, and inheritance state.
+func (r *PageRepository) GetMetaByID(id int) (*models.Page, error) {
+	row := r.db.QueryRow("SELECT "+pageTreeColumns+" FROM pages WHERE id = ?", id)
+	page, err := scanPageMeta(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get page metadata %d: %w", id, err)
+	}
+	return page, nil
+}
+
 // GetByIDTx loads a single page within a transaction.
 func (r *PageRepository) GetByIDTx(tx database.Tx, id int) (*models.Page, error) {
 	return r.getByIDTx(tx, id, false)

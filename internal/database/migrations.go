@@ -4883,6 +4883,19 @@ END $$;
 			SET view_settings = jsonb_set(view_settings, '{enabled_views}', (view_settings->'enabled_views') || '["tests"]'::jsonb)
 			WHERE ` + pgMissingTestsSection,
 	},
+	{
+		Version:       "20261215_notification_inbox_utc_timeline_index",
+		Name:          "Index the notification inbox keyset timeline",
+		CheckSQLite:   `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_notifications_user_timestamp_id' AND sql LIKE '%replace(timestamp,%'`,
+		CheckPostgres: pgIndexCheck("idx_notifications_user_timestamp_id"),
+		SQLite: `DROP INDEX IF EXISTS idx_notifications_user_timestamp_id;
+			CREATE INDEX idx_notifications_user_timestamp_id
+				ON notifications(user_id, replace(timestamp, '+00:00', '') DESC, id DESC);`,
+		Postgres: `
+			CREATE INDEX IF NOT EXISTS idx_notifications_user_timestamp_id
+				ON notifications(user_id, timestamp DESC, id DESC);
+		`,
+	},
 }
 
 // Overrides containing only obsolete IDs inherit defaults. Adding "tests"

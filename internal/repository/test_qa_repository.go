@@ -135,31 +135,81 @@ func (r *TestQARepository) CriterionItems(workspaceID, itemID int) ([]TestCriter
 	return items, rows.Err()
 }
 
-const criterionCaseWhere = ` FROM test_cases tc WHERE tc.workspace_id = ? AND tc.status <> 'inactive'
-	AND EXISTS (SELECT 1 FROM item_links il JOIN link_types lt ON lt.id = il.link_type_id
-	WHERE lt.builtin_key = 'tests' AND (
-	(il.source_type = 'item' AND il.source_id = ? AND il.target_type = 'test_case' AND il.target_id = tc.id) OR
-	(il.target_type = 'item' AND il.target_id = ? AND il.source_type = 'test_case' AND il.source_id = tc.id)))`
-
-func (r *TestQARepository) FillCriterionCases(workspaceID int, item *TestCriterionCoverage) error {
-	if err := r.db.QueryRow("SELECT COUNT(*)"+criterionCaseWhere, workspaceID, item.ItemID, item.ItemID).Scan(&item.TotalTestCases); err != nil {
-		return err
+// FillCriterionCasesBatch loads linked test cases for many items in one
+// query. Both link directions of the built-in tests type are unioned and
+// deduplicated before inactive or foreign cases are filtered out.
+func (r *TestQARepository) FillCriterionCasesBatch(workspaceID int, items []*TestCriterionCoverage) error {
+	if len(items) == 0 {
+		return nil
 	}
-	item.Covered = item.TotalTestCases > 0
-	item.TestCases = []TestCoverageCase{}
-	rows, err := r.db.Query("SELECT tc.id, tc.title, tc.status"+criterionCaseWhere+" ORDER BY tc.id LIMIT 50", workspaceID, item.ItemID, item.ItemID)
+	byID := make(map[int][]*TestCriterionCoverage, len(items))
+	ids := make([]int, 0, len(items))
+	for _, item := range items {
+		item.TotalTestCases = 0
+		item.Covered = false
+		item.TestCases = []TestCoverageCase{}
+		if len(byID[item.ItemID]) == 0 {
+			ids = append(ids, item.ItemID)
+		}
+		byID[item.ItemID] = append(byID[item.ItemID], item)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	clause, idArgs := inPlaceholders(ids)
+	args := make([]any, 0, len(idArgs)*2+1)
+	args = append(args, idArgs...)
+	args = append(args, idArgs...)
+	args = append(args, workspaceID)
+	rows, err := r.db.Query(`
+		WITH linked AS (
+			SELECT il.source_id AS item_id, il.target_id AS test_case_id
+			FROM item_links il
+			JOIN link_types lt ON lt.id = il.link_type_id
+			WHERE lt.builtin_key = 'tests'
+			  AND il.source_type = 'item' AND il.target_type = 'test_case'
+			  AND il.source_id IN (`+clause+`)
+			UNION
+			SELECT il.target_id AS item_id, il.source_id AS test_case_id
+			FROM item_links il
+			JOIN link_types lt ON lt.id = il.link_type_id
+			WHERE lt.builtin_key = 'tests'
+			  AND il.target_type = 'item' AND il.source_type = 'test_case'
+			  AND il.target_id IN (`+clause+`)
+		), ranked AS (
+			SELECT l.item_id, tc.id, tc.title, tc.status,
+			       COUNT(*) OVER (PARTITION BY l.item_id) AS total,
+			       ROW_NUMBER() OVER (PARTITION BY l.item_id ORDER BY tc.id) AS rn
+			FROM linked l
+			JOIN test_cases tc ON tc.id = l.test_case_id
+			WHERE tc.workspace_id = ? AND tc.status <> 'inactive'
+		)
+		SELECT item_id, id, title, status, total
+		FROM ranked
+		WHERE rn <= 50
+		ORDER BY item_id, rn
+	`, args...)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
+		var itemID, total int
 		var tc TestCoverageCase
-		if err := rows.Scan(&tc.ID, &tc.Title, &tc.Status); err != nil {
+		if err := rows.Scan(&itemID, &tc.ID, &tc.Title, &tc.Status, &total); err != nil {
 			return err
 		}
-		item.TestCases = append(item.TestCases, tc)
+		for _, item := range byID[itemID] {
+			item.TotalTestCases = total
+			item.Covered = total > 0
+			item.TestCases = append(item.TestCases, tc)
+		}
 	}
 	return rows.Err()
+}
+
+func (r *TestQARepository) FillCriterionCases(workspaceID int, item *TestCriterionCoverage) error {
+	return r.FillCriterionCasesBatch(workspaceID, []*TestCriterionCoverage{item})
 }
 
 type TestEffectivenessFilter struct {

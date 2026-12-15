@@ -31179,6 +31179,159 @@
         ],
         "type": "object"
       },
+      "GetNotificationsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "description": "The has more value.",
+                "type": "boolean"
+              },
+              "next_cursor": {
+                "description": "The next cursor value.",
+                "type": "string"
+              },
+              "notifications": {
+                "description": "The notifications value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "action_url": {
+                      "description": "The action url value.",
+                      "type": "string"
+                    },
+                    "authorization_scope": {
+                      "description": "The authorization scope value.",
+                      "type": "string"
+                    },
+                    "avatar": {
+                      "description": "The avatar value.",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "description": "The created at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "The id value.",
+                      "type": "integer"
+                    },
+                    "item_id": {
+                      "description": "The item id value.",
+                      "nullable": true,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "description": "The message value.",
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "description": "The metadata value.",
+                      "type": "string"
+                    },
+                    "read": {
+                      "description": "The read value.",
+                      "type": "boolean"
+                    },
+                    "referenced_entity_id": {
+                      "description": "The referenced entity id value.",
+                      "nullable": true,
+                      "type": "integer"
+                    },
+                    "referenced_entity_type": {
+                      "description": "The referenced entity type value.",
+                      "type": "string"
+                    },
+                    "referenced_workspace_id": {
+                      "description": "The referenced workspace id value.",
+                      "nullable": true,
+                      "type": "integer"
+                    },
+                    "referenced_workspace_permission": {
+                      "description": "The referenced workspace permission value.",
+                      "type": "string"
+                    },
+                    "seen_at": {
+                      "description": "The seen at value.",
+                      "format": "date-time",
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "sent_at": {
+                      "description": "The sent at value.",
+                      "format": "date-time",
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "source_id": {
+                      "description": "The source id value.",
+                      "nullable": true,
+                      "type": "integer"
+                    },
+                    "source_type": {
+                      "description": "The source type value.",
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "description": "The timestamp value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "The title value.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "The type value.",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "description": "The updated at value.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "user_id": {
+                      "description": "The user id value.",
+                      "type": "integer"
+                    },
+                    "workspace_id": {
+                      "description": "The workspace id value.",
+                      "nullable": true,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "authorization_scope",
+                    "created_at",
+                    "id",
+                    "message",
+                    "read",
+                    "timestamp",
+                    "title",
+                    "type",
+                    "updated_at",
+                    "user_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "has_more",
+              "notifications"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "GetOpenapi.jsonResult": {
         "additionalProperties": {
           "description": "Arbitrary JSON extension value."
@@ -113549,6 +113702,16 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "Expands fields for active types on the returned page.",
+            "in": "query",
+            "name": "include_fields",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -128015,6 +128178,74 @@
         ],
         "x-required-scopes": [
           "milestones:read"
+        ]
+      }
+    },
+    "/notifications": {
+      "get": {
+        "description": "Returns one page of the authenticated caller's current notification inbox in descending timestamp and ID order. Continue with the opaque cursor returned for the preceding page. User, retention and visibility checks are applied to every page; has_more is determined from the next visible row.",
+        "operationId": "getNotifications",
+        "parameters": [
+          {
+            "description": "Opaque continuation cursor returned by the preceding response.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of notifications to return.",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetNotificationsResult"
+                }
+              }
+            },
+            "description": "List notifications response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AuthenticationError"
+          },
+          "403": {
+            "$ref": "#/components/responses/PermissionError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "List notifications",
+        "tags": [
+          "People"
+        ],
+        "x-required-scopes": [
+          "notifications:read"
         ]
       }
     },

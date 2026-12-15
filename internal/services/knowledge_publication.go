@@ -98,19 +98,25 @@ func (s *KnowledgePublicationService) PagePublication(page *models.Page) (publis
 	if err != nil {
 		return false, nil, err
 	}
+	rootIDs := make([]int, 0, len(sources))
+	for _, src := range sources {
+		if src.RootPageID != nil {
+			rootIDs = append(rootIDs, *src.RootPageID)
+		}
+	}
+	roots, err := s.livePublishedRoots(page.WorkspaceID, rootIDs)
+	if err != nil {
+		return false, nil, err
+	}
+	rootsByID := make(map[int]*models.Page, len(roots))
+	for _, root := range roots {
+		rootsByID[root.ID] = root
+	}
 	viewable := false
 	var portalTitles []string
 	seenPortals := map[int]bool{}
 	for _, src := range sources {
-		inScope := false
-		if src.RootPageID == nil {
-			inScope = true
-		} else {
-			inScope, err = s.pageInSubtree(page, *src.RootPageID)
-			if err != nil {
-				return false, nil, err
-			}
-		}
+		inScope := src.RootPageID == nil || pageInRootSubtree(page, rootsByID[*src.RootPageID])
 		if !inScope {
 			continue
 		}
@@ -123,42 +129,31 @@ func (s *KnowledgePublicationService) PagePublication(page *models.Page) (publis
 	return viewable, portalTitles, nil
 }
 
-// pageInSubtree reports whether page is the root itself or one of its
-// descendants. The root must exist unarchived in the page's workspace — an
-// archived root means the wiring no longer publishes anything (archive
-// cascades to descendants, so live descendants imply a live root anyway).
-func (s *KnowledgePublicationService) pageInSubtree(page *models.Page, rootPageID int) (bool, error) {
-	if page.ID == rootPageID {
-		return page.ArchivedAt == nil, nil
-	}
-	root, err := s.pages.GetByID(rootPageID)
-	if err != nil {
-		if err == repository.ErrNotFound {
-			return false, nil
-		}
-		return false, err
-	}
-	if root.WorkspaceID != page.WorkspaceID || root.ArchivedAt != nil {
-		return false, nil
-	}
-	prefix := root.Path + strconv.Itoa(root.ID) + "/"
-	return strings.HasPrefix(page.Path, prefix), nil
-}
-
 // livePublishedRoots resolves the wired root pages that still publish content:
 // the root must exist, be unarchived, and live in the wired workspace. Shared
 // by search and browse so both evaluate the same publication scope.
 func (s *KnowledgePublicationService) livePublishedRoots(workspaceID int, rootIDs []int) ([]*models.Page, error) {
+	if len(rootIDs) == 0 {
+		return nil, nil
+	}
+	pages, err := s.pages.GetMetaByIDs(rootIDs)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int]*models.Page, len(pages))
+	for i := range pages {
+		page := pages[i]
+		byID[page.ID] = &page
+	}
 	roots := make([]*models.Page, 0, len(rootIDs))
+	seen := make(map[int]bool, len(rootIDs))
 	for _, rootID := range rootIDs {
-		root, err := s.pages.GetByID(rootID)
-		if err == repository.ErrNotFound {
+		if seen[rootID] {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		if root.ArchivedAt != nil || root.WorkspaceID != workspaceID {
+		seen[rootID] = true
+		root := byID[rootID]
+		if root == nil || root.ArchivedAt != nil || root.WorkspaceID != workspaceID {
 			continue
 		}
 		roots = append(roots, root)
@@ -166,8 +161,24 @@ func (s *KnowledgePublicationService) livePublishedRoots(workspaceID int, rootID
 	return roots, nil
 }
 
+// pageInRootSubtree reports whether page is root itself or a descendant of a
+// live root row already loaded by livePublishedRoots.
+func pageInRootSubtree(page, root *models.Page) bool {
+	if root == nil || page == nil {
+		return false
+	}
+	if page.ID == root.ID {
+		return root.ArchivedAt == nil
+	}
+	if root.ArchivedAt != nil || page.WorkspaceID != root.WorkspaceID {
+		return false
+	}
+	prefix := root.Path + strconv.Itoa(root.ID) + "/"
+	return strings.HasPrefix(page.Path, prefix)
+}
+
 // pageInAnySubtree reports whether the page is one of the roots or a descendant
-// of one, using the same path-prefix rule as pageInSubtree.
+// of one, using the same path-prefix rule as pageInRootSubtree.
 func pageInAnySubtree(page *models.Page, roots []*models.Page) bool {
 	for _, root := range roots {
 		if page.ID == root.ID {
@@ -235,18 +246,30 @@ func (s *KnowledgePublicationService) SearchPublishedPagesForPortal(config model
 	collected := make([]PublishedPageHit, 0, rawLimit)
 	seen := map[int]bool{}
 	appendHits := func(hits []repository.PageChunkSearchResult, workspaceID int, include func(page *models.Page) bool) error {
+		pageIDs := make([]int, 0, len(hits))
+		seenBatch := make(map[int]bool, len(hits))
+		for _, hit := range hits {
+			if seen[hit.PageID] || seenBatch[hit.PageID] {
+				continue
+			}
+			seenBatch[hit.PageID] = true
+			pageIDs = append(pageIDs, hit.PageID)
+		}
+		pages, err := s.pages.GetMetaByIDs(pageIDs)
+		if err != nil {
+			return err
+		}
+		pagesByID := make(map[int]*models.Page, len(pages))
+		for i := range pages {
+			page := pages[i]
+			pagesByID[page.ID] = &page
+		}
 		for _, hit := range hits {
 			if seen[hit.PageID] {
 				continue
 			}
-			page, err := s.pages.GetByID(hit.PageID)
-			if err != nil {
-				if err == repository.ErrNotFound {
-					continue
-				}
-				return err
-			}
-			if page.ArchivedAt != nil || page.WorkspaceID != workspaceID || !include(page) {
+			page := pagesByID[hit.PageID]
+			if page == nil || page.ArchivedAt != nil || page.WorkspaceID != workspaceID || !include(page) {
 				continue
 			}
 			seen[hit.PageID] = true
@@ -378,6 +401,20 @@ func (s *KnowledgePublicationService) PublishedPageForPortal(config models.Chann
 	if page.ArchivedAt != nil {
 		return nil, repository.ErrNotFound
 	}
+	rootIDs := make([]int, 0, len(config.KnowledgeBasePageSources))
+	for _, src := range config.KnowledgeBasePageSources {
+		if src.WorkspaceID == page.WorkspaceID && src.RootPageID != nil {
+			rootIDs = append(rootIDs, *src.RootPageID)
+		}
+	}
+	roots, err := s.livePublishedRoots(page.WorkspaceID, rootIDs)
+	if err != nil {
+		return nil, err
+	}
+	rootsByID := make(map[int]*models.Page, len(roots))
+	for _, root := range roots {
+		rootsByID[root.ID] = root
+	}
 	for _, src := range config.KnowledgeBasePageSources {
 		if src.WorkspaceID != page.WorkspaceID {
 			continue
@@ -385,11 +422,7 @@ func (s *KnowledgePublicationService) PublishedPageForPortal(config models.Chann
 		if src.RootPageID == nil {
 			return page, nil
 		}
-		inSubtree, err := s.pageInSubtree(page, *src.RootPageID)
-		if err != nil {
-			return nil, err
-		}
-		if inSubtree {
+		if pageInRootSubtree(page, rootsByID[*src.RootPageID]) {
 			return page, nil
 		}
 	}

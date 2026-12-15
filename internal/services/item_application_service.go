@@ -2020,6 +2020,7 @@ func (s *ItemApplicationService) History(ctx context.Context, userID, itemID int
 		// status, or user id across rows, and each miss is a database round trip.
 		names: map[string]string{},
 	}
+	s.prefetchHistoryReferences(history, resolution)
 	for i := range history {
 		s.resolveHistory(&history[i], resolution)
 	}
@@ -2422,6 +2423,56 @@ func (s *ItemApplicationService) allowedProjectIDs(userID int) map[int]struct{} 
 	return allowed
 }
 
+func (s *ItemApplicationService) prefetchHistoryReferences(history []models.ItemHistory, res *historyResolution) {
+	userIDs := make([]int, 0)
+	milestoneIDs := make([]int, 0)
+	addUser := func(raw string) {
+		if id, err := strconv.Atoi(raw); err == nil {
+			userIDs = append(userIDs, id)
+		}
+	}
+	addMilestone := func(raw string) {
+		if id, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+			milestoneIDs = append(milestoneIDs, id)
+		}
+	}
+	collect := func(field string, value *string) {
+		if value == nil || *value == "" {
+			return
+		}
+		switch field {
+		case "assignee_id", "creator_id", "reporter_id":
+			addUser(*value)
+		case "milestone_id":
+			addMilestone(*value)
+		case "milestones":
+			for _, part := range strings.Split(*value, ",") {
+				addMilestone(part)
+			}
+		}
+	}
+	for i := range history {
+		collect(history[i].FieldName, history[i].OldValue)
+		collect(history[i].FieldName, history[i].NewValue)
+	}
+	res.userNames = s.resolver.ResolveUserNamesExact(userIDs)
+	res.milestoneNames = s.resolver.ResolveMilestoneNames(milestoneIDs)
+}
+
+func (s *ItemApplicationService) historyUserName(res *historyResolution, id int) string {
+	if res.userNames != nil {
+		return res.userNames[id]
+	}
+	return s.resolver.ResolveUserName(id)
+}
+
+func (s *ItemApplicationService) historyMilestoneName(res *historyResolution, id int) string {
+	if res.milestoneNames != nil {
+		return res.milestoneNames[id]
+	}
+	return s.resolver.ResolveMilestoneName(id)
+}
+
 func (s *ItemApplicationService) resolveHistory(entry *models.ItemHistory, res *historyResolution) {
 	if name := s.resolveHistoryFieldName(entry.FieldName, res); name != "" {
 		entry.ResolvedFieldName = &name
@@ -2463,7 +2514,7 @@ func (s *ItemApplicationService) resolveHistoryValueUncached(field, value string
 		names := make([]string, 0)
 		for _, part := range strings.Split(value, ",") {
 			if id, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
-				if name := s.resolver.ResolveMilestoneName(id); name != "" {
+				if name := s.historyMilestoneName(res, id); name != "" {
 					names = append(names, name)
 				}
 			}
@@ -2482,7 +2533,7 @@ func (s *ItemApplicationService) resolveHistoryValueUncached(field, value string
 	}
 	switch field {
 	case "assignee_id", "creator_id", "reporter_id":
-		return s.resolver.ResolveUserName(id)
+		return s.historyUserName(res, id)
 	case "creator_portal_customer_id":
 		return s.resolver.ResolvePortalCustomerName(id)
 	case "workspace_id":
@@ -2508,7 +2559,7 @@ func (s *ItemApplicationService) resolveHistoryValueUncached(field, value string
 		}
 		return s.resolver.ResolveProjectName(id)
 	case "milestone_id":
-		return s.resolver.ResolveMilestoneName(id)
+		return s.historyMilestoneName(res, id)
 	case "item_type_id":
 		return s.resolver.ResolveItemTypeName(id)
 	case "iteration_id":
