@@ -1,4 +1,4 @@
-import { del, get, post, put } from './core.js';
+import { del, fetchV2Data, get, post, put } from './core.js';
 
 export const ai = {
   status: () => get('/ai/status'),
@@ -111,9 +111,17 @@ export const runnerPools = {
     get(`/workspaces/${workspaceId}/agent-runner-pools/${poolId}/instances`),
 };
 
-// actionCredentials: workspace-aware credential store referenced by HTTP
-// capabilities. The plaintext secret travels only on create/rotate; every
-// response is the sanitized DTO (has_secret + prefix; no ciphertext).
+export function workspaceHTTPClients(workspaceId) {
+  const path = `/workspaces/${workspaceId}/http-capabilities`;
+  return {
+    getAll: () => fetchV2Data(path),
+    create: (data) => fetchV2Data(path, { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) =>
+      fetchV2Data(`${path}/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    delete: (id) => fetchV2Data(`${path}/${id}`, { method: 'DELETE' }),
+  };
+}
+
 export const actionCredentials = {
   // Admin view — system-admin only. The create/update body chooses scope via
   // applies_to_all_workspaces + workspace_ids; the list returns every row.

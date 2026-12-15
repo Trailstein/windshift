@@ -16,6 +16,40 @@ import (
 )
 
 func registerActionRoutes(builder *routeBuilder, actions actionApplication) {
+	const clients = "/workspaces/{workspace_id}/http-capabilities"
+	builder.SessionRead(clients, func(r *http.Request) ([]*models.ActionCapability, error) {
+		user, workspaceID, _, err := actionTarget(r, false)
+		if err != nil {
+			return nil, err
+		}
+		result, err := actions.ListHTTPClients(user.ID, workspaceID)
+		return result, actionError(err)
+	})
+	builder.SessionJSON(http.MethodPost, clients, http.StatusCreated, false, saveHTTPClient(actions))
+	builder.SessionRead(clients+"/{capability_id}", func(r *http.Request) (*models.ActionCapability, error) {
+		user, workspaceID, _, err := actionTarget(r, false)
+		if err != nil {
+			return nil, err
+		}
+		id, err := pathID(r, "capability_id")
+		if err != nil {
+			return nil, err
+		}
+		result, err := actions.GetHTTPClient(user.ID, workspaceID, id)
+		return result, actionError(err)
+	})
+	builder.SessionJSON(http.MethodPut, clients+"/{capability_id}", http.StatusOK, false, saveHTTPClient(actions))
+	builder.SessionCommand(http.MethodDelete, clients+"/{capability_id}", func(r *http.Request) error {
+		user, workspaceID, _, err := actionTarget(r, false)
+		if err != nil {
+			return err
+		}
+		id, err := pathID(r, "capability_id")
+		if err != nil {
+			return err
+		}
+		return actionError(actions.DeleteHTTPClient(user.ID, workspaceID, id, auditActor(r, user)))
+	})
 	builder.Read("/action-templates", AuthAuthenticated, []string{"actions:read"}, listActionTemplates(actions))
 	builder.RawDocumentOptional[applyActionTemplateRequest, *services.ApplyToWorkspaceResult](
 		http.MethodPost, "/workspaces/{workspace_id}/action-templates/{template_key}/apply", http.StatusCreated,
@@ -32,6 +66,24 @@ func registerActionRoutes(builder *routeBuilder, actions actionApplication) {
 	builder.Page("/workspaces/{workspace_id}/actions/{action_id}/logs", AuthAuthenticated, []string{"actions:read"}, actionLogs(actions))
 	builder.Page("/workspaces/{workspace_id}/actions/{action_id}/revisions", AuthAuthenticated, []string{"actions:read"}, actionRevisions(actions))
 	builder.Read("/workspaces/{workspace_id}/actions/{action_id}/revisions/{revision_id}", AuthAuthenticated, []string{"actions:read"}, actionRevision(actions))
+}
+
+func saveHTTPClient(actions actionApplication) jsonOperation[services.WorkspaceHTTPClientInput, *models.ActionCapability] {
+	return func(r *http.Request, input services.WorkspaceHTTPClientInput) (*models.ActionCapability, error) {
+		user, workspaceID, _, err := actionTarget(r, false)
+		if err != nil {
+			return nil, err
+		}
+		var id int
+		if r.Method == http.MethodPut {
+			id, err = pathID(r, "capability_id")
+			if err != nil {
+				return nil, err
+			}
+		}
+		result, err := actions.SaveHTTPClient(user.ID, workspaceID, id, auditActor(r, user), input)
+		return result, actionError(err)
+	}
 }
 
 func listActionTemplates(actions actionApplication) readOperation[[]services.ActionTemplateSummary] {

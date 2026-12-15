@@ -9,42 +9,48 @@
   import Server from '@lucide/svelte/icons/server';
   import { useEventListener } from 'runed';
   import { t } from '../stores/i18n.svelte.js';
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
 
-  const VALID_TABS = new Set(['capabilities', 'credentials', 'runners']);
+  let { workspaceId = null } = $props();
+  const capabilitiesTab = $derived(workspaceId ? 'http-capabilities' : 'capabilities');
+  const canManageClients = $derived(!workspaceId || workspacePermissions.canManageHTTPClients(workspaceId));
+  let initialCredential = $state(null);
+  const credentialsTab = $derived({ id: 'credentials', label: t('settings.adminOperations.tabs.credentials'), icon: KeyRound, testid: 'action-credentials-tab' });
+  const clientsTab = $derived({ id: capabilitiesTab, label: t(workspaceId ? 'settings.adminOperations.tabs.httpCapabilities' : 'settings.adminOperations.tabs.capabilities'), icon: Bolt, testid: 'action-capabilities-tab' });
 
-  let activeTab = $state('capabilities');
-
-  const tabs = $derived([
-    { id: 'capabilities', label: t('settings.adminOperations.tabs.capabilities'), icon: Bolt },
-    { id: 'credentials', label: t('settings.adminOperations.tabs.credentials'), icon: KeyRound },
+  const tabs = $derived(workspaceId ? [credentialsTab, ...(canManageClients ? [clientsTab] : [])] : [
+    clientsTab, credentialsTab,
     { id: 'runners', label: t('settings.adminOperations.tabs.runnerPools'), icon: Server },
   ]);
 
   function tabFromRoute(route) {
     const requestedTab = route.query?.tab;
-    return VALID_TABS.has(requestedTab) ? requestedTab : 'capabilities';
+    return tabs.find((tab) => tab.id === requestedTab)?.id ?? tabs[0].id;
   }
 
   function setRouteTab(tab) {
-    if (!VALID_TABS.has(tab)) return;
-    updateQueryParams({ tab: tab === 'capabilities' ? null : tab });
+    if (!tabs.some((item) => item.id === tab)) return;
+    updateQueryParams({ tab: tab === tabs[0].id ? null : tab }, { push: true });
   }
 
-  $effect(() => {
-    activeTab = tabFromRoute($currentRoute);
-  });
+  const activeTab = $derived(tabFromRoute($currentRoute));
+
+  function createClient(credential) {
+    initialCredential = credential;
+    setRouteTab(capabilitiesTab);
+  }
 
   useEventListener(() => window, 'action-capabilities-tab-switch', (/** @type {CustomEvent<{tab?: string}>} */ event) => {
-    setRouteTab(event.detail?.tab);
+    if (!workspaceId) setRouteTab(event.detail?.tab);
   });
 </script>
 
 <div class="space-y-4">
-  <Tabs {tabs} bind:activeTab onTabChange={({ tab }) => setRouteTab(tab)}>
-    {#if activeTab === 'capabilities'}
-      <CapabilityManager />
+  <Tabs {tabs} {activeTab} onTabChange={({ tab }) => setRouteTab(tab)}>
+    {#if activeTab === capabilitiesTab && canManageClients}
+      <CapabilityManager {workspaceId} {initialCredential} onConsumed={() => (initialCredential = null)} />
     {:else if activeTab === 'credentials'}
-      <ActionCredentialManager />
+      <ActionCredentialManager {workspaceId} onCreateClient={canManageClients ? createClient : null} />
     {:else if activeTab === 'runners'}
       <RunnerPoolManager />
     {/if}

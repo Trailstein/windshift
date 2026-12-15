@@ -1573,11 +1573,12 @@ const (
 
 // ActionCapability represents an admin-provisioned resource that action nodes can reference.
 type ActionCapability struct {
-	ID             int            `json:"id"`
-	Name           string         `json:"name"`
-	CapabilityType CapabilityType `json:"capability_type"`
-	Config         string         `json:"config"` // JSON, type-specific configuration
-	IsEnabled      bool           `json:"is_enabled"`
+	OwnerWorkspaceID *int           `json:"owner_workspace_id,omitempty"`
+	ID               int            `json:"id"`
+	Name             string         `json:"name"`
+	CapabilityType   CapabilityType `json:"capability_type"`
+	Config           string         `json:"config"` // JSON, type-specific configuration
+	IsEnabled        bool           `json:"is_enabled"`
 	// AppliesToAllWorkspaces gates whether every workspace's actions can
 	// reference this capability. When false, only workspaces listed in
 	// WorkspaceIDs (the action_capability_workspaces join table) may use it.

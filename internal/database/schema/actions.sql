@@ -150,6 +150,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_action_execution_logs_durable_target
 
 -- Action capabilities: admin-provisioned resources that action nodes can reference
 CREATE TABLE IF NOT EXISTS action_capabilities (
+	owner_workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	capability_type TEXT NOT NULL,  -- 'docker_environment', 'http_client', 'llm_connection'
@@ -188,6 +189,7 @@ CREATE INDEX IF NOT EXISTS idx_action_capability_workspaces_workspace ON action_
 -- action_credential_workspaces join table. The secret is never returned to
 -- clients; the API exposes only metadata (name, type, prefix, has_secret).
 CREATE TABLE IF NOT EXISTS action_credentials (
+	owner_workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	credential_type TEXT NOT NULL,   -- bearer_token, api_key, basic_auth, custom_header
@@ -217,5 +219,7 @@ CREATE TABLE IF NOT EXISTS action_credential_workspaces (
 CREATE INDEX IF NOT EXISTS idx_action_credential_workspaces_workspace ON action_credential_workspaces(workspace_id);
 
 -- migration: 0032_action_capabilities_applies_to_all_workspaces
+-- migration: 20261216_action_capability_owner
+-- migration: 20261216_action_credential_owner
 -- migration: 20261219_action_triggers
 -- migration: 20261219_action_execution_trigger_position

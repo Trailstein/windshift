@@ -70,7 +70,17 @@ func (s *ActionCredentialService) Create(req models.CreateActionCredentialReques
 	if isManagedCredentialMetadata(req.SecretMetadata) {
 		return nil, errors.New("managed credential metadata is reserved")
 	}
-	return s.create(req, createdBy)
+	return s.create(req, createdBy, nil)
+}
+
+func (s *ActionCredentialService) CreateForWorkspace(req models.CreateActionCredentialRequest, createdBy *int, workspaceID int) (*models.ActionCredential, error) {
+	if isManagedCredentialMetadata(req.SecretMetadata) {
+		return nil, errors.New("managed credential metadata is reserved")
+	}
+	all := false
+	req.AppliesToAllWorkspaces = &all
+	req.WorkspaceIDs = []int{workspaceID}
+	return s.create(req, createdBy, &workspaceID)
 }
 
 // CreateManaged creates a credential that only its owning provider service can
@@ -84,10 +94,10 @@ func (s *ActionCredentialService) CreateManaged(req models.CreateActionCredentia
 		return nil, err
 	}
 	req.SecretMetadata = string(metadata)
-	return s.create(req, createdBy)
+	return s.create(req, createdBy, nil)
 }
 
-func (s *ActionCredentialService) create(req models.CreateActionCredentialRequest, createdBy *int) (*models.ActionCredential, error) {
+func (s *ActionCredentialService) create(req models.CreateActionCredentialRequest, createdBy, owner *int) (*models.ActionCredential, error) {
 	if strings.TrimSpace(req.Name) == "" {
 		return nil, errors.New("name is required")
 	}
@@ -129,6 +139,7 @@ func (s *ActionCredentialService) create(req models.CreateActionCredentialReques
 	}
 
 	c := &models.ActionCredential{
+		OwnerWorkspaceID:       owner,
 		Name:                   req.Name,
 		CredentialType:         req.CredentialType,
 		AppliesToAllWorkspaces: appliesAll,
@@ -297,6 +308,9 @@ func (s *ActionCredentialService) updateMetadata(c *models.ActionCredential, req
 			nextWorkspaceIDs = nil
 		}
 		c.AppliesToAllWorkspaces = nextAppliesAll
+		if c.OwnerWorkspaceID != nil && (len(nextWorkspaceIDs) != 1 || nextWorkspaceIDs[0] != *c.OwnerWorkspaceID) {
+			return nil, errors.New("workspace-owned credentials cannot change scope")
+		}
 	}
 
 	if scopeTouched {
@@ -312,12 +326,22 @@ func (s *ActionCredentialService) updateMetadata(c *models.ActionCredential, req
 
 // Rotate re-encrypts the secret for an existing credential.
 func (s *ActionCredentialService) Rotate(id int, req models.RotateActionCredentialRequest) (*models.ActionCredential, error) {
+	return s.RotateForScope(id, req, 0)
+}
+
+func (s *ActionCredentialService) RotateForScope(id int, req models.RotateActionCredentialRequest, workspaceID int) (*models.ActionCredential, error) {
 	existing, err := s.repo.GetActionCredentialByID(id)
 	if err != nil {
 		return nil, err
 	}
 	if isManagedCredential(existing) {
 		return nil, repository.ErrNotFound
+	}
+	if workspaceID > 0 {
+		if existing.AppliesToAllWorkspaces || len(existing.WorkspaceIDs) != 1 || existing.WorkspaceIDs[0] != workspaceID {
+			return nil, repository.ErrNotFound
+		}
+		existing.OwnerWorkspaceID = &workspaceID
 	}
 	return s.rotate(existing, req)
 }
@@ -345,7 +369,7 @@ func (s *ActionCredentialService) rotate(existing *models.ActionCredential, req 
 		return nil, fmt.Errorf("encrypt credential: %w", err)
 	}
 	prefix := models.SecretPrefixFor(req.Secret)
-	if err := s.repo.RotateActionCredential(existing.ID, ciphertext, prefix); err != nil {
+	if err := s.repo.RotateActionCredential(existing.ID, ciphertext, prefix, existing.OwnerWorkspaceID); err != nil {
 		return nil, err
 	}
 	existing.EncryptedSecret = ciphertext
@@ -402,7 +426,10 @@ func (s *ActionCredentialService) Get(id int) (*models.ActionCredential, error) 
 // in-scope.
 func (s *ActionCredentialService) ListForWorkspace(workspaceID int) ([]*models.ActionCredential, error) {
 	credentials, err := s.repo.ListActionCredentialsForWorkspace(workspaceID)
-	return filterManagedCredentials(credentials), err
+	if err != nil {
+		return nil, err
+	}
+	return s.withUsage(filterManagedCredentials(credentials), workspaceID)
 }
 
 // ListGlobal returns credentials that apply to all workspaces.
@@ -414,7 +441,43 @@ func (s *ActionCredentialService) ListGlobal() ([]*models.ActionCredential, erro
 // ListAll returns every credential (system-admin view).
 func (s *ActionCredentialService) ListAll() ([]*models.ActionCredential, error) {
 	credentials, err := s.repo.ListAllActionCredentials()
-	return filterManagedCredentials(credentials), err
+	if err != nil {
+		return nil, err
+	}
+	return s.withUsage(filterManagedCredentials(credentials), 0)
+}
+
+func (s *ActionCredentialService) withUsage(credentials []*models.ActionCredential, workspaceID int) ([]*models.ActionCredential, error) {
+	if len(credentials) == 0 {
+		return credentials, nil
+	}
+	clients, err := s.repo.HTTPClientReferences(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int]*models.ActionCredential, len(credentials))
+	for _, cred := range credentials {
+		byID[cred.ID] = cred
+	}
+	for _, client := range clients {
+		var cfg models.HTTPClientConfig
+		if json.Unmarshal([]byte(client.Config), &cfg) != nil {
+			continue
+		}
+		refs := make(map[int]bool, len(cfg.SecretHeaderRefs)+1)
+		if cfg.Auth != nil {
+			refs[cfg.Auth.CredentialID] = true
+		}
+		for _, id := range cfg.SecretHeaderRefs {
+			refs[id] = true
+		}
+		for id := range refs {
+			if cred := byID[id]; cred != nil {
+				cred.UsedBy = append(cred.UsedBy, client.Name)
+			}
+		}
+	}
+	return credentials, nil
 }
 
 // Resolve loads a credential and returns the plaintext secret, but only if
@@ -424,13 +487,20 @@ func (s *ActionCredentialService) ListAll() ([]*models.ActionCredential, error) 
 //
 // The plaintext is returned in-band but must not be logged or returned in any
 // response body. Resolve is the only path that decrypts.
-func (s *ActionCredentialService) Resolve(_ context.Context, credentialID, workspaceID int) (string, *models.ActionCredential, error) {
+func (s *ActionCredentialService) Resolve(ctx context.Context, credentialID, workspaceID int) (string, *models.ActionCredential, error) {
+	return s.resolveHTTPSecret(ctx, credentialID, workspaceID, false)
+}
+
+func (s *ActionCredentialService) resolveHTTPSecret(_ context.Context, credentialID, workspaceID int, delegated bool) (string, *models.ActionCredential, error) {
 	c, err := s.repo.GetActionCredentialByID(credentialID)
 	if err != nil {
 		return "", nil, err
 	}
 	if isManagedCredential(c) {
 		return "", nil, ErrCredentialPurposeMismatch
+	}
+	if delegated && !workspaceOwnsSecret(c, workspaceID) {
+		return "", nil, ErrCredentialScopeMismatch
 	}
 	return s.resolve(c, workspaceID)
 }

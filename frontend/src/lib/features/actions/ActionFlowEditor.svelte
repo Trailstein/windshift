@@ -10,6 +10,9 @@
   import X from '@lucide/svelte/icons/x';
   import { toHotkeyString, getShortcutDisplay } from '../../utils/keyboardShortcuts.js';
   import { actionCapabilities } from '../../api/ai.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { workspaceSettingsRoute } from '../../navigation/workspaceNavigation.js';
+  import Button from '../../components/Button.svelte';
   import { agentBindings } from '../../api/agentBindings.js';
   import { actions } from '../../api/actions.js';
   import { milestones as milestonesApi } from '../../api/planning.js';
@@ -40,7 +43,7 @@
   import { actionFlowStore } from '../../stores/actionFlowStore.svelte.js';
   import { permissionStore } from '../../stores/permissions.svelte.js';
   import { agentRuns } from '../../stores/agentRuns.svelte.js';
-  import { infoToast } from '../../stores/toasts.svelte.js';
+  import { errorToast, infoToast } from '../../stores/toasts.svelte.js';
 
   let {
     action,
@@ -54,6 +57,19 @@
   const idleLookup = { items: [], state: 'idle' };
   let lookups = $state({});
   const lookup = (key) => lookups[key] ?? idleLookup;
+  let openedHTTPSettings = false;
+
+  async function refreshHTTPClients() {
+    if (!openedHTTPSettings) return;
+    openedHTTPSettings = false;
+    const workspaceId = action.workspace_id;
+    try {
+      const items = await actionCapabilities.getForWorkspace(workspaceId, 'http_client');
+      if (workspaceId === action?.workspace_id) lookups = { ...lookups, http_client: { items: items || [], state: 'ready' } };
+    } catch (err) {
+      errorToast(err.message || t('settings.actionCapabilities.loadFailed'));
+    }
+  }
   let milestones = $derived(lookup('milestones').items);
   let teams = $derived(lookup('teams').items);
   let linkTypes = $derived(lookup('linkTypes').items);
@@ -531,6 +547,8 @@
     });
   }
 </script>
+
+<svelte:window onfocus={refreshHTTPClients} />
 
 <BaseActionFlowEditor
   {action}
@@ -1291,6 +1309,13 @@
           onchange={(v) => store.updateNodeConfig(selectedNode.id, { capability_id: v ? parseInt(v) : undefined })}
           size="small"
         />
+        {#if workspacePermissions.canManageHTTPClients(action.workspace_id)}
+          <Button variant="link" size="small" dataTestid="action-manage-http-clients"
+            target="_blank" href={`${workspaceSettingsRoute(action.workspace_id, 'action-credentials')}?tab=http-capabilities`}
+            onclick={() => (openedHTTPSettings = true)}>
+            {t('settings.adminOperations.tabs.httpCapabilities')}
+          </Button>
+        {/if}
       </div>
       <div>
         <label for="config-http-method" class="block text-xs mb-1">{t('actions.config.httpMethod')}</label>

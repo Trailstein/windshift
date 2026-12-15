@@ -1,26 +1,10 @@
-<!--
-  ActionCredentialsManager
-  ------------------------
-  Shared CRUD surface for action credentials, in two scopes:
-
-    - global    — the system-admin pool (workspace_id IS NULL). Scope fields
-                  choose all-workspaces vs. a set of workspaces.
-    - workspace — credentials usable in one workspace. Inherited rows (owned
-                  by another workspace or by the global pool) render read-only.
-
-  Write-only secret model:
-    - Create: plaintext secret entered once, encrypted server-side, never echoed.
-    - Edit  : metadata only (name, enabled, metadata JSON, global scope).
-    - Rotate: plaintext entered once; server re-encrypts; only the new prefix
-              appears in the success toast.
--->
 <script>
   import { onMount } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Edit from '@lucide/svelte/icons/edit';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import KeyRound from '@lucide/svelte/icons/key-round';
-  import Shield from '@lucide/svelte/icons/shield';
+  import Globe from '@lucide/svelte/icons/globe';
   import StateDisplay from '../components/StateDisplay.svelte';
   import Button from '../components/Button.svelte';
   import Checkbox from '../components/Checkbox.svelte';
@@ -36,7 +20,6 @@
   import { confirm } from '../composables/useConfirm.js';
   import { toHotkeyString } from '../utils/keyboardShortcuts.js';
   import { t } from '../stores/i18n.svelte.js';
-  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { workspacesStore } from '../stores/workspaces.svelte.js';
   import EnabledStatus from './EnabledStatus.svelte';
   import EntityFormModal from './EntityFormModal.svelte';
@@ -46,7 +29,7 @@
    * @type {{
    *   mode: 'global' | 'workspace',
    *   workspaceId?: number | null,
-   *   canManage?: boolean,
+   *   onCreateClient?: ((credential: any) => void) | null,
    *   api: {
    *     list: () => Promise<any>,
    *     create: (data: any) => Promise<any>,
@@ -60,14 +43,10 @@
    *     add: string,
    *     empty: string,
    *     addFirst: string,
-   *     description?: string | null,
-   *     noPermissionTitle?: string | null,
-   *     noPermissionBody?: string | null,
    *   },
    *   testids?: {
    *     add?: string,
    *     empty?: string,
-   *     accessDenied?: string,
    *     nameInput?: string,
    *     secretInput?: string,
    *     rotateInput?: string,
@@ -75,7 +54,8 @@
    *   },
    * }}
    */
-  let { mode, workspaceId = null, canManage = true, api, i18n, testids = {} } = $props();
+  let { mode, workspaceId = null, onCreateClient = null, api, i18n, testids = {} } = $props();
+  let expandedUsage = $state(null);
 
   const isGlobal = $derived(mode === 'global');
 
@@ -166,7 +146,7 @@
     loading = true;
     if (isGlobal) {
       await Promise.all([loadCredentials(), loadWorkspaces()]);
-    } else if (canManage) {
+    } else {
       await loadCredentials();
     }
     loading = false;
@@ -259,9 +239,18 @@
         is_enabled: form.is_enabled,
         secret_metadata: form.secret_metadata,
       };
-      if (isGlobal) {
+      if (isGlobal && !editing.owner_workspace_id) {
         payload.applies_to_all_workspaces = form.applies_to_all_workspaces;
         payload.workspace_ids = form.applies_to_all_workspaces ? [] : form.workspace_ids;
+      }
+      if (editing.is_enabled && !form.is_enabled && editing.used_by?.length) {
+        const accepted = await confirm({
+          title: t('settings.adminOperations.actionCredentials.disableTitle'),
+          message: usageWarning(editing),
+          confirmText: t('common.disable'),
+          variant: 'danger',
+        });
+        if (!accepted || !editing) return;
       }
       await api.update(editing.id, payload);
       successToast(t('settings.adminOperations.actionCredentials.updated'));
@@ -293,10 +282,14 @@
     }
   }
 
+  function usageWarning(cred) {
+    return cred.used_by?.length ? t('settings.adminOperations.actionCredentials.usageWarning', { names: cred.used_by.join(', ') }) : '';
+  }
+
   async function deleteCredential(cred) {
     const ok = await confirm({
       title: t('settings.adminOperations.actionCredentials.deleteTitle'),
-      message: t('settings.adminOperations.actionCredentials.deleteMessage', { name: cred.name }),
+      message: [t('settings.adminOperations.actionCredentials.deleteMessage', { name: cred.name }), usageWarning(cred)].filter(Boolean).join(' '),
       confirmText: t('common.delete'),
       variant: 'danger',
     });
@@ -315,6 +308,7 @@
     { key: 'type', label: t('common.type'), slot: 'type' },
     { key: 'prefix', label: t('settings.adminOperations.actionCredentials.secret'), slot: 'prefix' },
     { key: 'scope', label: t('settings.adminOperations.actionCredentials.scope'), slot: 'scope' },
+    { key: 'usage', label: t('settings.adminOperations.actionCredentials.usedBy'), slot: 'usage' },
     { key: 'status', label: t('common.status'), slot: 'status' },
     { key: 'actions', label: '', slot: 'actions', align: 'right' },
   ]);
@@ -373,31 +367,15 @@
   </div>
 {/snippet}
 
-{#if !canManage}
-  <!-- Reached only by direct URL: the settings nav hides this module without
-       action.credential.manage. -->
-  <div
-    class="rounded-xl p-6 border shadow-sm flex flex-col items-center text-center"
-    style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);"
-    data-testid={testids.accessDenied}
-  >
-    <Shield class="w-12 h-12 mb-4" style="color: var(--ds-icon-warning, var(--ds-text-subtle));" />
-    <h2 class="text-lg font-medium mb-2" style="color: var(--ds-text);">
-      {t(i18n.noPermissionTitle)}
-    </h2>
-    <p class="text-sm" style="color: var(--ds-text-subtle);">
-      {t(i18n.noPermissionBody)}
-    </p>
-  </div>
-{:else if loading}
+{#if loading}
   <StateDisplay type="loading" />
 {:else}
   <div class="space-y-4">
-    {#if isGlobal}
       <PageHeader title={t(i18n.title)} subtitle={t(i18n.subtitle)}>
         {#snippet actions()}
           <Button
             variant="primary"
+            dataTestid={testids.add}
             onclick={openCreate}
             icon={Plus}
             keyboardHint="A"
@@ -407,23 +385,6 @@
           </Button>
         {/snippet}
       </PageHeader>
-    {:else}
-      <div class="flex items-center justify-between">
-        <p class="text-sm" style="color: var(--ds-text-subtle);">
-          {t(i18n.description)}
-        </p>
-        <Button
-          variant="primary"
-          onclick={openCreate}
-          icon={Plus}
-          keyboardHint="A"
-          hotkeyConfig={{ key: toHotkeyString('actionCredentials', 'add') }}
-          dataTestid={testids.add}
-        >
-          {t(i18n.add)}
-        </Button>
-      </div>
-    {/if}
 
     {#if credentials.length === 0}
       <div
@@ -482,6 +443,9 @@
             <Lozenge appearance="success" size="sm">
               {t('workspaceSettings.actionCredentials.ownedHere')}
             </Lozenge>
+            {#if !cred.owner_workspace_id && onCreateClient}
+              {t('settings.adminOperations.actionCredentials.rotateToUse')}
+            {/if}
           {:else}
             <span
               class="text-xs"
@@ -492,12 +456,28 @@
             </span>
           {/if}
         {/snippet}
+        {#snippet usage(cred)}
+          {#if cred.used_by?.length}
+            <Button variant="link" size="small" dataTestid={rowTestid('usage', cred.id)}
+              ariaExpanded={expandedUsage === cred.id}
+              onclick={() => (expandedUsage = expandedUsage === cred.id ? null : cred.id)}>
+              {cred.used_by.length}
+            </Button>
+            {#if expandedUsage === cred.id}
+              {cred.used_by.join(', ')}
+            {/if}
+          {:else}
+            0
+          {/if}
+        {/snippet}
         {#snippet status(cred)}
           <EnabledStatus enabled={cred.is_enabled} />
         {/snippet}
         {#snippet actions(cred)}
           {#if rowActionsAvailable(cred)}
             <EntityRowActions actions={[
+              ...(onCreateClient && cred.is_enabled && cred.has_secret && (isGlobal || cred.owner_workspace_id === Number(workspaceId))
+                ? [{ id: 'create-client', icon: Globe, title: t('settings.adminOperations.actionCredentials.createClient'), testId: rowTestid('create-client', cred.id), onclick: () => onCreateClient(cred) }] : []),
               { id: 'rotate', icon: KeyRound, title: t('settings.adminOperations.actionCredentials.rotateSecret'), testId: rowTestid('rotate', cred.id), onclick: () => openRotate(cred) },
               { id: 'edit', icon: Edit, title: t('common.edit'), testId: rowTestid('edit', cred.id), onclick: () => openEdit(cred) },
               { id: 'delete', icon: Trash2, title: t('common.delete'), danger: true, testId: rowTestid('delete', cred.id), onclick: () => deleteCredential(cred) },
@@ -603,8 +583,8 @@
         <span class="text-sm" style="color: var(--ds-text);">{t('settings.adminOperations.actionCredentials.metadata')}</span>
         <Textarea class="mt-1 font-mono" rows={3} bind:value={form.secret_metadata} />
       </label>
-      <Checkbox bind:checked={form.is_enabled} label={t('common.enabled')} />
-      {#if isGlobal}
+      <Checkbox dataTestid="action-credential-enabled" bind:checked={form.is_enabled} label={t('common.enabled')} />
+      {#if isGlobal && !editing.owner_workspace_id}
         {@render scopeFields()}
       {/if}
     {/snippet}

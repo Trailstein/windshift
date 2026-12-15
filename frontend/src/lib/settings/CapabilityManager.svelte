@@ -1,5 +1,5 @@
 <script>
-  import { actionCapabilities, llmConnections as llmConnectionsApi } from '../api/ai.js';
+  import { actionCapabilities, actionCredentials, workspaceHTTPClients, llmConnections as llmConnectionsApi } from '../api/ai.js';
   import { workspacesStore } from '../stores/workspaces.svelte.js';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Button from '../components/Button.svelte';
@@ -16,9 +16,13 @@
   import EntityManagerPage from './EntityManagerPage.svelte';
   import Tooltip from '../components/Tooltip.svelte';
 
+  let { workspaceId = null, initialCredential = null, onConsumed = null } = $props();
+  const api = $derived(workspaceId ? workspaceHTTPClients(workspaceId) : actionCapabilities);
+  let credentials = $state([]);
   let llmConnections = $state([]);
   let workspaces = $state([]);
   let editingCapability = $state(null);
+  const clientOwner = $derived(workspaceId || editingCapability?.owner_workspace_id);
 
   const CAPABILITY_TYPES = [
     { value: 'docker_environment', label: t('settings.actionCapabilities.typeDocker') },
@@ -218,12 +222,26 @@
   }
 
   async function loadCapabilities() {
-    const [capabilities] = await Promise.all([
-      actionCapabilities.getAll(),
-      loadLLMConnections(),
-      loadWorkspaces(),
+    const [capabilities, secrets] = await Promise.all([
+      api.getAll(),
+      workspaceId ? actionCredentials.getForWorkspace(workspaceId) : actionCredentials.getAllGlobal(),
+      ...(!workspaceId ? [loadLLMConnections(), loadWorkspaces()] : []),
     ]);
-    return capabilities;
+    credentials = secrets || [];
+    return (capabilities || []).map((cap) => {
+      if (cap.capability_type !== 'http_client') return cap;
+      try {
+        const config = JSON.parse(cap.config);
+        const ids = new Set([config.auth?.credential_id, ...Object.values(config.secret_header_refs || {})]);
+        return {
+          ...cap,
+          destinations: config.allowed_url_patterns?.join(', '),
+          credentialNames: credentials.filter((cred) => ids.has(cred.id)).map((cred) => cred.name).join(', '),
+        };
+      } catch {
+        return cap;
+      }
+    });
   }
 
   async function loadLLMConnections() {
@@ -242,9 +260,26 @@
     }
   }
 
+  function selectAuthCredential(credential) {
+    form.http_auth_credential_id = credential.id;
+    form.http_auth_header_name = credential.credential_type === 'api_key' ? 'X-API-Key' : 'Authorization';
+    form.http_auth_scheme = credential.credential_type === 'bearer_token' ? 'Bearer' : '';
+  }
+
   function openCreate() {
     resetForm();
     editingCapability = null;
+    if (workspaceId || initialCredential) {
+      form.capability_type = 'http_client';
+      form.http_allowed_patterns = [{ value: '' }];
+      form.applies_to_all_workspaces = workspaceId ? false : initialCredential.applies_to_all_workspaces;
+      form.workspace_ids = workspaceId ? [Number(workspaceId)] : [...(initialCredential.workspace_ids || [])];
+    }
+    if (initialCredential) {
+      form.http_auth_enabled = true;
+      selectAuthCredential(initialCredential);
+      onConsumed?.();
+    }
   }
 
   function openEdit(cap) {
@@ -259,30 +294,29 @@
   }
 
   async function deleteCapability(cap) {
-    await actionCapabilities.delete(cap.id);
+    await api.delete(cap.id);
     successToast(t('settings.actionCapabilities.deleteSuccess'));
   }
 
-  async function handleCreate() {
-    await actionCapabilities.create({
-      name: form.name,
-      capability_type: form.capability_type,
-      config: buildConfigJSON(),
-      is_enabled: form.is_enabled,
+  function payload() {
+    const config = buildConfigJSON();
+    const shared = { name: form.name, is_enabled: form.is_enabled };
+    if (workspaceId) return { ...shared, config: JSON.parse(config) };
+    return {
+      ...shared,
+      config,
       applies_to_all_workspaces: form.applies_to_all_workspaces,
       workspace_ids: form.applies_to_all_workspaces ? [] : form.workspace_ids,
-    });
+    };
+  }
+
+  async function handleCreate() {
+    await api.create(workspaceId ? payload() : { ...payload(), capability_type: form.capability_type });
     successToast(t('settings.actionCapabilities.createSuccess'));
   }
 
   async function handleUpdate(id) {
-    await actionCapabilities.update(id, {
-      name: form.name,
-      config: buildConfigJSON(),
-      is_enabled: form.is_enabled,
-      applies_to_all_workspaces: form.applies_to_all_workspaces,
-      workspace_ids: form.applies_to_all_workspaces ? [] : form.workspace_ids,
-    });
+    await api.update(id, payload());
     successToast(t('settings.actionCapabilities.updateSuccess'));
   }
 
@@ -338,7 +372,12 @@
 
   function hasValidTypeConfig() {
     if (form.capability_type === 'docker_environment') return Boolean(form.docker_image.trim());
-    if (form.capability_type === 'http_client') return form.http_allowed_patterns.some((p) => p.value?.trim());
+    if (form.capability_type === 'http_client') {
+      const valid = (id) => availableCredentials.some((cred) => cred.id === Number(id));
+      return form.http_allowed_patterns.some((p) => p.value?.trim()) &&
+        (!form.http_auth_enabled || valid(form.http_auth_credential_id)) &&
+        form.http_secret_header_refs.every((ref) => ref.header.trim() && valid(ref.credential_id));
+    }
     if (form.capability_type === 'llm_connection') return Boolean(form.llm_connection_id);
     return false;
   }
@@ -349,17 +388,31 @@
     (form.applies_to_all_workspaces || form.workspace_ids.length > 0)
   );
 
+  const availableCredentials = $derived(credentials.filter((cred) => {
+    if (!cred.is_enabled || !cred.has_secret) return false;
+    if (clientOwner) return cred.owner_workspace_id === Number(clientOwner);
+    return cred.applies_to_all_workspaces || (!form.applies_to_all_workspaces && form.workspace_ids.length > 0 &&
+      form.workspace_ids.every((id) => cred.workspace_ids?.includes(id)));
+  }));
+
   const columns = [
     { key: 'name', label: t('settings.actionCapabilities.name'), slot: 'name' },
     { key: 'capability_type', label: t('settings.actionCapabilities.capabilityType'), slot: 'type' },
+    { key: 'destinations', label: t('settings.actionCapabilities.http.allowedPatterns') },
+    { key: 'credentialNames', label: t('settings.adminOperations.tabs.credentials') },
     { key: 'is_enabled', label: t('common.status'), slot: 'status' },
     { key: 'actions', label: t('common.actions'), slot: 'actions', align: 'text-right', width: 'w-32' },
   ];
 </script>
 
 <EntityManagerPage
-  title={t('settings.actionCapabilities.title')}
-  subtitle={t('settings.actionCapabilities.subtitle')}
+  title={t(workspaceId ? 'settings.adminOperations.tabs.httpCapabilities' : 'settings.actionCapabilities.title')}
+  subtitle={t(workspaceId ? 'settings.adminOperations.actionCapabilities.workspaceHelp' : 'settings.actionCapabilities.subtitle')}
+  onReady={({ startCreate }) => { if (initialCredential) startCreate(); }}
+  canActOn={(cap) => !workspaceId || cap.owner_workspace_id === Number(workspaceId)}
+  rowTestid={(cap) => `action-capability-row-${cap.id}`}
+  addTestid="action-capability-add"
+  actionTestidPrefix="action-capability"
   addLabel={t('settings.actionCapabilities.addCapability')}
   emptyMessage={t('settings.actionCapabilities.noCapabilities')}
   {columns}
@@ -381,7 +434,10 @@
 </EntityManagerPage>
 
 {#snippet capabilityNameCell(cap)}
-  <span style="color: var(--ds-text);">{cap.name}</span>
+  {cap.name}
+  {#if workspaceId && !cap.owner_workspace_id}
+    <Lozenge appearance="default" size="sm">{t('workspaceSettings.actionCredentials.managedByAdmin')}</Lozenge>
+  {/if}
 {/snippet}
 
 {#snippet capabilityTypeCell(cap)}
@@ -405,6 +461,7 @@
   </div>
 
   <!-- Capability Type -->
+  {#if !workspaceId}
   <div>
     <label for="cap-type" class="block text-xs mb-1" style="color: var(--ds-text-subtle);">{t('settings.actionCapabilities.capabilityType')}</label>
     {#if editingCapability}
@@ -421,10 +478,11 @@
     {/if}
   </div>
 
-  <!-- Enabled toggle -->
-  <Checkbox bind:checked={form.is_enabled} label={t('settings.actionCapabilities.enabled')} />
+  {/if}
+  <Checkbox dataTestid="action-capability-enabled" bind:checked={form.is_enabled} label={t('settings.actionCapabilities.enabled')} />
 
   <!-- Scope: applies to all workspaces vs. specific allowlist -->
+  {#if !clientOwner}
   <div class="space-y-2 pt-2 border-t" style="border-color: var(--ds-border);">
     <div class="block text-xs" style="color: var(--ds-text-subtle);">{t('settings.adminOperations.actionCapabilities.workspaceScope')}</div>
     <label class="flex items-start gap-2 text-sm cursor-pointer" style="color: var(--ds-text);">
@@ -465,6 +523,7 @@
   </div>
 
   <!-- Type-specific config -->
+  {/if}
   {#if form.capability_type === 'docker_environment'}
     {@render dockerForm()}
   {/if}
@@ -598,13 +657,14 @@
       <div class="flex items-center justify-between mb-1">
         <div class="block text-xs" style="color: var(--ds-text-subtle);">{t('settings.actionCapabilities.http.allowedPatterns')}</div>
         <!-- shortcut-guard-exempt: inline add-row affordance inside a capability form; no global create shortcut owns it -->
-        <Button variant="link" size="small" onclick={addPattern}>{t('settings.actionCapabilities.http.addPattern')}</Button>
+        <Button variant="link" size="small" dataTestid="action-capability-add-pattern" onclick={addPattern}>{t('settings.actionCapabilities.http.addPattern')}</Button>
       </div>
       {#each form.http_allowed_patterns as pattern, i}
         <div class="flex gap-2 mb-1">
           <Input
             type="text"
             bind:value={pattern.value}
+            dataTestid={`action-capability-pattern-${i}`}
             placeholder={t('settings.actionCapabilities.http.patternPlaceholder')}
             class="flex-1"
             size="small"
@@ -655,18 +715,22 @@
 
     <!-- Authentication (credential refs) -->
     <div class="rounded-md border p-3" style="border-color: var(--ds-border); background: var(--ds-surface-raised);">
-      <Checkbox bind:checked={form.http_auth_enabled} label={t('settings.adminOperations.actionCapabilities.useCredential')} class="mb-2" />
+      <Checkbox dataTestid="action-capability-auth" bind:checked={form.http_auth_enabled} label={t('settings.adminOperations.actionCapabilities.useCredential')} class="mb-2" />
       {#if form.http_auth_enabled}
         <div class="space-y-2 mt-2">
           <div>
             <div class="text-xs mb-1" style="color: var(--ds-text-subtle);">{t('settings.adminOperations.actionCapabilities.credential')}</div>
             <CredentialPicker
-              workspaceId={form.applies_to_all_workspaces ? 0 : form.workspace_ids[0] || 0}
-              bind:value={form.http_auth_credential_id}
+              credentials={availableCredentials}
+              id="action-capability-credential"
+              value={form.http_auth_credential_id}
+              onchange={(id) => selectAuthCredential(availableCredentials.find((cred) => cred.id === Number(id)))}
               types={['bearer_token', 'api_key', 'basic_auth', 'custom_header']}
             />
             <p class="text-xs mt-1" style="color: var(--ds-text-subtle);">
-              {#if form.applies_to_all_workspaces}
+              {#if clientOwner}
+                {t('settings.adminOperations.actionCapabilities.ownedCredentialHelp')}
+              {:else if form.applies_to_all_workspaces}
                 {t('settings.adminOperations.actionCapabilities.globalCredentialHelp')}
               {:else}
                 {t('settings.adminOperations.actionCapabilities.workspaceCredentialHelp')}
@@ -720,7 +784,8 @@
           />
           <div class="flex-1">
             <CredentialPicker
-              workspaceId={form.applies_to_all_workspaces ? 0 : form.workspace_ids[0] || 0}
+              credentials={availableCredentials}
+              id={`action-capability-header-${i}`}
               bind:value={ref.credential_id}
             />
           </div>

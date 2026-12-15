@@ -4897,6 +4897,22 @@ END $$;
 		`,
 	},
 	{
+		Version:       "20261216_action_capability_owner",
+		Name:          "Track workspace ownership of action capability records",
+		CheckSQLite:   sqliteColumnCheck("action_capabilities", "owner_workspace_id"),
+		CheckPostgres: pgColumnCheck("action_capabilities", "owner_workspace_id"),
+		SQLite:        `ALTER TABLE action_capabilities ADD COLUMN owner_workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE`,
+		Postgres:      `ALTER TABLE action_capabilities ADD COLUMN IF NOT EXISTS owner_workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE`,
+	},
+	{
+		Version:       "20261216_action_credential_owner",
+		Name:          "Track workspace ownership of action credential records",
+		CheckSQLite:   sqliteColumnCheck("action_credentials", "owner_workspace_id"),
+		CheckPostgres: pgColumnCheck("action_credentials", "owner_workspace_id"),
+		SQLite:        `ALTER TABLE action_credentials ADD COLUMN owner_workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE`,
+		Postgres:      `ALTER TABLE action_credentials ADD COLUMN IF NOT EXISTS owner_workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE`,
+	},
+	{
 		Version: "20261216_performance_audit_indexes",
 		Name:    "Add covering indexes for approval timelines and worklog ranges",
 		CheckSQLite: `SELECT CASE WHEN (` + sqliteIndexCheck("idx_approval_requests_item_created") + `) > 0

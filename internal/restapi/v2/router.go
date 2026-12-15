@@ -655,6 +655,10 @@ type agentRunApplication interface {
 }
 
 type actionApplication interface {
+	ListHTTPClients(int, int) ([]*models.ActionCapability, error)
+	GetHTTPClient(int, int, int) (*models.ActionCapability, error)
+	SaveHTTPClient(int, int, int, services.AuditActor, services.WorkspaceHTTPClientInput) (*models.ActionCapability, error)
+	DeleteHTTPClient(int, int, int, services.AuditActor) error
 	ListTemplates() []services.ActionTemplateSummary
 	ApplyTemplate(context.Context, int, int, services.AuditActor, string, int) (*services.ApplyToWorkspaceResult, error)
 	Catalog(int, int) (services.ActionCatalog, error)

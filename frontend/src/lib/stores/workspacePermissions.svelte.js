@@ -139,6 +139,14 @@ class WorkspacePermissionStore {
     return this.hasPermission(workspaceId, 'action.manage');
   }
 
+  canManageHTTPClients(workspaceId) {
+    return (
+      this.canAdminWorkspace(workspaceId) &&
+      this.canManageActions(workspaceId) &&
+      this.hasPermission(workspaceId, 'action.credential.manage')
+    );
+  }
+
   // Get all permission keys for a workspace (useful for debugging)
   getWorkspacePermissions(workspaceId) {
     if (this.isSystemAdmin) return new Set(['*']); // System admin has all

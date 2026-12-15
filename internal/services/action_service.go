@@ -110,7 +110,8 @@ type ActionService struct {
 	// capabilities can reference tokens by ID instead of embedding plaintext
 	// in capability/node JSON. Optional — when nil, capabilities that lack
 	// credential refs still work; capabilities WITH refs return an error.
-	credentialService *ActionCredentialService
+	credentialService      *ActionCredentialService
+	workspaceHTTPTransport http.RoundTripper
 
 	// Shared execution chain store for cross-application cascade loop prevention
 	chainStore *ExecutionChainStore
@@ -138,6 +139,11 @@ func NewActionService(db database.Database, config ActionServiceConfig, chainSto
 		chainStore = NewExecutionChainStore()
 	}
 	service := &ActionService{
+		workspaceHTTPTransport: &http.Transport{
+			DialContext:         utils.PublicNetDialer(10 * time.Second).DialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+			DisableKeepAlives:   true,
+		},
 		db:          db,
 		repo:        repository.NewActionRepository(db),
 		revisions:   repository.NewActionRevisionRepository(db),
@@ -2611,6 +2617,9 @@ func (as *ActionService) resolveCapability(workspaceID, capabilityID int, expect
 	if capability.CapabilityType != expectedType {
 		return nil, fmt.Errorf("capability %d is type %s, expected %s", capabilityID, capability.CapabilityType, expectedType)
 	}
+	if capability.OwnerWorkspaceID != nil && *capability.OwnerWorkspaceID != workspaceID {
+		return nil, ErrActionNotVisible
+	}
 	if workspaceID > 0 && !capability.AppliesToAllWorkspaces {
 		ok, err := as.repo.IsCapabilityScopedToWorkspace(capabilityID, workspaceID)
 		if err != nil {
@@ -2950,14 +2959,14 @@ func (as *ActionService) executeAgentHTTPRequest(ctx context.Context, workspaceI
 		return "", fmt.Errorf("URL %q not allowed by capability %d", redactHTTPURLForDiagnostics(args.URL), capID)
 	}
 
-	mergedHeaders, err := as.buildHTTPHeadersWithCredentials(ctx, &httpConfig, args.Headers, workspaceID, capID)
+	mergedHeaders, err := as.buildHTTPHeadersWithCredentials(ctx, &httpConfig, args.Headers, workspaceID, capID, capability.OwnerWorkspaceID != nil)
 	if err != nil {
 		return "", err
 	}
 	if method != "GET" && idempotencyKey != "" {
 		mergedHeaders["Idempotency-Key"] = idempotencyKey
 	}
-	return doHTTPRequest(ctx, method, args.URL, args.Body, mergedHeaders, nil, httpConfig.TimeoutSecs, httpConfig.AllowedURLPatterns)
+	return as.doHTTPRequest(ctx, method, args.URL, args.Body, mergedHeaders, httpConfig, capability.OwnerWorkspaceID != nil)
 }
 
 func normalizeAgentHTTPMethod(method string) (string, error) {
@@ -3110,7 +3119,7 @@ func (as *ActionService) executeHTTPRequest(node *models.ActionNode, ctx *models
 	}
 
 	requestCtx := actionRequestContext(ctx)
-	mergedHeaders, err := as.buildHTTPHeadersWithCredentials(requestCtx, &httpConfig, headers, ctx.Event.WorkspaceID, config.CapabilityID)
+	mergedHeaders, err := as.buildHTTPHeadersWithCredentials(requestCtx, &httpConfig, headers, ctx.Event.WorkspaceID, config.CapabilityID, capability.OwnerWorkspaceID != nil)
 	if err != nil {
 		return fmt.Errorf("http_request: %w", err)
 	}
@@ -3120,7 +3129,7 @@ func (as *ActionService) executeHTTPRequest(node *models.ActionNode, ctx *models
 		}
 	}
 
-	result, err := doHTTPRequest(requestCtx, method, targetURL, body, mergedHeaders, nil, httpConfig.TimeoutSecs, httpConfig.AllowedURLPatterns)
+	result, err := as.doHTTPRequest(requestCtx, method, targetURL, body, mergedHeaders, httpConfig, capability.OwnerWorkspaceID != nil)
 	if err != nil {
 		return fmt.Errorf("http_request failed: %w", err)
 	}
@@ -3155,7 +3164,7 @@ func durableActionIdempotencyKey(ctx *models.ExecutionContext, nodeID int) strin
 // buildHTTPHeadersWithCredentials merges defaults, auth, credential references,
 // then caller headers. Caller headers cannot override credential-backed fields or
 // supply sensitive names; the returned map never mutates caller input.
-func (as *ActionService) buildHTTPHeadersWithCredentials(ctx context.Context, httpConfig *models.HTTPClientConfig, callerHeaders map[string]string, workspaceID, capabilityID int) (map[string]string, error) {
+func (as *ActionService) buildHTTPHeadersWithCredentials(ctx context.Context, httpConfig *models.HTTPClientConfig, callerHeaders map[string]string, workspaceID, capabilityID int, delegated bool) (map[string]string, error) {
 	merged := make(map[string]string, len(httpConfig.DefaultHeaders)+len(callerHeaders)+len(httpConfig.SecretHeaderRefs)+1)
 	headerKeys := make(map[string]string, len(httpConfig.DefaultHeaders)+len(callerHeaders)+len(httpConfig.SecretHeaderRefs)+1)
 	credentialHeaderKeys := make(map[string]string, len(httpConfig.SecretHeaderRefs)+1)
@@ -3194,7 +3203,7 @@ func (as *ActionService) buildHTTPHeadersWithCredentials(ctx context.Context, ht
 		if as.credentialService == nil {
 			return nil, fmt.Errorf("http capability %d references a credential but no credential service is wired", capabilityID)
 		}
-		plaintext, cred, err := as.credentialService.Resolve(ctx, httpConfig.Auth.CredentialID, workspaceID)
+		plaintext, cred, err := as.credentialService.resolveHTTPSecret(ctx, httpConfig.Auth.CredentialID, workspaceID, delegated)
 		if err != nil {
 			return nil, fmt.Errorf("resolve auth credential %d: %w", httpConfig.Auth.CredentialID, err)
 		}
@@ -3221,7 +3230,7 @@ func (as *ActionService) buildHTTPHeadersWithCredentials(ctx context.Context, ht
 		if as.credentialService == nil {
 			return nil, fmt.Errorf("http capability %d references secret_header_refs but no credential service is wired", capabilityID)
 		}
-		plaintext, cred, err := as.credentialService.Resolve(ctx, credentialID, workspaceID)
+		plaintext, cred, err := as.credentialService.resolveHTTPSecret(ctx, credentialID, workspaceID, delegated)
 		if err != nil {
 			return nil, fmt.Errorf("resolve secret_header_refs[%q] credential %d: %w", headerName, credentialID, err)
 		}
@@ -3372,7 +3381,8 @@ func matchURLComponent(component, pattern string) bool {
 // loopback, private, and link-local destinations to prevent SSRF and rebinding.
 // Destination blocking honors the process-wide ALLOW_LOCAL_CONNECTIONS switch
 // via utils.IsBlockedSSRFAddr, like every other server-side HTTP client.
-func doHTTPRequest(ctx context.Context, method, targetURL, body string, headers, defaultHeaders map[string]string, timeoutSecs int, allowedPatterns []string) (string, error) {
+func (as *ActionService) doHTTPRequest(ctx context.Context, method, targetURL, body string, headers map[string]string, config models.HTTPClientConfig, delegated bool) (string, error) {
+	timeoutSecs := config.TimeoutSecs
 	if timeoutSecs <= 0 {
 		timeoutSecs = 30
 	}
@@ -3390,15 +3400,18 @@ func doHTTPRequest(ctx context.Context, method, targetURL, body string, headers,
 		return "", fmt.Errorf("failed to create request for %q", redactHTTPURLForDiagnostics(targetURL))
 	}
 
-	// Apply default headers first, then override with specific headers
-	for k, v := range defaultHeaders {
-		req.Header.Set(k, v)
-	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 
-	client := newSSRFSafeClient(time.Duration(timeoutSecs)*time.Second, allowedPatterns)
+	client := newSSRFSafeClient(time.Duration(timeoutSecs)*time.Second, config.AllowedURLPatterns)
+	if delegated {
+		if as.workspaceHTTPTransport == nil || !validWorkspaceDestination(targetURL) {
+			return "", errors.New("workspace HTTP destination not allowed")
+		}
+		client.Transport = as.workspaceHTTPTransport
+		client.CheckRedirect = sameOriginRedirect(client.CheckRedirect)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("request failed: %s", redactHTTPRequestError(err))
@@ -3420,6 +3433,15 @@ func doHTTPRequest(ctx context.Context, method, targetURL, body string, headers,
 
 // errDisallowedRedirect is returned when a redirect targets a URL outside the allowlist.
 var errDisallowedRedirect = errors.New("redirect URL not in allowlist")
+
+func sameOriginRedirect(check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if redirectChainChangesOrigin(req, via) || !validWorkspaceDestination(req.URL.String()) {
+			return errDisallowedRedirect
+		}
+		return check(req, via)
+	}
+}
 
 // newSSRFSafeClient enforces redirect allowlists and public-only destinations.
 func newSSRFSafeClient(timeout time.Duration, allowedPatterns []string) *http.Client {

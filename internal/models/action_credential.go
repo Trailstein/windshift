@@ -36,9 +36,11 @@ const (
 // EncryptedSecret is intentionally hidden from JSON; the API returns the
 // sanitized form instead.
 type ActionCredential struct {
-	ID             int                  `json:"id"`
-	Name           string               `json:"name"`
-	CredentialType ActionCredentialType `json:"credential_type"`
+	UsedBy           []string             `json:"-"`
+	OwnerWorkspaceID *int                 `json:"owner_workspace_id,omitempty"`
+	ID               int                  `json:"id"`
+	Name             string               `json:"name"`
+	CredentialType   ActionCredentialType `json:"credential_type"`
 	// AppliesToAllWorkspaces gates whether every workspace can resolve this
 	// credential. When false, only workspaces listed in WorkspaceIDs (the
 	// action_credential_workspaces join table) may use it.
@@ -65,6 +67,8 @@ func (c *ActionCredential) Sanitize() ActionCredentialSanitized {
 		metadata = ""
 	}
 	return ActionCredentialSanitized{
+		UsedBy:                 c.UsedBy,
+		OwnerWorkspaceID:       c.OwnerWorkspaceID,
 		ID:                     c.ID,
 		Name:                   c.Name,
 		CredentialType:         c.CredentialType,
@@ -172,6 +176,8 @@ func IsSensitiveActionCredentialMetadataKey(key string) bool {
 // secret_prefix let the UI render a masked indicator without ever seeing the
 // ciphertext or plaintext.
 type ActionCredentialSanitized struct {
+	UsedBy                 []string             `json:"used_by,omitempty"`
+	OwnerWorkspaceID       *int                 `json:"owner_workspace_id,omitempty"`
 	ID                     int                  `json:"id"`
 	Name                   string               `json:"name"`
 	CredentialType         ActionCredentialType `json:"credential_type"`

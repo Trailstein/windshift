@@ -73,6 +73,15 @@ func IsBlockedSSRFAddrWithAllowedCIDRs(ip net.IP, allowedCIDRs []*net.IPNet) boo
 	if AllowLocalConnections() {
 		return false
 	}
+	return blockedDestination(ip, allowedCIDRs)
+}
+
+// IsPublicDestination applies the public network policy independently of trusted integration overrides.
+func IsPublicDestination(ip net.IP) bool {
+	return ip.IsGlobalUnicast() && !blockedDestination(ip, nil)
+}
+
+func blockedDestination(ip net.IP, allowedCIDRs []*net.IPNet) bool {
 	if isAlwaysBlockedSSRFAddr(ip) {
 		return true
 	}
@@ -135,6 +144,14 @@ func SafeNetDialer(timeout time.Duration) *net.Dialer {
 // IsBlockedSSRFAddrWithAllowedCIDRs for the ranges that remain blocked even
 // when listed.
 func SafeNetDialerWithAllowedCIDRs(timeout time.Duration, allowedCIDRs []*net.IPNet) *net.Dialer {
+	return checkedDialer(timeout, func(ip net.IP) bool { return !IsBlockedSSRFAddrWithAllowedCIDRs(ip, allowedCIDRs) })
+}
+
+func PublicNetDialer(timeout time.Duration) *net.Dialer {
+	return checkedDialer(timeout, IsPublicDestination)
+}
+
+func checkedDialer(timeout time.Duration, allowed func(net.IP) bool) *net.Dialer {
 	return &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,
@@ -147,7 +164,7 @@ func SafeNetDialerWithAllowedCIDRs(timeout time.Duration, allowedCIDRs []*net.IP
 			if ip == nil {
 				return fmt.Errorf("dial host %q did not resolve to an IP", host)
 			}
-			if IsBlockedSSRFAddrWithAllowedCIDRs(ip, allowedCIDRs) {
+			if !allowed(ip) {
 				return fmt.Errorf("%w: %s (%s)", ErrBlockedSSRFAddr, ip.String(), network)
 			}
 			return nil

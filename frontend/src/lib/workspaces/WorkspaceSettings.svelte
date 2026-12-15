@@ -15,7 +15,8 @@
   import WorkspaceConfigurationAssigner from './WorkspaceConfigurationAssigner.svelte';
   import WorkspaceConfigurationPreview from './WorkspaceConfigurationPreview.svelte';
   import WorkspaceSCMSettings from './WorkspaceSCMSettings.svelte';
-  import WorkspaceActionCredentials from './WorkspaceActionCredentials.svelte';
+  import ActionCapabilitiesManager from '../settings/ActionCapabilitiesManager.svelte';
+  import StateDisplay from '../components/StateDisplay.svelte';
   import WorkspaceAgentBindings from './WorkspaceAgentBindings.svelte';
   import WorkspaceAgentSkills from './WorkspaceAgentSkills.svelte';
   import IssueSyncSettings from '../settings/IssueSyncSettings.svelte';
@@ -551,8 +552,13 @@ import WorkspaceCannedResponses from './WorkspaceCannedResponses.svelte';
         <IssueSyncSettings {workspaceId} />
 
     {:else if activeTab === 'action-credentials'}
-        <!-- Workspace-scoped action credentials (WI-1433) -->
-        <WorkspaceActionCredentials {workspaceId} />
+        {#if !workspace.is_personal && workspacePermissions.hasPermission(workspaceId, 'action.credential.manage')}
+          {#key workspaceId}
+            <ActionCapabilitiesManager {workspaceId} />
+          {/key}
+        {:else}
+          <StateDisplay type="error" title={t('workspaceSettings.actionCredentials.noPermissionTitle')} message={t('workspaceSettings.actionCredentials.noPermissionBody')} />
+        {/if}
 
     {:else if activeTab === 'recurrence'}
         <!-- Recurrence Rules -->

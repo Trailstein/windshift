@@ -1216,7 +1216,7 @@ func scanCapability(scanner interface{ Scan(dest ...any) error }) (*models.Actio
 	if err := scanner.Scan(
 		&capability.ID, &capability.Name, &capability.CapabilityType, &capability.Config,
 		&capability.IsEnabled, &capability.AppliesToAllWorkspaces,
-		&createdBy, &capability.CreatedAt, &capability.UpdatedAt,
+		&createdBy, &capability.CreatedAt, &capability.UpdatedAt, &capability.OwnerWorkspaceID,
 	); err != nil {
 		return nil, err
 	}
@@ -1232,7 +1232,7 @@ func scanCapability(scanner interface{ Scan(dest ...any) error }) (*models.Actio
 func (r *ActionRepository) GetCapabilityByID(id int) (*models.ActionCapability, error) {
 	capability, err := scanCapability(r.db.QueryRow(`
 		SELECT id, name, capability_type, config, is_enabled, applies_to_all_workspaces,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, owner_workspace_id
 		FROM action_capabilities WHERE id = ?
 	`, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1322,7 +1322,7 @@ func (r *ActionRepository) populateWorkspaceIDs(caps []*models.ActionCapability)
 func (r *ActionRepository) ListCapabilities() ([]*models.ActionCapability, error) {
 	return r.queryCapabilities("failed to list capabilities", `
 		SELECT id, name, capability_type, config, is_enabled, applies_to_all_workspaces,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, owner_workspace_id
 		FROM action_capabilities ORDER BY id
 	`)
 }
@@ -1331,7 +1331,7 @@ func (r *ActionRepository) ListCapabilities() ([]*models.ActionCapability, error
 func (r *ActionRepository) ListEnabledCapabilities() ([]*models.ActionCapability, error) {
 	return r.queryCapabilities("failed to list enabled capabilities", `
 		SELECT id, name, capability_type, config, is_enabled, applies_to_all_workspaces,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, owner_workspace_id
 		FROM action_capabilities WHERE is_enabled = true ORDER BY id
 	`)
 }
@@ -1349,7 +1349,7 @@ func (r *ActionRepository) ListCapabilitiesForWorkspace(workspaceID int, capType
 	}
 	query := `
 		SELECT id, name, capability_type, config, is_enabled, applies_to_all_workspaces,
-		       created_by, created_at, updated_at
+		       created_by, created_at, updated_at, owner_workspace_id
 		FROM action_capabilities
 		WHERE is_enabled = true` + typeFilter + `
 		  AND (
@@ -1359,6 +1359,17 @@ func (r *ActionRepository) ListCapabilitiesForWorkspace(workspaceID int, capType
 		ORDER BY name`
 	args = append(args, workspaceID)
 	return r.queryCapabilities("failed to list capabilities for workspace", query, args...)
+}
+
+func (r *ActionRepository) ListWorkspaceHTTPClients(workspaceID int) ([]*models.ActionCapability, error) {
+	return r.queryCapabilities("list workspace HTTP clients", `
+		SELECT id, name, capability_type, config, is_enabled, applies_to_all_workspaces,
+		       created_by, created_at, updated_at, owner_workspace_id
+		FROM action_capabilities
+		WHERE capability_type = 'http_client' AND (is_enabled = true OR owner_workspace_id = ?)
+		  AND (applies_to_all_workspaces = true OR id IN (
+		    SELECT capability_id FROM action_capability_workspaces WHERE workspace_id = ?))
+		ORDER BY name, id`, workspaceID, workspaceID)
 }
 
 // IsCapabilityScopedToWorkspace returns true if the capability either applies
@@ -1440,11 +1451,11 @@ func createCapability(writer capabilityWriter, c *models.ActionCapability) (int,
 	var id int64
 	now := time.Now()
 	err := writer.QueryRowWrite(`
-		INSERT INTO action_capabilities (name, capability_type, config, is_enabled, applies_to_all_workspaces, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+		INSERT INTO action_capabilities (name, capability_type, config, is_enabled, applies_to_all_workspaces, created_by, created_at, updated_at, owner_workspace_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
 	`,
 		c.Name, c.CapabilityType, c.Config, c.IsEnabled, c.AppliesToAllWorkspaces,
-		c.CreatedBy, now, now,
+		c.CreatedBy, now, now, c.OwnerWorkspaceID,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create capability: %w", err)

@@ -2,6 +2,7 @@ export default {
   settings: {
     adminOperations: {
       tabs: {
+        httpCapabilities: 'HTTP-mogelijkheden',
         capabilities: 'Mogelijkheden',
         credentials: 'Referenties',
         runnerPools: 'Runnerpools',
@@ -106,6 +107,9 @@ export default {
         testFailed: 'Verbindingstest mislukt',
       },
       actionCapabilities: {
+        workspaceHelp: 'Koppel acties aan openbare HTTPS-adressen. Geef de exacte hostnaam op en gebruik jokertekens alleen in het pad.',
+        ownedCredentialHelp: 'Kies een referentie die in deze werkruimte is aangemaakt of vernieuwd.',
+        noCredentials: 'Geen actieve referenties binnen dit bereik.',
         workspaceScope: 'Werkruimtebereik',
         availableAll: 'Beschikbaar in alle werkruimten',
         availableAllHelp: 'Acties in elke werkruimte kunnen naar deze mogelijkheid verwijzen.',
@@ -127,6 +131,11 @@ export default {
         apiKeyHeaderPlaceholder: 'X-API-Key',
       },
       actionCredentials: {
+        usedBy: 'Gebruikt door',
+        usageWarning: 'Deze HTTP-mogelijkheden werken dan niet meer: {names}.',
+        disableTitle: 'Referentie uitschakelen?',
+        createClient: 'HTTP-mogelijkheid maken',
+        rotateToUse: 'Vernieuw deze referentie hier voordat je die aan een HTTP-mogelijkheid van deze werkruimte koppelt.',
         title: 'Actiereferenties',
         subtitle: 'Versleutelde API-tokens waarnaar HTTP-mogelijkheden verwijzen in plaats van tokens inline op te slaan. Geheime waarden zijn alleen beschrijfbaar en kunnen niet worden teruggelezen.',
         add: 'Referentie toevoegen',

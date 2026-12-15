@@ -24,6 +24,30 @@ func NewActionCredentialRepository(db database.Database) *ActionCredentialReposi
 	return &ActionCredentialRepository{db: db}
 }
 
+func (r *ActionCredentialRepository) HTTPClientReferences(workspaceID int) ([]models.ActionCapability, error) {
+	query := `SELECT name, config FROM action_capabilities WHERE capability_type = 'http_client'`
+	var args []any
+	if workspaceID > 0 {
+		query += ` AND (applies_to_all_workspaces = true OR id IN (
+			SELECT capability_id FROM action_capability_workspaces WHERE workspace_id = ?))`
+		args = append(args, workspaceID)
+	}
+	rows, err := r.db.Query(query+` ORDER BY name, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var clients []models.ActionCapability
+	for rows.Next() {
+		var c models.ActionCapability
+		if err := rows.Scan(&c.Name, &c.Config); err != nil {
+			return nil, err
+		}
+		clients = append(clients, c)
+	}
+	return clients, rows.Err()
+}
+
 func scanActionCredential(scanner interface{ Scan(dest ...any) error }) (*models.ActionCredential, error) {
 	var c models.ActionCredential
 	var createdBy sql.NullInt64
@@ -31,7 +55,7 @@ func scanActionCredential(scanner interface{ Scan(dest ...any) error }) (*models
 	if err := scanner.Scan(
 		&c.ID, &c.Name, &c.CredentialType, &c.AppliesToAllWorkspaces, &createdBy,
 		&c.EncryptedSecret, &prefix, &metadata, &c.IsEnabled,
-		&c.CreatedAt, &c.UpdatedAt,
+		&c.CreatedAt, &c.UpdatedAt, &c.OwnerWorkspaceID,
 	); err != nil {
 		return nil, err
 	}
@@ -50,7 +74,7 @@ func scanActionCredential(scanner interface{ Scan(dest ...any) error }) (*models
 
 // actionCredentialColumns is the SELECT column list, not credential material.
 const actionCredentialColumns = `id, name, credential_type, applies_to_all_workspaces, created_by, ` + //nolint:gosec // G101: SQL column list, not a credential
-	`encrypted_secret, secret_prefix, secret_metadata, is_enabled, created_at, updated_at`
+	`encrypted_secret, secret_prefix, secret_metadata, is_enabled, created_at, updated_at, owner_workspace_id`
 
 // GetActionCredentialByID loads a credential by ID. Returns ErrNotFound when no row matches.
 func (r *ActionCredentialRepository) GetActionCredentialByID(id int) (*models.ActionCredential, error) {
@@ -185,13 +209,13 @@ func createActionCredential(writer capabilityWriter, c *models.ActionCredential)
 	err := writer.QueryRowWrite(`
 		INSERT INTO action_credentials
 			(name, credential_type, applies_to_all_workspaces, created_by, encrypted_secret,
-			 secret_prefix, secret_metadata, is_enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 secret_prefix, secret_metadata, is_enabled, created_at, updated_at, owner_workspace_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id
 	`,
 		c.Name, c.CredentialType, c.AppliesToAllWorkspaces, c.CreatedBy, c.EncryptedSecret,
 		nullableString(c.SecretPrefix), nullableString(c.SecretMetadata), c.IsEnabled,
-		c.CreatedAt, c.UpdatedAt,
+		c.CreatedAt, c.UpdatedAt, c.OwnerWorkspaceID,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create action credential: %w", err)
@@ -228,15 +252,19 @@ func (r *ActionCredentialRepository) UpdateActionCredentialMetadata(c *models.Ac
 
 func updateActionCredentialMetadata(writer capabilityWriter, c *models.ActionCredential) error {
 	c.UpdatedAt = time.Now()
-	_, err := writer.ExecWrite(`
+	result, err := writer.ExecWrite(`
 		UPDATE action_credentials
 		SET name = ?, secret_metadata = ?, is_enabled = ?, applies_to_all_workspaces = ?, updated_at = ?
-		WHERE id = ?
-	`, c.Name, nullableString(c.SecretMetadata), c.IsEnabled, c.AppliesToAllWorkspaces, c.UpdatedAt, c.ID)
+		WHERE id = ? AND COALESCE(owner_workspace_id, 0) = COALESCE(?, 0)
+	`, c.Name, nullableString(c.SecretMetadata), c.IsEnabled, c.AppliesToAllWorkspaces, c.UpdatedAt, c.ID, c.OwnerWorkspaceID)
 	if err != nil {
 		return fmt.Errorf("failed to update action credential: %w", err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // UpdateActionCredentialMetadataWithWorkspaces updates metadata and scope in
@@ -288,19 +316,30 @@ func (r *ActionCredentialRepository) UpdateManagedCredentialSecretTx(tx database
 
 // RotateActionCredential replaces the encrypted secret and prefix on an
 // existing credential row.
-func (r *ActionCredentialRepository) RotateActionCredential(id int, encryptedSecret, prefix string) error {
+func (r *ActionCredentialRepository) RotateActionCredential(id int, encryptedSecret, prefix string, owner *int) error {
 	if strings.TrimSpace(encryptedSecret) == "" {
 		return errors.New("action credential rotate: encrypted_secret is required")
 	}
-	_, err := r.db.ExecWrite(`
-		UPDATE action_credentials
-		SET encrypted_secret = ?, secret_prefix = ?, updated_at = ?
-		WHERE id = ?
-	`, encryptedSecret, nullableString(prefix), time.Now(), id)
+	query := `UPDATE action_credentials SET encrypted_secret = ?, secret_prefix = ?, updated_at = ?`
+	args := []any{encryptedSecret, nullableString(prefix), time.Now()}
+	if owner != nil {
+		query += `, owner_workspace_id = ? WHERE applies_to_all_workspaces = false
+			AND (owner_workspace_id IS NULL OR owner_workspace_id = ?)
+			AND EXISTS (SELECT 1 FROM action_credential_workspaces WHERE credential_id = action_credentials.id AND workspace_id = ?)
+			AND NOT EXISTS (SELECT 1 FROM action_credential_workspaces WHERE credential_id = action_credentials.id AND workspace_id <> ?) AND id = ?`
+		args = append(args, *owner, *owner, *owner, *owner)
+	} else {
+		query += ` WHERE owner_workspace_id IS NULL AND id = ?`
+	}
+	result, err := r.db.ExecWrite(query, append(args, id)...)
 	if err != nil {
 		return fmt.Errorf("failed to rotate action credential: %w", err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // DeleteActionCredential removes a credential by ID.

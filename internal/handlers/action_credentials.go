@@ -126,12 +126,7 @@ func (h *ActionCredentialsHandler) CreateForWorkspace(w http.ResponseWriter, r *
 		respondValidationError(w, r, err.Error())
 		return
 	}
-	// Path scope wins — clients can't smuggle a global credential or extra
-	// workspaces through a workspace endpoint.
-	appliesAll := false
-	req.AppliesToAllWorkspaces = &appliesAll
-	req.WorkspaceIDs = []int{workspaceID}
-	created, err := h.service.Create(req, &currentUser.ID)
+	created, err := h.service.CreateForWorkspace(req, &currentUser.ID, workspaceID)
 	if err != nil {
 		respondValidationError(w, r, err.Error())
 		return
@@ -219,7 +214,7 @@ func (h *ActionCredentialsHandler) RotateGlobal(w http.ResponseWriter, r *http.R
 		respondInternalError(w, r, err)
 		return
 	}
-	h.handleRotate(w, r, cred)
+	h.handleRotate(w, r, cred, 0)
 }
 
 // RotateForWorkspace replaces the secret on a workspace credential.
@@ -228,10 +223,10 @@ func (h *ActionCredentialsHandler) RotateForWorkspace(w http.ResponseWriter, r *
 	if !ok {
 		return
 	}
-	h.handleRotate(w, r, cred)
+	h.handleRotate(w, r, cred, cred.WorkspaceIDs[0])
 }
 
-func (h *ActionCredentialsHandler) handleRotate(w http.ResponseWriter, r *http.Request, cred *models.ActionCredential) {
+func (h *ActionCredentialsHandler) handleRotate(w http.ResponseWriter, r *http.Request, cred *models.ActionCredential, workspaceID int) {
 	currentUser, ok := RequireAuth(w, r)
 	if !ok {
 		return
@@ -240,7 +235,7 @@ func (h *ActionCredentialsHandler) handleRotate(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	rotated, err := h.service.Rotate(cred.ID, req)
+	rotated, err := h.service.RotateForScope(cred.ID, req, workspaceID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			respondNotFound(w, r, "action_credential")

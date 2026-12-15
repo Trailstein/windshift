@@ -2,6 +2,7 @@ export default {
   "settings": {
     "adminOperations": {
       "tabs": {
+        "httpCapabilities": "قابلیت‌های HTTP",
         "capabilities": "قابلیت ها",
         "credentials": "اعتبارنامه",
         "runnerPools": "استخرهای رانر"
@@ -106,6 +107,9 @@ export default {
         "testFailed": "تست اتصال ناموفق بود"
       },
       "actionCapabilities": {
+        "workspaceHelp": "اقدام‌ها را به مقصدهای عمومی HTTPS متصل کنید. نام دقیق میزبان را وارد کنید و فقط در مسیر از نویسه‌های جایگزین استفاده کنید.",
+        "ownedCredentialHelp": "اعتبارنامه‌ای را انتخاب کنید که در این فضای کاری ایجاد یا نوسازی شده است.",
+        "noCredentials": "هیچ اعتبارنامهٔ فعالی با این محدوده مطابقت ندارد.",
         "workspaceScope": "محدوده فضای کاری",
         "availableAll": "در تمامی فضاهای کاری موجود است",
         "availableAllHelp": "اقدامات در هر فضای کاری می تواند به این قابلیت اشاره کند.",
@@ -127,6 +131,11 @@ export default {
         "apiKeyHeaderPlaceholder": "X-API-Key"
       },
       "actionCredentials": {
+        "usedBy": "استفاده‌شده در",
+        "usageWarning": "این قابلیت‌های HTTP از کار خواهند افتاد: {names}.",
+        "disableTitle": "اعتبارنامه غیرفعال شود؟",
+        "createClient": "ایجاد قابلیت HTTP",
+        "rotateToUse": "پیش از اتصال به قابلیت HTTP این فضای کاری، این اعتبارنامه را در اینجا نوسازی کنید.",
         "title": "اعتبارنامه اقدام",
         "subtitle": "توکن‌های رمزگذاری‌شده API که به‌جای ذخیره‌سازی توکن‌ها به صورت درون خطی، با قابلیت‌های HTTP ارجاع می‌شوند. مقادیر مخفی فقط نوشتن هستند و قابل خواندن نیستند.",
         "add": "اضافه کردن اعتبار",

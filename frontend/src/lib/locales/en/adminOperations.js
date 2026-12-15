@@ -2,6 +2,7 @@ export default {
   settings: {
     adminOperations: {
       tabs: {
+        httpCapabilities: 'HTTP Capabilities',
         capabilities: 'Capabilities',
         credentials: 'Credentials',
         runnerPools: 'Runner Pools',
@@ -106,6 +107,9 @@ export default {
         testFailed: 'Connection test failed',
       },
       actionCapabilities: {
+        workspaceHelp: 'Connect actions to public HTTPS destinations. Use an exact hostname and wildcards only in the path.',
+        ownedCredentialHelp: 'Choose a credential created or rotated in this workspace.',
+        noCredentials: 'No enabled credentials match this scope.',
         workspaceScope: 'Workspace scope',
         availableAll: 'Available in all workspaces',
         availableAllHelp: 'Actions in any workspace can reference this capability.',
@@ -127,6 +131,11 @@ export default {
         apiKeyHeaderPlaceholder: 'X-API-Key',
       },
       actionCredentials: {
+        usedBy: 'Used by',
+        usageWarning: 'These HTTP capabilities will stop working: {names}.',
+        disableTitle: 'Disable credential?',
+        createClient: 'Create HTTP capability',
+        rotateToUse: 'Rotate this credential here before connecting it to a workspace HTTP capability.',
         title: 'Action credentials',
         subtitle: 'Encrypted API tokens referenced by HTTP capabilities instead of storing tokens inline. Secret values are write-only and cannot be read back.',
         add: 'Add credential',

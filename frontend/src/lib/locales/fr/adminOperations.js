@@ -2,6 +2,7 @@ export default {
   settings: {
     adminOperations: {
       tabs: {
+        httpCapabilities: 'Capacités HTTP',
         capabilities: 'Capacités',
         credentials: 'Identifiants',
         runnerPools: 'Pools d’exécutants',
@@ -106,6 +107,9 @@ export default {
         testFailed: 'Échec du test de connexion',
       },
       actionCapabilities: {
+        workspaceHelp: 'Connectez les actions à des adresses HTTPS publiques. Indiquez un hôte précis et utilisez les jokers uniquement dans le chemin.',
+        ownedCredentialHelp: 'Choisissez un identifiant créé ou renouvelé dans cet espace de travail.',
+        noCredentials: 'Aucun identifiant actif pour ce périmètre.',
         workspaceScope: 'Portée de l’espace de travail',
         availableAll: 'Disponible dans tous les espaces de travail',
         availableAllHelp: 'Les actions de n’importe quel espace de travail peuvent faire référence à cette capacité.',
@@ -127,6 +131,11 @@ export default {
         apiKeyHeaderPlaceholder: 'X-API-Key',
       },
       actionCredentials: {
+        usedBy: 'Utilisé par',
+        usageWarning: 'Ces capacités HTTP cesseront de fonctionner : {names}.',
+        disableTitle: 'Désactiver cet identifiant ?',
+        createClient: 'Créer une capacité HTTP',
+        rotateToUse: 'Renouvelez cet identifiant ici avant de le lier à une capacité HTTP de cet espace.',
         title: 'Identifiants d’action',
         subtitle: 'Jetons d’API chiffrés référencés par les capacités HTTP au lieu de stocker les jetons en clair. Les valeurs secrètes sont en écriture seule et ne peuvent pas être relues.',
         add: 'Ajouter un identifiant',

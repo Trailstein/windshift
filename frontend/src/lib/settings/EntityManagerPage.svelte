@@ -59,7 +59,7 @@
    *   onAfterSave?: () => void,
    *   onAfterDelete?: () => void,
    *   onError?: (err: any, phase: 'load' | 'save' | 'delete', item: any) => boolean | void,
-   *   onReady?: (helpers: { reload: () => void }) => void,
+   *   onReady?: (helpers: { reload: () => void, startCreate: () => void }) => void,
    *   errorLabels?: { load?: string, save?: string, delete?: string },
    *   formFields?: import('svelte').Snippet | null,
    *   formModal?: import('svelte').Snippet<[{ item: any, save: () => void, close: () => void, saving: boolean }]> | null,
@@ -149,7 +149,7 @@
 
   onMount(() => {
     void reload();
-    onReady?.({ reload });
+    onReady?.({ reload, startCreate });
   });
 
   function startCreate() {

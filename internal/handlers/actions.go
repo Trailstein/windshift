@@ -73,7 +73,7 @@ func (h *ActionsHandler) isEnabledLLMConnection(connectionID int) bool {
 	return h.repo.IsEnabledLLMConnection(connectionID)
 }
 
-func (h *ActionsHandler) validateCapabilityConfig(w http.ResponseWriter, r *http.Request, capType models.CapabilityType, configStr string, appliesToAllWorkspaces bool, capabilityWorkspaceIDs []int) bool {
+func (h *ActionsHandler) validateCapabilityConfig(w http.ResponseWriter, r *http.Request, capType models.CapabilityType, configStr string, appliesToAllWorkspaces bool, capabilityWorkspaceIDs []int, owner *int) bool {
 	switch capType {
 	case models.CapabilityDockerEnvironment:
 		var config models.DockerEnvironmentConfig
@@ -100,37 +100,8 @@ func (h *ActionsHandler) validateCapabilityConfig(w http.ResponseWriter, r *http
 			respondValidationError(w, r, fmt.Sprintf("Invalid http_client config: %v", err))
 			return false
 		}
-		if len(config.AllowedURLPatterns) == 0 {
-			respondValidationError(w, r, "At least one allowed URL pattern is required")
-			return false
-		}
-		for _, pattern := range config.AllowedURLPatterns {
-			if strings.TrimSpace(pattern) == "" {
-				respondValidationError(w, r, "Allowed URL patterns cannot be blank")
-				return false
-			}
-		}
-		seenHeaders := make(map[string]string, len(config.DefaultHeaders))
-		// default_headers must hold non-sensitive literals only. Auth tokens
-		// live in the credential store; an inline Authorization header here
-		// would be readable by anyone who can list workspace capabilities.
-		for header := range config.DefaultHeaders {
-			if !models.IsValidHTTPHeaderName(header) {
-				respondValidationError(w, r, fmt.Sprintf("Invalid HTTP header name %q in default_headers", header))
-				return false
-			}
-			normalized := strings.ToLower(strings.TrimSpace(header))
-			if previous, exists := seenHeaders[normalized]; exists {
-				respondValidationError(w, r, fmt.Sprintf("Headers %q and %q differ only by case or surrounding whitespace", previous, header))
-				return false
-			}
-			seenHeaders[normalized] = header
-			if models.IsSensitiveHeaderName(header) {
-				respondValidationError(w, r, fmt.Sprintf("Header %q is sensitive — use auth/secret_header_refs to reference a credential instead of placing it in default_headers", header))
-				return false
-			}
-		}
-		if !h.validateHTTPAuthRefs(w, r, &config, appliesToAllWorkspaces, capabilityWorkspaceIDs) {
+		if err := services.ValidateHTTPClient(h.credentialRepo, config, appliesToAllWorkspaces, capabilityWorkspaceIDs, owner); err != nil {
+			respondValidationError(w, r, err.Error())
 			return false
 		}
 	case models.CapabilityLLMConnection:
@@ -150,106 +121,6 @@ func (h *ActionsHandler) validateCapabilityConfig(w http.ResponseWriter, r *http
 	case models.CapabilityRunnerPool:
 		if _, msg := validateRunnerPoolConfig(configStr); msg != "" {
 			respondValidationError(w, r, msg)
-			return false
-		}
-	}
-	return true
-}
-
-// validateHTTPAuthRefs ensures the credentials referenced by Auth /
-// SecretHeaderRefs exist and are in-scope for the capability:
-//   - a global capability (appliesToAllWorkspaces=true) may reference global
-//     credentials only;
-//   - a workspace-scoped capability may reference globals OR credentials
-//     scoped to one of the capability's workspaces.
-//
-// The header names used by Auth/SecretHeaderRefs must themselves be marked as
-// sensitive — i.e. you don't quietly hide a credential reference inside a
-// header that wouldn't otherwise be policed.
-func (h *ActionsHandler) validateHTTPAuthRefs(w http.ResponseWriter, r *http.Request, config *models.HTTPClientConfig, appliesToAllWorkspaces bool, capabilityWorkspaceIDs []int) bool {
-	checkCredScope := func(credentialID int, where string) bool {
-		cred, err := h.credentialRepo.GetActionCredentialByID(credentialID)
-		if err != nil {
-			respondValidationError(w, r, fmt.Sprintf("%s references credential %d which does not exist", where, credentialID))
-			return false
-		}
-		if !cred.IsEnabled {
-			respondValidationError(w, r, fmt.Sprintf("%s references credential %d which is disabled", where, credentialID))
-			return false
-		}
-		if appliesToAllWorkspaces {
-			if !cred.AppliesToAllWorkspaces {
-				respondValidationError(w, r, fmt.Sprintf("%s references workspace-scoped credential %d, but the capability applies to all workspaces — use a credential that applies to all workspaces too", where, credentialID))
-				return false
-			}
-			return true
-		}
-		// Workspace-scoped capability: every workspace it runs in must also be
-		// in the credential's allowlist, otherwise the capability would fail to
-		// resolve in some of them.
-		if services.CanCapabilityReference(cred, capabilityWorkspaceIDs) {
-			return true
-		}
-		respondValidationError(w, r, fmt.Sprintf("%s references credential %d whose workspace allowlist does not cover every workspace the capability runs in", where, credentialID))
-		return false
-	}
-
-	seenSecretHeaders := make(map[string]string, len(config.SecretHeaderRefs)+1)
-	if config.Auth != nil {
-		if config.Auth.CredentialID <= 0 {
-			respondValidationError(w, r, "auth.credential_id is required when auth is set")
-			return false
-		}
-		if strings.TrimSpace(config.Auth.HeaderName) == "" {
-			respondValidationError(w, r, "auth.header_name is required when auth is set")
-			return false
-		}
-		if !models.IsValidHTTPHeaderName(config.Auth.HeaderName) {
-			respondValidationError(w, r, fmt.Sprintf("Invalid auth.header_name %q", config.Auth.HeaderName))
-			return false
-		}
-		if !models.IsSensitiveHeaderName(config.Auth.HeaderName) {
-			respondValidationError(w, r, fmt.Sprintf("auth.header_name %q is not in the sensitive-header allowlist; rename it to a known auth header (e.g. Authorization, X-API-Key) or use default_headers for non-secret literals", config.Auth.HeaderName))
-			return false
-		}
-		normalized := strings.ToLower(strings.TrimSpace(config.Auth.HeaderName))
-		seenSecretHeaders[normalized] = config.Auth.HeaderName
-		if config.Auth.Placement != "" && config.Auth.Placement != "header" {
-			respondValidationError(w, r, fmt.Sprintf("auth.placement %q is not supported (use \"header\")", config.Auth.Placement))
-			return false
-		}
-		if !models.IsValidHTTPAuthScheme(config.Auth.Scheme) {
-			respondValidationError(w, r, "auth.scheme must be a single HTTP auth-scheme token without spaces")
-			return false
-		}
-		if !checkCredScope(config.Auth.CredentialID, "auth") {
-			return false
-		}
-	}
-	for headerName, credentialID := range config.SecretHeaderRefs {
-		if strings.TrimSpace(headerName) == "" {
-			respondValidationError(w, r, "secret_header_refs contains an empty header name")
-			return false
-		}
-		if !models.IsValidHTTPHeaderName(headerName) {
-			respondValidationError(w, r, fmt.Sprintf("Invalid secret_header_refs header name %q", headerName))
-			return false
-		}
-		if !models.IsSensitiveHeaderName(headerName) {
-			respondValidationError(w, r, fmt.Sprintf("secret_header_refs header %q is not in the sensitive-header allowlist; use default_headers for non-secret literals", headerName))
-			return false
-		}
-		normalized := strings.ToLower(strings.TrimSpace(headerName))
-		if previous, exists := seenSecretHeaders[normalized]; exists {
-			respondValidationError(w, r, fmt.Sprintf("Secret headers %q and %q target the same HTTP header", previous, headerName))
-			return false
-		}
-		seenSecretHeaders[normalized] = headerName
-		if credentialID <= 0 {
-			respondValidationError(w, r, fmt.Sprintf("secret_header_refs[%q] must reference a credential id > 0", headerName))
-			return false
-		}
-		if !checkCredScope(credentialID, fmt.Sprintf("secret_header_refs[%q]", headerName)) {
 			return false
 		}
 	}
@@ -345,7 +216,7 @@ func (h *ActionsHandler) CreateCapability(w http.ResponseWriter, r *http.Request
 	if appliesAll {
 		workspaceIDs = nil
 	}
-	if !h.validateCapabilityConfig(w, r, req.CapabilityType, req.Config, appliesAll, workspaceIDs) {
+	if !h.validateCapabilityConfig(w, r, req.CapabilityType, req.Config, appliesAll, workspaceIDs, nil) {
 		return
 	}
 	poolCfg, _ := validateRunnerPoolConfig(req.Config)
@@ -443,6 +314,10 @@ func (h *ActionsHandler) UpdateCapability(w http.ResponseWriter, r *http.Request
 	} else {
 		effectiveWorkspaceIDs = nil
 	}
+	if owner := capability.OwnerWorkspaceID; owner != nil && (len(effectiveWorkspaceIDs) != 1 || effectiveWorkspaceIDs[0] != *owner) {
+		respondValidationError(w, r, "Workspace HTTP clients cannot change scope")
+		return
+	}
 	candidateConfig := capability.Config
 	if req.Config != nil {
 		candidateConfig = *req.Config
@@ -452,7 +327,7 @@ func (h *ActionsHandler) UpdateCapability(w http.ResponseWriter, r *http.Request
 	// workspace-only credential can be stranded behind a newly-global HTTP
 	// capability without the update endpoint noticing.
 	if req.Config != nil || req.AppliesToAllWorkspaces != nil || req.WorkspaceIDs != nil || (req.IsEnabled != nil && *req.IsEnabled) {
-		if !h.validateCapabilityConfig(w, r, capability.CapabilityType, candidateConfig, capability.AppliesToAllWorkspaces, effectiveWorkspaceIDs) {
+		if !h.validateCapabilityConfig(w, r, capability.CapabilityType, candidateConfig, capability.AppliesToAllWorkspaces, effectiveWorkspaceIDs, capability.OwnerWorkspaceID) {
 			return
 		}
 	}

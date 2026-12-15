@@ -2,6 +2,7 @@ export default {
   settings: {
     adminOperations: {
       tabs: {
+        httpCapabilities: 'HTTP-инструменты',
         capabilities: 'Инструменты',
         credentials: 'Секреты',
         runnerPools: 'Пулы раннеров',
@@ -106,6 +107,9 @@ export default {
         testFailed: 'Не удалось проверить модель',
       },
       actionCapabilities: {
+        workspaceHelp: 'Подключите действия к публичным адресам HTTPS. Укажите точное имя хоста, подстановочные символы можно использовать только в пути.',
+        ownedCredentialHelp: 'Выберите секрет, созданный или обновлённый в этом пространстве.',
+        noCredentials: 'Нет активных секретов для выбранной области.',
         workspaceScope: 'Доступность',
         availableAll: 'Во всех рабочих пространствах',
         availableAllHelp: 'Действия из любого рабочего пространства смогут использовать этот инструмент.',
@@ -127,6 +131,11 @@ export default {
         apiKeyHeaderPlaceholder: 'X-API-Key',
       },
       actionCredentials: {
+        usedBy: 'Используется',
+        usageWarning: 'Перестанут работать следующие HTTP-инструменты: {names}.',
+        disableTitle: 'Отключить секрет?',
+        createClient: 'Создать HTTP-инструмент',
+        rotateToUse: 'Обновите секрет в этом пространстве, чтобы подключить его к HTTP-инструменту.',
         title: 'Секреты для действий',
         subtitle: 'Здесь хранятся токены и ключи для HTTP-инструментов. Значения зашифрованы и после сохранения не отображаются.',
         add: 'Добавить секрет',
