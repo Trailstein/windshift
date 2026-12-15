@@ -818,6 +818,96 @@ func (nm *NotificationManager) queryNotifications(userID, limit, offset int) ([]
 	return notifications, nil
 }
 
+// notificationCandidateBatchSize bounds how many rows one inbox read fetches
+// before releasing the connection for authorization checks.
+const notificationCandidateBatchSize = 100
+
+const notificationSelectColumns = `id, user_id, title, message, type, timestamp, read, seen_at, avatar, action_url, metadata,
+	authorization_scope, workspace_id, item_id, source_type, source_id,
+	referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
+	created_at, updated_at`
+
+type notificationRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanNotification(row notificationRowScanner) (models.Notification, error) {
+	var notification models.Notification
+	var avatar, actionURL, metadata, sourceType, referencedEntityType, referencedPermission *string
+	if err := row.Scan(
+		&notification.ID, &notification.UserID, &notification.Title, &notification.Message, &notification.Type,
+		&notification.Timestamp, &notification.Read, &notification.SeenAt, &avatar, &actionURL, &metadata,
+		&notification.AuthorizationScope, &notification.WorkspaceID, &notification.ItemID, &sourceType, &notification.SourceID,
+		&referencedEntityType, &notification.ReferencedEntityID, &notification.ReferencedWorkspaceID, &referencedPermission,
+		&notification.CreatedAt, &notification.UpdatedAt,
+	); err != nil {
+		return notification, err
+	}
+	if avatar != nil {
+		notification.Avatar = *avatar
+	}
+	if actionURL != nil {
+		notification.ActionURL = *actionURL
+	}
+	if metadata != nil {
+		notification.Metadata = *metadata
+	}
+	if sourceType != nil {
+		notification.SourceType = *sourceType
+	}
+	if referencedEntityType != nil {
+		notification.ReferencedEntityType = *referencedEntityType
+	}
+	if referencedPermission != nil {
+		notification.ReferencedWorkspacePermission = *referencedPermission
+	}
+	return notification, nil
+}
+
+type notificationCursor struct {
+	timestamp time.Time
+	id        int
+	set       bool
+}
+
+// loadNotificationCandidates reads one bounded keyset batch and closes its
+// rows before returning so callers can run authorization lookups without
+// holding a read connection.
+func (nm *NotificationManager) loadNotificationCandidates(ctx context.Context, userID int, unreadOnly bool, cursor notificationCursor, cutoff time.Time, batchSize int) ([]models.Notification, error) {
+	query := `SELECT ` + notificationSelectColumns + `
+		FROM notifications
+		WHERE user_id = ? AND timestamp >= ?`
+	args := []any{userID, cutoff}
+	if unreadOnly {
+		query += " AND read = FALSE"
+	}
+	if cursor.set {
+		query += " AND (timestamp, id) < (?, ?)"
+		args = append(args, cursor.timestamp, cursor.id)
+	}
+	query += " ORDER BY timestamp DESC, id DESC LIMIT ?"
+	args = append(args, batchSize)
+
+	rows, err := nm.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	notifications := make([]models.Notification, 0, batchSize)
+	for rows.Next() {
+		notification, err := scanNotification(rows)
+		if err != nil {
+			return nil, err
+		}
+		notifications = append(notifications, notification)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return notifications, nil
+}
+
 // GetVisibleUserNotifications applies current authorization before paginating
 // tray results. Legacy, unknown, and incomplete scopes fail closed.
 func (nm *NotificationManager) GetVisibleUserNotifications(userID int, snapshot *services.NotificationAuthorizationSnapshot, limit, offset int) ([]models.Notification, error) {
@@ -827,69 +917,39 @@ func (nm *NotificationManager) GetVisibleUserNotifications(userID int, snapshot 
 // GetVisibleUserNotificationsContext can restrict the tray to unread notices
 // before applying the authorization-aware offset.
 func (nm *NotificationManager) GetVisibleUserNotificationsContext(ctx context.Context, userID int, snapshot *services.NotificationAuthorizationSnapshot, unreadOnly bool, limit, offset int) ([]models.Notification, error) {
-	query := `
-		SELECT id, user_id, title, message, type, timestamp, read, seen_at, avatar, action_url, metadata,
-		       authorization_scope, workspace_id, item_id, source_type, source_id,
-		       referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
-		       created_at, updated_at
-		FROM notifications
-		WHERE user_id = ? AND timestamp >= ? AND (? = FALSE OR read = FALSE)
-		ORDER BY timestamp DESC, id DESC
-	`
-	rows, err := nm.db.QueryContext(ctx, query, userID, time.Now().Add(-notificationTrayRetention), unreadOnly)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	notifications := make([]models.Notification, 0)
-	for rows.Next() {
-		var notification models.Notification
-		var avatar, actionURL, metadata, sourceType, referencedEntityType, referencedPermission *string
-		if err := rows.Scan(
-			&notification.ID, &notification.UserID, &notification.Title, &notification.Message, &notification.Type,
-			&notification.Timestamp, &notification.Read, &notification.SeenAt, &avatar, &actionURL, &metadata,
-			&notification.AuthorizationScope, &notification.WorkspaceID, &notification.ItemID, &sourceType, &notification.SourceID,
-			&referencedEntityType, &notification.ReferencedEntityID, &notification.ReferencedWorkspaceID, &referencedPermission,
-			&notification.CreatedAt, &notification.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		if avatar != nil {
-			notification.Avatar = *avatar
-		}
-		if actionURL != nil {
-			notification.ActionURL = *actionURL
-		}
-		if metadata != nil {
-			notification.Metadata = *metadata
-		}
-		if sourceType != nil {
-			notification.SourceType = *sourceType
-		}
-		if referencedEntityType != nil {
-			notification.ReferencedEntityType = *referencedEntityType
-		}
-		if referencedPermission != nil {
-			notification.ReferencedWorkspacePermission = *referencedPermission
-		}
-		visible, err := snapshot.Visible(notification)
+	cutoff := time.Now().Add(-notificationTrayRetention)
+	notifications := make([]models.Notification, 0, limit)
+	var cursor notificationCursor
+	for {
+		candidates, err := nm.loadNotificationCandidates(ctx, userID, unreadOnly, cursor, cutoff, notificationCandidateBatchSize)
 		if err != nil {
 			return nil, err
 		}
-		if !visible {
-			continue
+		if len(candidates) == 0 {
+			return notifications, nil
 		}
-		if offset > 0 {
-			offset--
-			continue
+		for _, notification := range candidates {
+			cursor = notificationCursor{timestamp: notification.Timestamp, id: notification.ID, set: true}
+			visible, err := snapshot.Visible(notification)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+			if offset > 0 {
+				offset--
+				continue
+			}
+			notifications = append(notifications, notification)
+			if len(notifications) >= limit {
+				return notifications, nil
+			}
 		}
-		notifications = append(notifications, notification)
-		if len(notifications) >= limit {
-			break
+		if len(candidates) < notificationCandidateBatchSize {
+			return notifications, nil
 		}
 	}
-	return notifications, rows.Err()
 }
 
 // GetVisibleUserNotificationsAfter returns one descending page of visible
@@ -900,75 +960,38 @@ func (nm *NotificationManager) GetVisibleUserNotificationsAfter(ctx context.Cont
 	if limit <= 0 {
 		limit = 50
 	}
-	query := `
-		SELECT id, user_id, title, message, type, timestamp, read, seen_at, avatar, action_url, metadata,
-		       authorization_scope, workspace_id, item_id, source_type, source_id,
-		       referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
-		       created_at, updated_at
-		FROM notifications
-		WHERE user_id = ? AND timestamp >= ?
-	`
-	args := []any{userID, time.Now().Add(-notificationTrayRetention)}
+	cutoff := time.Now().Add(-notificationTrayRetention)
+	cursor := notificationCursor{}
 	if !beforeTimestamp.IsZero() {
-		query += " AND (timestamp < ? OR (timestamp = ? AND id < ?))"
-		args = append(args, beforeTimestamp, beforeTimestamp, beforeID)
+		cursor = notificationCursor{timestamp: beforeTimestamp, id: beforeID, set: true}
 	}
-	query += " ORDER BY timestamp DESC, id DESC"
-	rows, err := nm.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = rows.Close() }()
-
 	notifications := make([]models.Notification, 0, limit)
-	hasMore := false
-	for rows.Next() {
-		var notification models.Notification
-		var avatar, actionURL, metadata, sourceType, referencedEntityType, referencedPermission *string
-		if err := rows.Scan(
-			&notification.ID, &notification.UserID, &notification.Title, &notification.Message, &notification.Type,
-			&notification.Timestamp, &notification.Read, &notification.SeenAt, &avatar, &actionURL, &metadata,
-			&notification.AuthorizationScope, &notification.WorkspaceID, &notification.ItemID, &sourceType, &notification.SourceID,
-			&referencedEntityType, &notification.ReferencedEntityID, &notification.ReferencedWorkspaceID, &referencedPermission,
-			&notification.CreatedAt, &notification.UpdatedAt,
-		); err != nil {
-			return nil, false, err
-		}
-		if avatar != nil {
-			notification.Avatar = *avatar
-		}
-		if actionURL != nil {
-			notification.ActionURL = *actionURL
-		}
-		if metadata != nil {
-			notification.Metadata = *metadata
-		}
-		if sourceType != nil {
-			notification.SourceType = *sourceType
-		}
-		if referencedEntityType != nil {
-			notification.ReferencedEntityType = *referencedEntityType
-		}
-		if referencedPermission != nil {
-			notification.ReferencedWorkspacePermission = *referencedPermission
-		}
-		visible, err := snapshot.Visible(notification)
+	for {
+		candidates, err := nm.loadNotificationCandidates(ctx, userID, false, cursor, cutoff, notificationCandidateBatchSize)
 		if err != nil {
 			return nil, false, err
 		}
-		if !visible {
-			continue
+		if len(candidates) == 0 {
+			return notifications, false, nil
 		}
-		if len(notifications) >= limit {
-			hasMore = true
-			break
+		for _, notification := range candidates {
+			cursor = notificationCursor{timestamp: notification.Timestamp, id: notification.ID, set: true}
+			visible, err := snapshot.Visible(notification)
+			if err != nil {
+				return nil, false, err
+			}
+			if !visible {
+				continue
+			}
+			if len(notifications) >= limit {
+				return notifications, true, nil
+			}
+			notifications = append(notifications, notification)
 		}
-		notifications = append(notifications, notification)
+		if len(candidates) < notificationCandidateBatchSize {
+			return notifications, false, nil
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	return notifications, hasMore, nil
 }
 
 // ListVisibleNotifications resolves the caller's authorization snapshot and
