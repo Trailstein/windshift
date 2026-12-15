@@ -3,24 +3,28 @@
 # Generates .env file with SSO_SECRET for first-time setup
 
 set -e
+umask 077
 
 cd "$(dirname "$0")"
 
-# Create .env from example if it doesn't exist
-if [ ! -f .env ]; then
-    cp .env.example .env
+if [[ -L .env || ( -e .env && ! -f .env ) ]]; then
+    echo "Cannot initialize .env: expected a regular file, not a link or special file" >&2
+    exit 1
+fi
+if [[ ! -e .env ]]; then
+    ( set -C; cat .env.example > .env )
     echo "Created .env from template"
 fi
+chmod 600 .env
 
 # Generate SSO_SECRET only if not already set
-if grep -q "^SSO_SECRET=$" .env 2>/dev/null; then
+if grep -q '^SSO_SECRET=$' .env; then
     SSO_SECRET=$(openssl rand -hex 32)
-    # Use portable sed syntax (works on both Linux and macOS)
-    if [[ "$OSTYPE" == "darwin"* ]]; then
-        sed -i '' "s/^SSO_SECRET=$/SSO_SECRET=$SSO_SECRET/" .env
-    else
-        sed -i "s/^SSO_SECRET=$/SSO_SECRET=$SSO_SECRET/" .env
-    fi
+    replacement=$(mktemp .env.XXXXXX)
+    trap 'rm -f "$replacement"' EXIT
+    sed -f /dev/stdin .env > "$replacement" <<< "s/^SSO_SECRET=$/SSO_SECRET=$SSO_SECRET/"
+    mv "$replacement" .env
+    trap - EXIT
     echo "Generated SSO_SECRET"
 else
     echo "SSO_SECRET already configured, skipping"
