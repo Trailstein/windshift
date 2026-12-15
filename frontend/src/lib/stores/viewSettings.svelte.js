@@ -1,6 +1,7 @@
 import { collections } from '../api/collections.js';
 import {
   COLLECTION_VIEW_IDS,
+  testsSection,
   workspaceOnlyViews,
   workspaceViewItems,
 } from '../navigation/workspaceNavigation.js';
@@ -10,11 +11,11 @@ import { collectionStore } from './collectionContext.js';
 // enabled-views setting or its lookup fails.
 const ALL_VIEW_IDS = workspaceViewItems.map((view) => view.id);
 
-// Every toggleable workspace nav item (views plus the workspace-only tools
-// entries). The ids mirror models.WorkspaceNavItemIDs on the backend;
-// test-management entries are not toggleable and stay gated by module and
-// permission only.
-export const ALL_NAV_IDS = [...ALL_VIEW_IDS, ...workspaceOnlyViews.map((view) => view.id)];
+export const ALL_NAV_IDS = [
+  ...ALL_VIEW_IDS,
+  testsSection.id,
+  ...workspaceOnlyViews.map((view) => view.id),
+];
 
 // Registry order for nav ids, so locally applied sets match server ordering.
 const NAV_ID_ORDER = new Map(ALL_NAV_IDS.map((id, index) => [id, index]));
@@ -174,6 +175,10 @@ function createViewSettingsStore() {
     },
     load,
     entryFor,
+    testsVisible: (workspaceId, collectionId, modules) =>
+      !collectionId &&
+      modules?.test_management_enabled &&
+      enabledNavIds(workspaceId).includes(testsSection.id),
     requirementsEnabled: (workspaceId) =>
       Boolean(workspaceId) && enabledNavIds(workspaceId).includes('requirements'),
     applyEnabledViews,

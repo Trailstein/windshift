@@ -80,12 +80,9 @@ export function workspaceNavigationProvider(ctx) {
   }
 
   if (
-    modules?.test_management_enabled &&
-    workspacePermissions.canViewTests(workspaceId) &&
-    !collectionId
+    viewSettingsStore.testsVisible(workspaceId, collectionId, modules) &&
+    workspacePermissions.canViewTests(workspaceId)
   ) {
-    // Test entries are not nav-configurable; module and permission gating
-    // decide their visibility.
     for (const view of testNavigationItems) {
       const slug = view.id === 'test-cases' ? 'tests' : `tests/${view.id.replace(/^test-/, '')}`;
       const label = t(view.labelKey);

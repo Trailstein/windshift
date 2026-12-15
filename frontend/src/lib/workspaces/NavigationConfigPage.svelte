@@ -11,7 +11,7 @@
   import Button from '../components/Button.svelte';
   import {
     COLLECTION_VIEW_IDS,
-    testNavigationItems,
+    testsSection,
     workspaceOnlyViews,
     workspaceViewItems,
   } from '../navigation/workspaceNavigation.js';
@@ -40,11 +40,6 @@
   let collectionName = $state('');
   let defaultView = $state(null);
 
-  // Mirrors the collection-context sidebar: overview plus the configurable
-  // views. A workspace collection has no test entries in its nav, so its
-  // config page must not offer them; the workspace scope keeps the tests and
-  // tools sections for orientation. A global collection lives outside any
-  // workspace nav, so only the views section applies there.
   const isCollectionScope = $derived(Boolean(collectionId));
   const sections = $derived.by(() => {
     // Collection scopes may only toggle the collection-scoped views; the
@@ -69,7 +64,7 @@
     }
     return [
       ...scoped,
-      { id: 'tests', title: t('commandPalette.commands.tests.label'), fixed: true, moduleGated: true, rows: testNavigationItems },
+      { id: testsSection.id, title: null, moduleGated: true, rows: [testsSection] },
       {
         id: 'tools',
         title: t('actions.config.tools'),
@@ -311,7 +306,8 @@
   {@const ItemIcon = row.icon}
   {@const label = t(row.labelKey)}
   {@const locked = row.fixed || section.fixed}
-  {@const on = locked || isEnabled(row.id)}
+  {@const moduleDisabled = section.moduleGated && !$moduleSettings.test_management_enabled}
+  {@const on = !moduleDisabled && (locked || isEnabled(row.id))}
   <div
     class="flex items-center justify-between gap-4 px-4 py-3 transition-opacity {on ? '' : 'opacity-40 hover:opacity-70'}"
     data-testid={`nav-config-row-${row.id}`}
@@ -324,8 +320,10 @@
         <div class="text-sm truncate" style="color: var(--ds-text);">{label}</div>
         {#if row.fixed && row.adminOnly}
           <div class="text-xs" style="color: var(--ds-text-subtle);">{t('navConfig.adminOnlyHint')}</div>
-        {:else if section.moduleGated && !$moduleSettings.test_management_enabled}
+        {:else if moduleDisabled}
           <div class="text-xs" style="color: var(--ds-text-subtle);">{t('navConfig.moduleHint')}</div>
+        {:else if row.id === testsSection.id}
+          <div class="text-xs text-ds-text-subtle">{t(row.tooltipKey)}</div>
         {:else if !locked && !isCollectionScope && row.id === defaultView}
           <div class="text-xs" style="color: var(--ds-text-subtle);">{t('navConfig.defaultViewHint')}</div>
         {/if}
@@ -340,7 +338,7 @@
         <Toggle
           size="small"
           checked={on}
-          disabled={on && !canToggleOff(row)}
+          disabled={moduleDisabled || (on && !canToggleOff(row))}
           ariaLabel={label}
           dataTestid={`nav-config-toggle-${row.id}`}
           onchange={() => toggleRow(row)}

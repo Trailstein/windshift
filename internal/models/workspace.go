@@ -338,16 +338,10 @@ func (p IterationPatch) Apply(existing Iteration) Iteration {
 // settings can toggle, in navigation order.
 var BoardViewIDs = []string{"backlog", "board", "list", "tree", "map", "roadmap"}
 
-// WorkspaceNavItemIDs lists every navigable workspace entry that view
-// visibility settings can toggle at the workspace scope: the
-// collection-scoped BoardViewIDs plus the workspace-only tools entries (the
-// ids used by the frontend navigation registry). Test-management entries are
-// deliberately absent — they are core navigation for testing workspaces — as
-// are overview, look-and-feel, and settings: overview is the disabled-view
-// redirect fallback and the others are admin affordances, not workspace
-// feature surfaces.
+// WorkspaceNavItemIDs mirrors the workspace navigation registry. The tests
+// section toggles as a unit; its individual links are not valid overrides.
 var WorkspaceNavItemIDs = append(slices.Clone(BoardViewIDs),
-	"queue", "agents", "iterations", "milestones", "analytics", "actions", "pages", "requirements",
+	"queue", "tests", "agents", "iterations", "milestones", "analytics", "actions", "pages", "requirements",
 )
 
 // DefaultWorkspaceNavItemIDs is the workspace-scope nav set a workspace gets

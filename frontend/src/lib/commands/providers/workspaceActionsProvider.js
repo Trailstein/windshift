@@ -1,3 +1,4 @@
+import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
 import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
 import { BUCKET } from '../buckets.js';
 import { createCommand } from '../types.js';
@@ -63,8 +64,7 @@ export function workspaceActionsProvider(ctx) {
     );
   }
 
-  // Test management create actions when module enabled in this workspace
-  if (modules?.test_management_enabled) {
+  if (viewSettingsStore.testsVisible(workspaceId, collectionId, modules)) {
     const testBase = `/workspaces/${workspaceId}/tests`;
     const makeTrigger = (label, descriptionKey, eventName, route, keywords) =>
       createCommand({

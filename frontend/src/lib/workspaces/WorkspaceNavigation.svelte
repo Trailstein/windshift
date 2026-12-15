@@ -92,7 +92,10 @@
   // Permission-based visibility
   const canViewTests = $derived.by(() => workspacePermissions.canViewTests(workspaceId));
   const testCaseNavigation = getContext(TEST_CASE_NAVIGATION);
-  const showTests = $derived($moduleSettings.test_management_enabled && canViewTests && !currentCollectionId && !$currentWorkspace?.is_personal);
+  const showTests = $derived(
+    canViewTests && !$currentWorkspace?.is_personal &&
+    viewSettingsStore.testsVisible(workspaceId, currentCollectionId, $moduleSettings)
+  );
   const inTests = $derived(showTests && activeTestNavId !== null);
   const canManageActions = $derived.by(() => workspacePermissions.canManageActions(workspaceId));
   const canAdmin = $derived.by(() => workspacePermissions.canAdminWorkspace(workspaceId));
@@ -112,11 +115,6 @@
       if (view.id === 'pages' || view.id === 'requirements') return canViewPages;
       return true;
     });
-  });
-  const visibleTestNavItems = $derived.by(() => {
-    // Test entries are not nav-configurable; module and permission gating
-    // decide their visibility.
-    return testNavigationItems;
   });
   // Entry points mirror the backend's write gates: the workspace-default
   // navigation is workspace-admin territory, while a collection's views
@@ -472,7 +470,7 @@
 {/snippet}
 
 {#snippet testLinks(collapsed)}
-  {#each visibleTestNavItems as view (view.id)}
+  {#each testNavigationItems as view (view.id)}
     {@const link = { href: getTestNavigationUrl(view.id), label: viewLabel(view), tooltip: viewTooltip(view), icon: view.icon, isActive: activeTestNavId === view.id, testId: `workspace-nav-${view.id}` }}
     {#if collapsed}
       {@render collapsedNavIcon(link)}

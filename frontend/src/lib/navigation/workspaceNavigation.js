@@ -136,6 +136,14 @@ export const workspaceOnlyViews = [
   },
 ];
 
+/** @type {WorkspaceView} */
+export const testsSection = {
+  id: 'tests',
+  labelKey: 'commandPalette.commands.tests.label',
+  tooltipKey: 'commandPalette.commands.tests.description',
+  icon: FileCheck,
+};
+
 /** @type {WorkspaceView[]} */
 export const testNavigationItems = [
   {

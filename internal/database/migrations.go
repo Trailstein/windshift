@@ -4871,7 +4871,33 @@ END $$;
 		SQLite:        issueCommentOutboxMigration,
 		Postgres:      issueCommentOutboxMigration,
 	},
+	{
+		Version:       "20261215_workspace_tests_navigation",
+		Name:          "Keep Tests visible in existing workspace navigation overrides",
+		CheckSQLite:   `SELECT NOT EXISTS (SELECT 1 FROM board_configurations WHERE ` + sqliteMissingTestsSection + `)`,
+		CheckPostgres: `SELECT CASE WHEN EXISTS (SELECT 1 FROM board_configurations WHERE ` + pgMissingTestsSection + `) THEN 0 ELSE 1 END`,
+		SQLite: `UPDATE board_configurations
+			SET view_settings = json_insert(view_settings, '$.enabled_views[#]', 'tests')
+			WHERE ` + sqliteMissingTestsSection,
+		Postgres: `UPDATE board_configurations
+			SET view_settings = jsonb_set(view_settings, '{enabled_views}', (view_settings->'enabled_views') || '["tests"]'::jsonb)
+			WHERE ` + pgMissingTestsSection,
+	},
 }
+
+// Overrides containing only obsolete IDs inherit defaults. Adding "tests"
+// to those would instead hide every other entry.
+const preTestsNavIDs = `'backlog','board','list','tree','map','roadmap','queue','agents',
+	'iterations','milestones','analytics','actions','pages','requirements'`
+
+const sqliteMissingTestsSection = `workspace_id IS NOT NULL AND json_valid(view_settings)
+	AND json_type(view_settings, '$.enabled_views') = 'array'
+	AND EXISTS (SELECT 1 FROM json_each(view_settings, '$.enabled_views') WHERE value IN (` + preTestsNavIDs + `))
+	AND NOT EXISTS (SELECT 1 FROM json_each(view_settings, '$.enabled_views') WHERE value = 'tests')`
+
+const pgMissingTestsSection = `workspace_id IS NOT NULL AND jsonb_typeof(view_settings->'enabled_views') = 'array'
+	AND jsonb_exists_any(view_settings->'enabled_views', ARRAY[` + preTestsNavIDs + `])
+	AND NOT jsonb_exists(view_settings->'enabled_views', 'tests')`
 
 const issueCommentOutboxMigration = `
 	CREATE TABLE IF NOT EXISTS issue_comment_outbox (
