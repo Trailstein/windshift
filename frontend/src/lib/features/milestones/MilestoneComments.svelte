@@ -77,9 +77,9 @@
 		} catch (err) {
 			console.error('Failed to load milestone comments:', err);
 			error = t('comments.failedToLoad');
-			comments = [];
 			hasMore = false;
-			totalCount = 0;
+			olderCursor = '';
+			totalCount = comments.length;
 		} finally {
 			loading = false;
 		}

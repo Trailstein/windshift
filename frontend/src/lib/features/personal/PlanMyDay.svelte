@@ -25,6 +25,7 @@
   let plan = $state(null);
   let error = $state('');
   let scheduled = $state(false);
+  let scheduledOutcome = $state({ total: 0, skipped: 0 });
   let scheduleErrors = $state([]);
   let connections = $state([]);
   let selectedConnectionId = $state(null);
@@ -51,6 +52,7 @@
     error = '';
     plan = null;
     scheduled = false;
+    scheduledOutcome = { total: 0, skipped: 0 };
     scheduleErrors = [];
 
     try {
@@ -83,11 +85,13 @@
       String(today.getMonth() + 1).padStart(2, '0') + '-' +
       String(today.getDate()).padStart(2, '0');
 
-    if (schedulableActivities.length === 0) {
+    const targets = schedulableActivities;
+    const skippedAtSubmit = (plan.activities?.length ?? 0) - targets.length;
+    if (targets.length === 0) {
       scheduling = false;
       return;
     }
-    const promises = schedulableActivities.map(async (activity) => {
+    const promises = targets.map(async (activity) => {
       try {
         await fetchAPI(`/items/${activity.item_id}/schedule`, {
           method: 'POST',
@@ -111,8 +115,10 @@
       .map((r) => r.reason.message);
 
     if (failed.length === 0) {
+      scheduledOutcome = { total: targets.length, skipped: skippedAtSubmit };
       scheduled = true;
     } else if (failed.length < results.length) {
+      scheduledOutcome = { total: targets.length, skipped: skippedAtSubmit };
       scheduleErrors = failed;
       scheduled = true;
     } else {
@@ -286,9 +292,9 @@
           </div>
           <p class="text-sm" style="color: var(--ds-text);">
             {#if scheduleErrors.length > 0}
-              Scheduled {schedulableActivities.length - scheduleErrors.length} of {schedulableActivities.length} items{skippedActivityCount > 0 ? `; ${skippedActivityCount} skipped` : ''}
-            {:else if skippedActivityCount > 0}
-              Scheduled {schedulableActivities.length} item{schedulableActivities.length !== 1 ? 's' : ''}; {skippedActivityCount} skipped
+              Scheduled {scheduledOutcome.total - scheduleErrors.length} of {scheduledOutcome.total} items{scheduledOutcome.skipped > 0 ? `; ${scheduledOutcome.skipped} skipped` : ''}
+            {:else if scheduledOutcome.skipped > 0}
+              Scheduled {scheduledOutcome.total} item{scheduledOutcome.total !== 1 ? 's' : ''}; {scheduledOutcome.skipped} skipped
             {:else}
               All items have been added to your calendar
             {/if}

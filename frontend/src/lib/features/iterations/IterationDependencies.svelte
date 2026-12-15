@@ -73,10 +73,16 @@
   );
   const hasAcceptableSuggestions = $derived(acceptableIndexes.length > 0);
 
+  let autoSelectedResult = null;
   $effect(() => {
-    if (result?.suggestions?.length > 0) {
-      selected = new Set(acceptableIndexes);
+    const current = result;
+    if (!current) {
+      autoSelectedResult = null;
+      return;
     }
+    if (current === autoSelectedResult) return;
+    autoSelectedResult = current;
+    selected = new Set(acceptableIndexes);
   });
 
   async function analyze() {

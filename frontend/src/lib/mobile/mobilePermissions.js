@@ -1,3 +1,5 @@
+import { canCreateRequirement } from '../features/requirements/requirementFormHelpers.js';
+
 function hasRequirementsAccess(workspaceId, viewSettingsStore, workspacePermissions) {
   return (
     viewSettingsStore.requirementsEnabled(workspaceId) &&
@@ -18,6 +20,14 @@ export function mobileRequirementWorkspaces(
   );
 }
 
+export function canCreateMobileRequirements(workspaces, viewSettingsStore, workspacePermissions) {
+  return (workspaces ?? []).some(
+    (workspace) =>
+      viewSettingsStore.requirementsEnabled(workspace.id) &&
+      canCreateRequirement(workspacePermissions, workspace.id)
+  );
+}
+
 export function canOpenMobileRequirements(
   view,
   workspaceId,
@@ -27,6 +37,9 @@ export function canOpenMobileRequirements(
 ) {
   if (view === 'mobile-requirement-detail') {
     return hasRequirementsAccess(workspaceId, viewSettingsStore, workspacePermissions);
+  }
+  if (view === 'mobile-requirement-create') {
+    return canCreateMobileRequirements(regularWorkspaces, viewSettingsStore, workspacePermissions);
   }
   return (
     mobileRequirementWorkspaces(regularWorkspaces, viewSettingsStore, workspacePermissions).length >

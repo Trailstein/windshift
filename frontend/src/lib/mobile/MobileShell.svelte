@@ -58,7 +58,12 @@
     canOpenMobileRequirements(
       view,
       $currentRoute.params.workspaceId,
-      $workspacesStore.regularWorkspaces,
+      view === 'mobile-requirement-create'
+        ? [
+            ...($workspacesStore.personalWorkspace ? [$workspacesStore.personalWorkspace] : []),
+            ...$workspacesStore.regularWorkspaces,
+          ]
+        : $workspacesStore.regularWorkspaces,
       viewSettingsStore,
       workspacePermissions
     )

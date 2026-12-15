@@ -154,7 +154,7 @@
         assignee_id: user.id,
         limit: 50
       });
-      const assignedItems = (assignedResponse.data ?? []).filter(canScheduleItem);
+      const assignedItems = assignedResponse.data ?? [];
 
       // 2. Items from personal workspace (regardless of assignee)
       let personalItems = [];
@@ -163,7 +163,7 @@
           workspace_id: workspace.id,
           limit: 50
         });
-        personalItems = (personalResponse.data ?? []).filter(canScheduleItem);
+        personalItems = personalResponse.data ?? [];
       }
 
       // Merge and deduplicate by item ID
@@ -753,7 +753,7 @@
           <div class="space-y-3">
             {#each assignedWorkItems as item}
               <div
-                class="rounded p-3 border transition-colors cursor-move shadow-sm sidebar-item"
+                class="rounded p-3 border transition-colors shadow-sm sidebar-item {canScheduleItem(item) ? 'cursor-move' : ''}"
                 style="background-color: var(--ds-surface); border-color: var(--ds-border);"
                 role="button"
                 tabindex="0"

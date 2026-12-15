@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { canCreateRequirementInAnyWorkspace } from '../../features/requirements/requirementFormHelpers.js';
+import { mobileRequirementWorkspaces } from '../../mobile/mobilePermissions.js';
 import { aiStore } from '../../stores/aiStore.svelte.js';
 import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
 import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
@@ -64,10 +65,12 @@ export function mobileNavigationProvider({ t }) {
     }),
   ];
 
-  const workspaces = get(workspacesStore).regularWorkspaces.filter(
-    (ws) =>
-      viewSettingsStore.requirementsEnabled(ws.id) &&
-      workspacePermissions.hasPermission(ws.id, 'page.view')
+  const store = get(workspacesStore);
+  const regularWorkspaces = store.regularWorkspaces;
+  const workspaces = mobileRequirementWorkspaces(
+    regularWorkspaces,
+    viewSettingsStore,
+    workspacePermissions
   );
   if (workspaces.length) {
     out.push(
@@ -81,7 +84,11 @@ export function mobileNavigationProvider({ t }) {
       })
     );
   }
-  if (canCreateRequirementInAnyWorkspace(workspacePermissions, workspaces)) {
+  const creatableWorkspaces = [
+    ...(store.personalWorkspace ? [store.personalWorkspace] : []),
+    ...regularWorkspaces,
+  ].filter((ws) => viewSettingsStore.requirementsEnabled(ws.id));
+  if (canCreateRequirementInAnyWorkspace(workspacePermissions, creatableWorkspaces)) {
     out.push(
       createCommand({
         id: 'm-requirements-create',
