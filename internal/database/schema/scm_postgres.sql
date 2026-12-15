@@ -448,6 +448,16 @@ CREATE TABLE IF NOT EXISTS issue_sync_comments (
 CREATE INDEX IF NOT EXISTS idx_issue_sync_comments_item ON issue_sync_comments(issue_sync_item_id);
 CREATE INDEX IF NOT EXISTS idx_issue_sync_comments_comment ON issue_sync_comments(comment_id);
 
+CREATE TABLE IF NOT EXISTS issue_comment_outbox (
+	comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE,
+	issue_sync_item_id INTEGER NOT NULL REFERENCES issue_sync_items(id) ON DELETE CASCADE,
+	delivery_key TEXT NOT NULL,
+	revision BIGINT NOT NULL DEFAULT 1,
+	attempts BIGINT NOT NULL DEFAULT 0,
+	lease_until BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_issue_comment_outbox_item ON issue_comment_outbox(issue_sync_item_id);
+
 -- Add deferred FK from milestone_releases to workspace_scm_connections
 -- (broken out of milestones_postgres.sql to avoid circular dep: items→milestones→scm→items)
 DO $$

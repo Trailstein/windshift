@@ -13,11 +13,8 @@ const (
 	commentSyncTimeout     = 30 * time.Second
 )
 
-// commentSyncDispatcher owns the best-effort outbound GitHub comment mirroring
-// queue. Delivery is best-effort: a full queue drops the push (counted), and
-// remote failures are logged by the push implementation with no durable retry.
-// Replacing the previous one-goroutine-per-mutation design bounds both
-// goroutines and in-flight remote work (WI-2118).
+// commentSyncDispatcher bounds immediate delivery attempts. Scheduled issue
+// sync drains the durable outbox even if the queue is full or shuts down.
 type commentSyncDispatcher struct {
 	mu      sync.Mutex
 	started bool

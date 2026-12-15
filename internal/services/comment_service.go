@@ -98,8 +98,8 @@ type AgentMentionTrigger interface {
 
 // CommentIssueSync mirrors committed public comments to linked external issues.
 type CommentIssueSync interface {
-	PushCommentToGitHub(context.Context, int, int, int, string)
-	PushCommentUpdateToGitHub(context.Context, int, int, string)
+	StageComment(database.Tx, int, int, bool) (int, error)
+	PushPendingComment(context.Context, int, int) error
 }
 
 // CommentService encapsulates comment creation logic used by both HTTP handlers
@@ -337,6 +337,18 @@ func (s *CommentService) SetIssueSync(sync CommentIssueSync) {
 	s.issueSync = sync
 }
 
+func (s *CommentService) dispatchComment(configID, commentID int) {
+	if configID == 0 {
+		return
+	}
+	sync := s.issueSync
+	enqueueCommentSync(func(ctx context.Context) {
+		if err := sync.PushPendingComment(ctx, configID, commentID); err != nil {
+			slog.Error("mirror issue comment", "config_id", configID, "comment_id", commentID, "error", err)
+		}
+	})
+}
+
 // All comment writes use CommentService so side effects and post-commit item changes cannot be bypassed.
 const (
 	insertCommentAuthorSQL   = `INSERT INTO comments (item_id, author_id, content, is_private, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id`
@@ -473,8 +485,18 @@ func (s *CommentService) createHistoricalComment(ctx context.Context, tx databas
 // with no side-effects/publish (the caller publishes after it commits).
 func (s *CommentService) UpdateContentInTx(ctx context.Context, tx database.Tx, commentID int, content string, updatedAt time.Time) error {
 	content = normalizeImportedCommentSource(content)
-	_, err := tx.ExecContext(ctx, updateCommentSQL, content, updatedAt, commentID)
-	return err
+	result, err := tx.ExecContext(ctx, updateCommentSQL, content, updatedAt, commentID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("comment %d: %w", commentID, repository.ErrNotFound)
+	}
+	return nil
 }
 
 func (s *CommentService) Create(params CreateCommentParams) (*CreateCommentResult, error) {
@@ -641,9 +663,17 @@ func (s *CommentService) create(ctx context.Context, params CreateCommentParams)
 			return nil, err
 		}
 	}
+	var configID int
+	if s.issueSync != nil && !params.IsPrivate && !params.SuppressNotifications && params.AuthorID > 0 {
+		configID, err = s.issueSync.StageComment(tx, params.ItemID, int(commentID), true)
+		if err != nil {
+			return nil, fmt.Errorf("stage issue comment: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("failed to commit comment: %w", err)
 	}
+	s.dispatchComment(configID, int(commentID))
 
 	// Agent replies on customer-facing tickets are the helpdesk communication
 	// history (WI-1142); internal notes, internal items, and portal replies
@@ -827,16 +857,6 @@ func (s *CommentService) create(ctx context.Context, params CreateCommentParams)
 	// Live-update publish (WI-483): the comment row is committed. Refresh the
 	// item's comment list for anyone viewing it.
 	PublishItemChange(params.ItemID)
-
-	if s.issueSync != nil && !params.IsPrivate && !params.SuppressNotifications && params.AuthorID > 0 {
-		issueSync := s.issueSync
-		itemID := params.ItemID
-		authorID := params.AuthorID
-		content := params.Content
-		enqueueCommentSync(func(ctx context.Context) {
-			issueSync.PushCommentToGitHub(ctx, itemID, int(commentID), authorID, content)
-		})
-	}
 
 	// 9. Return created comment
 	return &CreateCommentResult{
@@ -1184,11 +1204,11 @@ func normalizeImportedCommentSource(content string) string {
 
 // Update updates a comment's content
 func (s *CommentService) Update(commentID int, content string, userID int) (*models.Comment, error) {
-	comment, _, err := s.updateContent(commentID, content)
+	comment, _, err := s.updateContent(commentID, content, false)
 	return comment, err
 }
 
-func (s *CommentService) updateContent(commentID int, content string) (*models.Comment, bool, error) {
+func (s *CommentService) updateContent(commentID int, content string, mirror bool) (*models.Comment, bool, error) {
 	if err := validateCommentSource(content); err != nil {
 		return nil, false, err
 	}
@@ -1254,9 +1274,17 @@ func (s *CommentService) updateContent(commentID int, content string) (*models.C
 	if authorEmail.Valid {
 		comment.AuthorEmail = authorEmail.String
 	}
+	var configID int
+	if mirror && updated > 0 && s.issueSync != nil && !comment.IsPrivate && comment.AuthorID != nil {
+		configID, err = s.issueSync.StageComment(tx, comment.ItemID, commentID, false)
+		if err != nil {
+			return nil, false, fmt.Errorf("stage issue comment edit: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, false, fmt.Errorf("failed to commit comment update: %w", err)
 	}
+	s.dispatchComment(configID, commentID)
 
 	if updated > 0 {
 		PublishItemChange(comment.ItemID)
@@ -1266,7 +1294,7 @@ func (s *CommentService) updateContent(commentID int, content string) (*models.C
 
 // UpdateWithEffects updates a comment and emits every post-commit integration effect.
 func (s *CommentService) UpdateWithEffects(params UpdateCommentParams) (*models.Comment, error) {
-	updated, changed, err := s.updateContent(params.CommentID, params.Content)
+	updated, changed, err := s.updateContent(params.CommentID, params.Content, true)
 	if err != nil || !changed {
 		return updated, err
 	}
@@ -1293,15 +1321,6 @@ func (s *CommentService) UpdateWithEffects(params UpdateCommentParams) (*models.
 	}
 	if s.webhookSender != nil {
 		s.webhookSender.DispatchEvent("comment.updated", item)
-	}
-	if s.issueSync != nil && !updated.IsPrivate && updated.AuthorID != nil {
-		issueSync := s.issueSync
-		commentID := params.CommentID
-		authorID := *updated.AuthorID
-		content := params.Content
-		enqueueCommentSync(func(ctx context.Context) {
-			issueSync.PushCommentUpdateToGitHub(ctx, commentID, authorID, content)
-		})
 	}
 	return updated, nil
 }

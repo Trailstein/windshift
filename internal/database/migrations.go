@@ -4863,7 +4863,26 @@ END $$;
 		);
 		CREATE INDEX IF NOT EXISTS idx_saml_consumed_assertions_expires ON saml_consumed_assertions(expires_at);`,
 	},
+	{
+		Version:       "20261215_issue_comment_outbox",
+		Name:          "Persist pending outbound issue comment deliveries",
+		CheckSQLite:   sqliteIndexCheck("idx_issue_comment_outbox_item"),
+		CheckPostgres: pgIndexCheck("idx_issue_comment_outbox_item"),
+		SQLite:        issueCommentOutboxMigration,
+		Postgres:      issueCommentOutboxMigration,
+	},
 }
+
+const issueCommentOutboxMigration = `
+	CREATE TABLE IF NOT EXISTS issue_comment_outbox (
+		comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE,
+		issue_sync_item_id INTEGER NOT NULL REFERENCES issue_sync_items(id) ON DELETE CASCADE,
+		delivery_key TEXT NOT NULL,
+		revision BIGINT NOT NULL DEFAULT 1,
+		attempts BIGINT NOT NULL DEFAULT 0,
+		lease_until BIGINT NOT NULL DEFAULT 0
+	);
+	CREATE INDEX IF NOT EXISTS idx_issue_comment_outbox_item ON issue_comment_outbox(issue_sync_item_id);`
 
 const requirementTypedLinksCheck = `
 	SELECT CASE
