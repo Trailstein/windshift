@@ -298,13 +298,11 @@ func (h *HomepageHandler) getWorkspaceActivitiesBatch(visits []services.Workspac
 	}
 
 	workspaceIDs := make([]int, 0, len(visits))
-	visitMap := make(map[int]services.WorkspaceVisit)
 	for _, visit := range visits {
 		if _, ok := allowed[visit.WorkspaceID]; !ok {
 			continue
 		}
 		workspaceIDs = append(workspaceIDs, visit.WorkspaceID)
-		visitMap[visit.WorkspaceID] = visit
 	}
 	if len(workspaceIDs) == 0 {
 		return []WorkspaceActivity{}, nil
@@ -315,21 +313,26 @@ func (h *HomepageHandler) getWorkspaceActivitiesBatch(visits []services.Workspac
 		return nil, err
 	}
 
-	activities := make([]WorkspaceActivity, 0, len(basics))
+	byID := make(map[int]repository.WorkspaceBasic, len(basics))
 	for _, wb := range basics {
-		activity := WorkspaceActivity{
+		byID[wb.ID] = wb
+	}
+	activities := make([]WorkspaceActivity, 0, len(basics))
+	for _, visit := range visits {
+		wb, ok := byID[visit.WorkspaceID]
+		if !ok {
+			continue
+		}
+		activities = append(activities, WorkspaceActivity{
 			WorkspaceID:   wb.ID,
 			WorkspaceName: wb.Name,
 			WorkspaceKey:  wb.Key,
 			Icon:          wb.Icon,
 			Color:         wb.Color,
 			AvatarURL:     wb.AvatarURL,
-		}
-		if visit, ok := visitMap[wb.ID]; ok {
-			activity.LastVisited = visit.VisitedAt.Format("2006-01-02T15:04:05Z07:00")
-			activity.VisitCount = visit.VisitCount
-		}
-		activities = append(activities, activity)
+			LastVisited:   visit.VisitedAt.Format(time.RFC3339),
+			VisitCount:    visit.VisitCount,
+		})
 	}
 
 	return activities, nil
