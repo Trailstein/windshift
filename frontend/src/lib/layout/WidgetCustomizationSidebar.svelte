@@ -3,6 +3,13 @@
   import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import DescriptionText from '../components/DescriptionText.svelte';
   import ModalHeader from '../dialogs/ModalHeader.svelte';
+  import { getDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.svelte.js';
+
+  const dnd = getDashboardWidgetDrag();
+
+  function catalogCard(element, widgetType) {
+    return dnd?.catalogCard(element, widgetType);
+  }
 
   let {
     isOpen = $bindable(false),
@@ -71,6 +78,8 @@
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             {...cardAttributes}
+            use:catalogCard={widget.type}
+            data-testid={`widget-catalog-${widget.type}`}
             class="widget-card p-3 rounded border transition-colors cursor-grab active:cursor-grabbing"
             data-widget-type={widget.type}
           >
@@ -104,6 +113,13 @@
 </div>
 
 <style>
+  @media (min-width: 64rem) {
+    :global(.dashboard-beside-catalog) {
+      margin-left: auto;
+      max-width: calc(100vw - 28rem);
+    }
+  }
+
   .widget-card {
     user-select: none;
     border-color: var(--ds-border);

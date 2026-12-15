@@ -6,6 +6,7 @@
 import { homepage } from '../api/misc.js';
 import {
   getDashboardResizeBounds,
+  moveDashboardWidget,
   resizeDashboardWidgetRow,
 } from '../services/dashboardGridLayout.js';
 import {
@@ -310,6 +311,14 @@ class HomepageStore {
   }
 
   // === Widget management ===
+
+  moveWidget(move) {
+    const layout = moveDashboardWidget(this.sections, this.widgets, move);
+    if (!layout) return;
+    this.sections = layout.sections;
+    this.widgets = layout.widgets;
+    this.debouncedSaveLayout();
+  }
 
   /**
    * Add a custom-widget card bound to a saved widget definition. The title is

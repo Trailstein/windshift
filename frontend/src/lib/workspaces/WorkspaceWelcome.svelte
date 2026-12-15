@@ -27,7 +27,8 @@
   import { createId } from '../utils/uuid.js';
   import { errorToast, surfaceError } from '../stores/toasts.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
-  import { createDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.js';
+  import { createDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.svelte.js';
+  import { moveDashboardWidget } from '../services/dashboardGridLayout.js';
   import { useDashboardCustomization } from '../composables/useDashboardCustomization.svelte.js';
   import {
     WORKSPACE_WIDGET_GRID_COLUMNS,
@@ -102,10 +103,6 @@
   let savePending = $state(false);
   let savedWidgetWidths = new Map();
 
-  // Drag state
-  let draggedWidget = $state(null);
-  let dropZoneStates = $state(new Map()); // Map<sectionId, { isOver: boolean }>
-
   // Initialize gradient styles from global stores
   const gradientStyles = useGradientStyles();
 
@@ -163,34 +160,17 @@
     }
   });
 
-  // Setup drag and drop when in customize mode
   const dnd = createDashboardWidgetDrag({
-    widgetCardSelector: '[data-widget-card]',
-    dropZoneSelector: '[data-section-drop-zone]',
-    dragType: 'widget-type',
-    setDraggedWidget: (value) => {
-      draggedWidget = value;
+    canMove: () => canAdmin && (isCustomizeMode || isEditMode),
+    canAdd: () => canAdmin && isCustomizeMode,
+    onDropWidget: addWidgetToSection,
+    onMoveWidget: (move) => {
+      const layout = moveDashboardWidget(sections, widgets, move);
+      if (!layout) return;
+      sections = layout.sections;
+      widgets = layout.widgets;
+      debouncedSave();
     },
-    setDropZoneState: (sectionId, state) => {
-      dropZoneStates.set(sectionId, state);
-      dropZoneStates = new Map(dropZoneStates);
-    },
-    resetDropZones: () => {
-      dropZoneStates = new Map();
-    },
-    onDropWidget: (sectionId, widgetType) => {
-      addWidgetToSection(sectionId, widgetType);
-    },
-  });
-
-  let dragSetupKey = $derived(isCustomizeMode ? customizationCategory : null);
-  $effect(() => {
-    if (dragSetupKey === null) {
-      dnd.cleanup();
-      return;
-    }
-    dnd.schedule();
-    return () => dnd.cleanup();
   });
 
   async function loadData() {
@@ -499,7 +479,6 @@
     destroyed = true;
     dataLoadVersion += 1;
     dataController.abort();
-    dnd.cleanup();
     void Promise.resolve(debouncedSave.runScheduledNow()).catch(error => {
       surfaceError(error, { context: 'saveWorkspaceLayoutOnLeave' });
     });
@@ -541,7 +520,7 @@
   backgroundStyle={gradientStyles.stationaryBackgroundStyle}
   contextVars={gradientStyles.contextVars}
   class="workspace-welcome-wrapper"
-  contentClass="workspace-welcome p-6"
+  contentClass="workspace-welcome p-6 {isCustomizeMode ? 'dashboard-beside-catalog' : ''}"
   testid="workspace-welcome"
 >
     {#if loading}
@@ -676,15 +655,10 @@
           <!-- Section drop zone -->
           <div
             class="section-drop-zone min-h-32 rounded transition-all"
-            class:border-2={draggedWidget && isCustomizeMode}
-            class:border-dashed={draggedWidget && isCustomizeMode}
-            style="{draggedWidget && isCustomizeMode
-              ? `border-color: ${dropZoneStates.get(section.id)?.isOver ? 'var(--ds-border-focused)' : (gradientStyles.hasCustomBackground ? 'rgba(255, 255, 255, 0.3)' : 'var(--ds-border)')};
-                 ${dropZoneStates.get(section.id)?.isOver ? 'box-shadow: 0 0 0 2px var(--ds-border-focused);' : ''}
-                 background-color: ${dropZoneStates.get(section.id)?.isOver ? 'var(--ds-surface-hovered)' : 'transparent'};
-                 padding: 0.5rem;`
-              : ''}"
+            use:dnd.section={section.id}
+            style={dnd.sectionStyle(section.id)}
             data-section-drop-zone
+            data-testid={`widget-section-${section.id}`}
             data-section-id={section.id}
           >
             {#if sectionWidgets.length > 0}

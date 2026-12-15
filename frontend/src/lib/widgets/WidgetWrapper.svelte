@@ -10,6 +10,8 @@
     shouldShowRowControls,
   } from './dashboard/taskWidgetState.js';
   import DropdownMenu from '../layout/DropdownMenu.svelte';
+  import DropIndicator from '../layout/DropIndicator.svelte';
+  import { getDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.svelte.js';
   import { useEventListener } from 'runed';
   import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
 
@@ -196,6 +198,8 @@
     setWidth(next);
   }
 
+  const dnd = getDashboardWidgetDrag();
+  const dropEdge = $derived(dnd?.edgeFor(widgetId));
   const displayColumns = $derived(liveColumns ?? width);
 </script>
 
@@ -208,13 +212,22 @@
   data-widget-width={displayColumns}
   data-testid={`widget-${widgetId}`}
 >
+  {#if dropEdge}
+    <DropIndicator edge={dropEdge} gap={16} />
+  {/if}
+
   <!-- Header with drag handle -->
   <div class="widget-header flex items-center justify-between px-4 py-3 border-b border-ds-border">
     <div class="flex items-center gap-2 min-w-0">
-      {#if isEditing}
+      {#if dnd?.canMove()}
         <button
-          class="drag-handle cursor-grab hover:cursor-grabbing text-ds-text-subtlest"
+          type="button"
+          use:dnd.handle={widgetId}
+          onkeydown={(event) => dnd.keydown(event, widgetId)}
+          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
+          class="drag-handle cursor-grab text-ds-text-subtlest"
           data-drag-handle
+          data-testid="widget-reorder-handle"
           aria-label={t('aria.dragToReorder')}
         >
           <Menu class="w-4 h-4" />

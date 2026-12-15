@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { authStore } from '../stores/auth.svelte.js';
   import { homepageStore } from '../stores/homepageStore.svelte.js';
   import { permissionStore, isSystemAdmin } from '../stores/permissions.svelte.js';
@@ -19,7 +19,7 @@
   import X from '@lucide/svelte/icons/x';
   import { useEventListener } from 'runed';
   import { onWorkItemRefresh } from '../stores/workItemRefresh.js';
-  import { createDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.js';
+  import { createDashboardWidgetDrag } from '../composables/dashboardWidgetDrag.svelte.js';
   import { useDashboardCustomization } from '../composables/useDashboardCustomization.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
 
@@ -91,10 +91,6 @@
     getSectionSaveValues: (section, draft) => getDashboardSectionSaveValues(section, draft, t),
   });
 
-  // Drag state
-  let draggedWidget = $state(null);
-  let dropZoneStates = $state(new Map());
-
   $effect(() => {
     homepageStore.setAccessibleWorkspaces(accessibleWorkspaces, canCreateWorkspaces);
   });
@@ -106,10 +102,6 @@
   onMount(async () => {
     const userTimeZone = authStore.currentUser?.timezone || 'UTC';
     await homepageStore.init(userTimeZone);
-  });
-
-  onDestroy(() => {
-    dnd.cleanup();
   });
 
   function handleRefresh() {
@@ -178,19 +170,9 @@
   // --- Drag and drop ---
 
   const dnd = createDashboardWidgetDrag({
-    widgetCardSelector: '[data-dashboard-widget-card]',
-    dropZoneSelector: '[data-dashboard-drop-zone]',
-    dragType: 'dashboard-widget-type',
-    setDraggedWidget: (value) => {
-      draggedWidget = value;
-    },
-    setDropZoneState: (sectionId, state) => {
-      dropZoneStates.set(sectionId, state);
-      dropZoneStates = new Map(dropZoneStates);
-    },
-    resetDropZones: () => {
-      dropZoneStates = new Map();
-    },
+    canMove: () => isEditMode || isCustomizeMode,
+    canAdd: () => isCustomizeMode,
+    onMoveWidget: (move) => homepageStore.moveWidget(move),
     onDropWidget: (sectionId, widgetType) => {
       // A custom widget needs a definition first, so the builder decides what
       // to add once it saves.
@@ -205,16 +187,6 @@
       }
       homepageStore.addWidgetToSection(sectionId, widgetType);
     },
-  });
-
-  let dragSetupKey = $derived(isCustomizeMode ? customizationCategory : null);
-  $effect(() => {
-    if (dragSetupKey === null) {
-      dnd.cleanup();
-      return;
-    }
-    dnd.schedule();
-    return () => dnd.cleanup();
   });
 
   let builderOpen = $state(false);
@@ -267,7 +239,7 @@
   bind:activeCategory={customizationCategory}
 />
 
-<div class="min-h-screen w-full" data-testid="homepage" data-ready={layoutLoaded}>
+<div class="min-h-screen w-full" class:dashboard-beside-catalog={isCustomizeMode} data-testid="homepage" data-ready={layoutLoaded}>
   <div class="max-w-7xl mx-auto px-6 pt-8 pb-6">
   <!-- Greeting + action buttons -->
   {#if !isOnboarding}
@@ -451,15 +423,10 @@
             <!-- Drop zone -->
             <div
               class="section-drop-zone min-h-[6rem] rounded transition-all"
-              class:border-2={draggedWidget && isCustomizeMode}
-              class:border-dashed={draggedWidget && isCustomizeMode}
-              style="{draggedWidget && isCustomizeMode
-                ? `border-color: ${dropZoneStates.get(section.id)?.isOver ? 'var(--ds-border-focused)' : 'var(--ds-border)'};
-                   ${dropZoneStates.get(section.id)?.isOver ? 'box-shadow: 0 0 0 2px var(--ds-border-focused);' : ''}
-                   background-color: ${dropZoneStates.get(section.id)?.isOver ? 'var(--ds-surface-hovered)' : 'transparent'};
-                   padding: 0.5rem;`
-                : ''}"
+              use:dnd.section={section.id}
+              style={dnd.sectionStyle(section.id)}
               data-dashboard-drop-zone
+              data-testid={`widget-section-${section.id}`}
               data-section-id={section.id}
             >
               {#if sectionWidgets.length > 0}

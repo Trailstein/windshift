@@ -1,5 +1,61 @@
 const DEFAULT_TOTAL_COLUMNS = 12;
 
+/**
+ * Move by instance ID, using the same position order as the rendered grids.
+ * A drop without a target appends to the section. Keyboard steps cross sections.
+ * @param {any[]} sections
+ * @param {any[]} widgets
+ * @param {{widgetId: string, sectionId?: string, targetId?: string, after?: boolean, step?: number}} move
+ */
+export function moveDashboardWidget(sections, widgets, move) {
+  const groups = new Map(sections.map((section) => [section.id, []]));
+  for (const widget of widgets) {
+    const group = groups.get(widget.section_id);
+    if (!group) return null;
+    group.push(widget);
+  }
+  for (const group of groups.values()) group.sort((a, b) => a.position - b.position);
+
+  const widget = widgets.find((candidate) => candidate.id === move.widgetId);
+  if (!widget) return null;
+  const source = groups.get(widget.section_id);
+  const index = source.indexOf(widget);
+  source.splice(index, 1);
+
+  let sectionId = move.sectionId;
+  let destinationIndex;
+  if (move.step) {
+    sectionId = widget.section_id;
+    destinationIndex = index + move.step;
+    if (destinationIndex < 0 || destinationIndex > source.length) {
+      const sectionIndex = sections.findIndex((section) => section.id === sectionId);
+      sectionId = sections[sectionIndex + move.step]?.id;
+      destinationIndex = move.step > 0 ? 0 : groups.get(sectionId)?.length;
+    }
+  }
+
+  const destination = groups.get(sectionId);
+  if (!destination) return null;
+  if (move.targetId) {
+    const anchor = destination.findIndex((candidate) => candidate.id === move.targetId);
+    if (anchor === -1) return null;
+    destinationIndex = anchor + (move.after ? 1 : 0);
+  }
+  destinationIndex ??= destination.length;
+  if (source === destination && index === destinationIndex) return null;
+  destination.splice(destinationIndex, 0, { ...widget, section_id: sectionId });
+
+  return {
+    sections: sections.map((section) => ({
+      ...section,
+      widget_ids: groups.get(section.id).map((card) => card.id),
+    })),
+    widgets: Array.from(groups.values()).flatMap((group) =>
+      group.map((card, position) => ({ ...card, position }))
+    ),
+  };
+}
+
 function widgetWidth(widget, totalColumns) {
   const width = Number(widget?.width);
   if (!Number.isFinite(width)) return totalColumns;
