@@ -578,18 +578,22 @@ func (s *PlanningApplicationService) GetIterationProgressBatch(userID int, ids [
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[int]*IterationProgressReport, len(ids))
+	iterations, err := s.planning.GetIterationsByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	permitted := make([]int, 0, len(ids))
 	for _, id := range ids {
-		iteration, err := s.GetIteration(userID, id)
-		if err != nil || iteration == nil {
+		iteration := iterations[id]
+		if iteration == nil {
 			continue
 		}
-		report, err := s.planning.GetIterationProgress(id, workspaceIDs)
-		if err == nil {
-			result[id] = report
+		if err := s.requireRead(userID, iteration.IsGlobal, iteration.WorkspaceID); err != nil {
+			continue
 		}
+		permitted = append(permitted, id)
 	}
-	return result, nil
+	return s.planning.BuildIterationProgressBatch(iterations, permitted, workspaceIDs)
 }
 
 func (s *PlanningApplicationService) requireListScope(userID int, workspaceID *int) error {

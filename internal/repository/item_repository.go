@@ -28,7 +28,13 @@ func NewItemRepository(db database.Database) *ItemRepository {
 // context or agent runs to show. Keeping this query in the repository preserves
 // the handler boundary while allowing both flags to share one database round trip.
 func (r *ItemRepository) GetDetailPanelAvailability(workspaceID, itemID int) (scmAvailable, hasAgentRuns bool, err error) {
-	err = r.db.QueryRow(`
+	return r.GetDetailPanelAvailabilityContext(context.Background(), workspaceID, itemID)
+}
+
+// GetDetailPanelAvailabilityContext bounds the combined panel availability
+// probe to the request lifetime.
+func (r *ItemRepository) GetDetailPanelAvailabilityContext(ctx context.Context, workspaceID, itemID int) (scmAvailable, hasAgentRuns bool, err error) {
+	err = r.db.QueryRowContext(ctx, `
 		SELECT
 			EXISTS(
 				SELECT 1 FROM workspace_repositories wr

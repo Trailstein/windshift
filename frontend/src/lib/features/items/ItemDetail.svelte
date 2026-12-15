@@ -1384,6 +1384,10 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     dropdownItems={itemDetailStore.dropdownItems}
     statusOptions={itemDetailStore.statusOptions}
     pendingApproval={itemDetailStore.pendingApproval}
+    hasApprovalHistory={itemDetailStore.hasApprovalHistory}
+    hasPersonalTasks={itemDetailStore.hasPersonalTasks}
+    scmAvailable={itemDetailStore.scmAvailable}
+    hasAgentRuns={itemDetailStore.hasAgentRuns}
     onapprovalsChanged={() => itemDetailStore.loadItem(workspaceId, itemDetailStore.itemId)}
     editingDescription={itemDetailStore.editing.description.active}
     editDescription={itemDetailStore.editing.description.value}

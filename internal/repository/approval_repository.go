@@ -178,6 +178,165 @@ func (r *ApprovalRepository) populateStepApprovers(ctx context.Context, steps []
 	return nil
 }
 
+// FindFullRequestsByIDs hydrates the requested requests with their steps,
+// approvers and decisions in bounded batch queries. The returned order is
+// unspecified; callers reassemble using the requested ID order.
+func (r *ApprovalRepository) FindFullRequestsByIDs(ctx context.Context, ids []int) ([]*models.ApprovalRequest, error) {
+	return r.findFullRequestsByIDs(ctx, ids, nil)
+}
+
+// FindFullRequestsByIDsInChannel applies the portal channel scope while
+// hydrating a batch of requests.
+func (r *ApprovalRepository) FindFullRequestsByIDsInChannel(ctx context.Context, ids []int, channelID int) ([]*models.ApprovalRequest, error) {
+	return r.findFullRequestsByIDs(ctx, ids, &channelID)
+}
+
+func (r *ApprovalRepository) findFullRequestsByIDs(ctx context.Context, ids []int, channelID *int) ([]*models.ApprovalRequest, error) {
+	if len(ids) == 0 {
+		return []*models.ApprovalRequest{}, nil
+	}
+	query := `
+		SELECT ar.id, ar.item_id, i.workspace_id, ar.approval_set_status_id, ar.status_id, ar.from_status_id,
+		       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
+		FROM approval_requests ar
+		JOIN items i ON i.id = ar.item_id
+		WHERE ar.id IN (` + placeholders(len(ids)) + `)
+	`
+	args := intArgs(ids)
+	if channelID != nil {
+		query += ` AND ` + PortalItemScopeSQL("i")
+		args = append(args, *channelID, *channelID)
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query approval requests: %w", err)
+	}
+	requests := make([]*models.ApprovalRequest, 0, len(ids))
+	byID := make(map[int]*models.ApprovalRequest, len(ids))
+	for rows.Next() {
+		req := &models.ApprovalRequest{}
+		var fromStatus sql.NullInt64
+		if err := rows.Scan(
+			&req.ID, &req.ItemID, &req.WorkspaceID, &req.ApprovalSetStatusID, &req.StatusID,
+			&fromStatus, &req.TriggeredByUserID, &req.Status, &req.CreatedAt, &req.CompletedAt,
+		); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan approval request: %w", err)
+		}
+		if fromStatus.Valid {
+			v := int(fromStatus.Int64)
+			req.FromStatusID = &v
+		}
+		requests = append(requests, req)
+		byID[req.ID] = req
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate approval requests: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close approval requests: %w", err)
+	}
+	if len(requests) == 0 {
+		return requests, nil
+	}
+
+	stepRows, err := r.db.QueryContext(ctx, `
+		SELECT id, approval_request_id, approval_step_id, display_order, status,
+		       escalation_due_at, escalation_count, last_escalated_at, started_at, completed_at
+		FROM approval_step_instances
+		WHERE approval_request_id IN (`+placeholders(len(requests))+`)
+		ORDER BY approval_request_id, display_order, id
+	`, intArgs(requestIDs(requests))...)
+	if err != nil {
+		return nil, fmt.Errorf("query step instances: %w", err)
+	}
+	allSteps := make([]models.ApprovalStepInstance, 0)
+	stepsByRequest := make(map[int][]models.ApprovalStepInstance, len(requests))
+	for stepRows.Next() {
+		var si models.ApprovalStepInstance
+		if err := stepRows.Scan(
+			&si.ID, &si.ApprovalRequestID, &si.ApprovalStepID, &si.DisplayOrder, &si.Status,
+			&si.EscalationDueAt, &si.EscalationCount, &si.LastEscalatedAt, &si.StartedAt, &si.CompletedAt,
+		); err != nil {
+			_ = stepRows.Close()
+			return nil, fmt.Errorf("scan step instance: %w", err)
+		}
+		allSteps = append(allSteps, si)
+		stepsByRequest[si.ApprovalRequestID] = append(stepsByRequest[si.ApprovalRequestID], si)
+	}
+	if err := stepRows.Err(); err != nil {
+		_ = stepRows.Close()
+		return nil, fmt.Errorf("iterate step instances: %w", err)
+	}
+	if err := stepRows.Close(); err != nil {
+		return nil, fmt.Errorf("close step instances: %w", err)
+	}
+	for i := range allSteps {
+		allSteps[i].Approvers = nil
+	}
+	if err := r.populateStepApprovers(ctx, allSteps); err != nil {
+		return nil, err
+	}
+	stepIndex := make(map[int]int, len(allSteps))
+	for i := range allSteps {
+		stepIndex[allSteps[i].ID] = i
+	}
+	for reqID, steps := range stepsByRequest {
+		for i := range steps {
+			steps[i].Approvers = allSteps[stepIndex[steps[i].ID]].Approvers
+		}
+		stepsByRequest[reqID] = steps
+	}
+
+	decRows, err := r.db.QueryContext(ctx, `
+		SELECT id, approval_request_id, approval_step_instance_id, actor_user_id, actor_portal_customer_id,
+		       decision, COALESCE(comment, ''), delegated_to_user_id, metadata, created_at
+		FROM approval_decisions
+		WHERE approval_request_id IN (`+placeholders(len(requests))+`)
+		ORDER BY approval_request_id, created_at, id
+	`, intArgs(requestIDs(requests))...)
+	if err != nil {
+		return nil, fmt.Errorf("query decisions: %w", err)
+	}
+	for decRows.Next() {
+		var d models.ApprovalDecision
+		var metadata sql.NullString
+		if err := decRows.Scan(
+			&d.ID, &d.ApprovalRequestID, &d.ApprovalStepInstanceID, &d.ActorUserID, &d.ActorPortalCustomerID,
+			&d.Decision, &d.Comment, &d.DelegatedToUserID, &metadata, &d.CreatedAt,
+		); err != nil {
+			_ = decRows.Close()
+			return nil, fmt.Errorf("scan decision: %w", err)
+		}
+		if metadata.Valid && metadata.String != "" {
+			d.Metadata = json.RawMessage(metadata.String)
+		}
+		if req := byID[d.ApprovalRequestID]; req != nil {
+			req.Decisions = append(req.Decisions, d)
+		}
+	}
+	if err := decRows.Err(); err != nil {
+		_ = decRows.Close()
+		return nil, fmt.Errorf("iterate decisions: %w", err)
+	}
+	if err := decRows.Close(); err != nil {
+		return nil, fmt.Errorf("close decisions: %w", err)
+	}
+	for _, req := range requests {
+		req.StepInstances = stepsByRequest[req.ID]
+	}
+	return requests, nil
+}
+
+func requestIDs(requests []*models.ApprovalRequest) []int {
+	ids := make([]int, len(requests))
+	for i := range requests {
+		ids[i] = requests[i].ID
+	}
+	return ids
+}
+
 // FindPendingRequestIDForItem returns the single pending request id for an
 // item, or (nil, nil) when none. The unique partial index
 // uq_approval_requests_one_open_per_item guarantees at most one row.
@@ -192,6 +351,17 @@ func (r *ApprovalRepository) FindPendingRequestIDForItem(ctx context.Context, it
 		return nil, fmt.Errorf("find pending request: %w", err)
 	}
 	return &id, nil
+}
+
+// HasRequestHistory reports whether the item has any approval request row,
+// regardless of status.
+func (r *ApprovalRepository) HasRequestHistory(ctx context.Context, itemID int) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM approval_requests WHERE item_id = ?)`, itemID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check approval history: %w", err)
+	}
+	return exists, nil
 }
 
 // FindRequestIDsForItem returns every request id for an item, in created_at order.

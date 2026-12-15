@@ -30,6 +30,10 @@
     dropdownItems = [],
     statusOptions = [],
     pendingApproval = null,
+    hasApprovalHistory = null,
+    hasPersonalTasks = null,
+    scmAvailable = null,
+    hasAgentRuns = null,
     editingDescription = false,
     editDescription = '',
     itemLinks = [],
@@ -447,6 +451,7 @@
             {timeWorklogs}
             {activeTimer}
             {statusOptions}
+            {hasAgentRuns}
             onswitchtab={handleSwitchTab}
             onstarttimer={handleStartTimer}
             onlogtime={handleLogTime}
@@ -475,6 +480,9 @@
             {workspace}
             {statusOptions}
             {pendingApproval}
+            {hasApprovalHistory}
+            {hasPersonalTasks}
+            {scmAvailable}
             {onapprovalsChanged}
             {editingStatus}
             {editingPriority}

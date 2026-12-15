@@ -614,6 +614,44 @@ func (r *TestCaseRepository) FindLabelsByTestCaseID(testCaseID int) ([]models.Te
 	return scanTestLabels(rows)
 }
 
+// FindLabelsByTestCaseIDs returns the labels for every requested case in one
+// query, grouped by case ID. Labels within each case are ordered by name.
+func (r *TestCaseRepository) FindLabelsByTestCaseIDs(testCaseIDs []int) (map[int][]models.TestLabel, error) {
+	result := make(map[int][]models.TestLabel, len(testCaseIDs))
+	if len(testCaseIDs) == 0 {
+		return result, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(testCaseIDs)), ",")
+	args := make([]any, len(testCaseIDs))
+	for i, id := range testCaseIDs {
+		args[i] = id
+	}
+	rows, err := r.db.Query(`
+		SELECT tcl.test_case_id, tl.id, tl.workspace_id, tl.name, tl.color, tl.description, tl.created_at, tl.updated_at
+		FROM test_labels tl
+		INNER JOIN test_case_labels tcl ON tl.id = tcl.label_id
+		WHERE tcl.test_case_id IN (`+placeholders+`)
+		ORDER BY tcl.test_case_id, tl.name, tl.id
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query test case labels: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var caseID int
+		var label models.TestLabel
+		if err := rows.Scan(&caseID, &label.ID, &label.WorkspaceID, &label.Name, &label.Color, &label.Description,
+			&label.CreatedAt, &label.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan test case label: %w", err)
+		}
+		result[caseID] = append(result[caseID], label)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate test case labels: %w", err)
+	}
+	return result, nil
+}
+
 // FindLabelByNameTx returns a case-insensitive workspace label match within
 // the caller's transaction.
 func (r *TestCaseRepository) FindLabelByNameTx(tx database.Tx, workspaceID int, name string) (*models.TestLabel, error) {

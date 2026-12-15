@@ -8,7 +8,7 @@
   import { agentRuns } from '../../api/agentRuns.js';
   import { t } from '../../stores/i18n.svelte.js';
 
-  let { itemId, onOpenLog = undefined } = $props();
+  let { itemId, onOpenLog = undefined, enabled = null } = $props();
 
   const TERMINAL = ['succeeded', 'failed', 'canceled', 'killed'];
   const POLL_MS = 10_000;
@@ -29,6 +29,7 @@
   }
 
   onMount(() => {
+    if (enabled === false) return;
     load();
     timer = setInterval(load, POLL_MS);
   });

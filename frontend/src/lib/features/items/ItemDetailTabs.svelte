@@ -56,6 +56,7 @@
     timeWorklogs = [],
     activeTimer = null,
     statusOptions = [],
+    hasAgentRuns = null,
     onswitchtab = undefined,
     onstarttimer = undefined,
     onlogtime = undefined,
@@ -77,6 +78,16 @@
       agentRunProbe = 'unknown';
       return;
     }
+    if (hasAgentRuns === true) {
+      agentRunProbe = 'yes';
+      probedItemId = id;
+      return;
+    }
+    if (hasAgentRuns === false) {
+      agentRunProbe = 'no';
+      probedItemId = id;
+      return;
+    }
     if (id !== probedItemId) {
       probedItemId = id;
       agentRunProbe = 'unknown';
@@ -92,7 +103,7 @@
       });
   });
 
-  const hasAgentRuns = $derived(
+  const showAgentRuns = $derived(
     agentRunProbe === 'yes' || (agentRunProbe === 'unknown' && tab === 'agent-log')
   );
 
@@ -103,7 +114,7 @@
       : []),
     { id: 'details', label: t('items.details'), icon: Info, testid: 'item-detail-details-tab' },
     { id: 'history', label: t('items.history'), icon: History, testid: 'item-detail-history-tab' },
-    ...(hasAgentRuns
+    ...(showAgentRuns
       ? [{ id: 'agent-log', label: t('items.agentLog'), icon: Bot, testid: 'item-detail-agent-log-tab' }]
       : []),
   ]);
@@ -376,7 +387,7 @@
       {#if effectiveTab === 'comments'}
         <Comments itemId={item.id} workspaceId={item.workspace_id} isPersonalWorkspace={workspace?.is_personal} isPortalRequest={!!item.request_type_id} isExternalRequest={isExternalRequest(item)} enableInternalComments={workspace?.internal_comments_enabled} onCommentsLoaded={handleCommentsLoaded}>
           {#snippet headerLeft()}
-            <ItemAgentRunIndicator itemId={item.id} onOpenLog={() => switchTab('agent-log')} />
+            <ItemAgentRunIndicator itemId={item.id} enabled={hasAgentRuns} onOpenLog={() => switchTab('agent-log')} />
           {/snippet}
         </Comments>
       {:else if effectiveTab === 'details'}

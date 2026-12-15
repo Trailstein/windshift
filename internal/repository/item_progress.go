@@ -16,6 +16,7 @@ type ProgressItemRow struct {
 	WorkspaceID         int
 	WorkspaceKey        string
 	WorkspaceItemNumber int
+	IterationID         *int
 	StatusID            *int
 	StatusName          sql.NullString
 	StatusBuiltinKey    string
@@ -52,7 +53,7 @@ func (r *ItemRepository) ListProgressItems(ctx context.Context, params ItemListP
 		ItemListFilterJoins() + whereClause + cursor +
 		" ORDER BY i.workspace_item_number ASC, i.id ASC LIMIT ?) " +
 		`SELECT i.id, i.title, i.workspace_id, w.key, i.workspace_item_number,
-		        i.status_id, st.name, COALESCE(st.builtin_key, ''),
+		        i.iteration_id, i.status_id, st.name, COALESCE(st.builtin_key, ''),
 		        sc.name, COALESCE(sc.builtin_key, ''), COALESCE(sc.color, ''), sc.is_completed,
 		        pri.name, COALESCE(pri.builtin_key, ''), COALESCE(pri.color, ''),
 		        assignee.first_name || ' ' || assignee.last_name, assignee.avatar_url
@@ -76,7 +77,7 @@ func (r *ItemRepository) ListProgressItems(ctx context.Context, params ItemListP
 		var row ProgressItemRow
 		if err := rows.Scan(
 			&row.ID, &row.Title, &row.WorkspaceID, &row.WorkspaceKey, &row.WorkspaceItemNumber,
-			&row.StatusID, &row.StatusName, &row.StatusBuiltinKey,
+			&row.IterationID, &row.StatusID, &row.StatusName, &row.StatusBuiltinKey,
 			&row.CategoryName, &row.CategoryBuiltinKey, &row.CategoryColor, &row.IsCompleted,
 			&row.PriorityName, &row.PriorityBuiltinKey, &row.PriorityColor,
 			&row.AssigneeName, &row.AssigneeAvatar,

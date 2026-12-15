@@ -117,6 +117,9 @@
     workspace = null,
     statusOptions = [],
     pendingApproval = null,
+    hasApprovalHistory = null,
+    hasPersonalTasks = null,
+    scmAvailable = null,
     onapprovalsChanged = null,
     editingStatus = false,
     editingPriority = false,
@@ -248,29 +251,37 @@
   // approval activity (current or historical). Keep the fetched list so the
   // timeline can render it without downloading the same payload again.
   let approvalRequests = $state(null);
+  let approvalLoadVersion = 0;
 
   async function loadApprovalRequests(id) {
+    const version = ++approvalLoadVersion;
     try {
-      approvalRequests = (await approvals.forItem(id)) ?? [];
+      const loaded = (await approvals.forItem(id)) ?? [];
+      if (version === approvalLoadVersion && item?.id === id) approvalRequests = loaded;
     } catch {
-      approvalRequests = [];
+      if (version === approvalLoadVersion && item?.id === id) approvalRequests = [];
     }
   }
 
-  // Re-fetch when the item changes OR after a transition (status_id change),
-  // since a transition into an approval-bound status opens a new request.
   $effect(() => {
     const id = item?.id;
     void item?.status_id;
-    if (id) {
-      loadApprovalRequests(id);
-    } else {
+    approvalLoadVersion += 1;
+    if (!id) {
       approvalRequests = null;
+      return;
     }
+    if (hasApprovalHistory !== null) {
+      approvalRequests = null;
+      return;
+    }
+    void loadApprovalRequests(id);
   });
 
   let showApprovalsSection = $derived(
-    !!pendingApproval || (approvalRequests != null && approvalRequests.length > 0)
+    !!pendingApproval ||
+      hasApprovalHistory === true ||
+      (hasApprovalHistory === null && approvalRequests != null && approvalRequests.length > 0)
   );
 
   // Scheduling section collapse state
@@ -708,15 +719,17 @@
         </button>
         {#if approvalsExpanded}
           <div class="mt-2 px-1">
-            <ApprovalsTimeline
-              itemId={item.id}
-              canCancel={canEdit}
-              initialRequests={approvalRequests}
-              ondecisionMade={(requests) => {
-                approvalRequests = requests;
-                onapprovalsChanged?.();
-              }}
-            />
+            {#key item.id}
+              <ApprovalsTimeline
+                itemId={item.id}
+                canCancel={canEdit}
+                initialRequests={approvalRequests}
+                ondecisionMade={(requests) => {
+                  approvalRequests = requests;
+                  onapprovalsChanged?.();
+                }}
+              />
+            {/key}
           </div>
         {/if}
       </div>
@@ -1335,9 +1348,10 @@
     {/if}
 
     <!-- Development Links (SCM) - only show for non-personal workspaces -->
-    {#if workspace && !workspace.is_personal && item?.id}
+    {#if workspace && !workspace.is_personal && item?.id && scmAvailable !== false}
       <ItemSCMLinks
         {canEdit}
+        available={scmAvailable}
         bind:this={scmLinksRef}
         itemId={item.id}
         onaddlink={() => showAddSCMLinkModal = true}
@@ -1390,6 +1404,7 @@
       <PersonalTasksPanel
         itemId={item?.id}
         workspaceId={item?.workspace_id}
+        {hasPersonalTasks}
       />
     {/if}
   </div>

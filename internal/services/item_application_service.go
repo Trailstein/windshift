@@ -1584,6 +1584,13 @@ func (s *ItemApplicationService) AvailableTransitions(ctx context.Context, userI
 	if err := s.requireView(ctx, userID, itemID); err != nil {
 		return ItemTransitionSummary{}, err
 	}
+	return s.availableTransitionsForItem(ctx, userID, item)
+}
+
+// availableTransitionsForItem builds the transition summary for an item whose
+// view access and workspace are already authorized.
+func (s *ItemApplicationService) availableTransitionsForItem(ctx context.Context, userID int, item *models.Item) (ItemTransitionSummary, error) {
+	var err error
 	workflow := NewWorkflowService(s.db)
 	response := ItemTransitionSummary{AvailableTransitions: []ItemTransitionOption{}}
 	if item.StatusID != nil {
@@ -1609,7 +1616,7 @@ func (s *ItemApplicationService) AvailableTransitions(ctx context.Context, userI
 		return ItemTransitionSummary{}, err
 	}
 	if s.approvals != nil {
-		gatedIDs, summary, gateErr := s.approvals.GetGatedTransitionsForItem(ctx, itemID, userID)
+		gatedIDs, summary, gateErr := s.approvals.GetGatedTransitionsForItem(ctx, item.ID, userID)
 		if gateErr == nil {
 			gated := make(map[int]bool, len(gatedIDs))
 			for _, id := range gatedIDs {
@@ -1639,7 +1646,7 @@ func (s *ItemApplicationService) AvailableTransitions(ctx context.Context, userI
 				}
 				candidates = append(candidates, TransitionWithID{TransitionID: option.TransitionID, StatusID: option.StatusID, BuiltinKey: option.BuiltinKey, StatusName: option.StatusName, CategoryColor: color})
 			}
-			filtered, filterErr := s.conditions.FilterTransitionsByConditions(ctx, *conditionSetID, candidates, userID, BuildItemContextFromIDs(s.db, itemID, item.WorkspaceID, item.StatusID, item.ItemTypeID))
+			filtered, filterErr := s.conditions.FilterTransitionsByConditions(ctx, *conditionSetID, candidates, userID, BuildItemContextFromIDs(s.db, item.ID, item.WorkspaceID, item.StatusID, item.ItemTypeID))
 			if filterErr != nil {
 				return ItemTransitionSummary{}, filterErr
 			}
@@ -1766,14 +1773,17 @@ func (s *ItemApplicationService) Children(ctx context.Context, userID, itemID in
 	if err := s.requireView(ctx, userID, itemID); err != nil {
 		return nil, err
 	}
-	// Cross-workspace children exist by design (see validateParentHierarchy),
-	// so the child query must be scoped to workspaces the caller can view.
-	// The parent's workspace is always allowed: the caller was just authorized
-	// on the parent, which may be via an approval pool rather than membership.
 	parentWorkspaceID, err := s.items.GetWorkspaceIDCtx(ctx, itemID)
 	if err != nil {
 		return nil, err
 	}
+	return s.childrenForAuthorizedItem(ctx, userID, itemID, parentWorkspaceID)
+}
+
+// childrenForAuthorizedItem lists children of an item whose parent view access
+// and workspace are already authorized. Related child workspaces still need a
+// separate view check.
+func (s *ItemApplicationService) childrenForAuthorizedItem(ctx context.Context, userID, itemID, parentWorkspaceID int) ([]models.Item, error) {
 	allowedWorkspaceIDs := []int{parentWorkspaceID}
 	if s.perm != nil {
 		accessible, err := s.perm.AccessibleWorkspaceIDs(userID)
@@ -1835,13 +1845,18 @@ func (s *ItemApplicationService) Ancestors(ctx context.Context, userID, itemID i
 	if err := s.requireView(ctx, userID, itemID); err != nil {
 		return nil, err
 	}
-	items, err := s.hierarchy.GetAncestorsContext(ctx, itemID)
+	workspaceID, err := s.items.GetWorkspaceIDCtx(ctx, itemID)
 	if err != nil {
 		return nil, err
 	}
-	// Cross-workspace ancestors exist by design; drop the ones the caller
-	// cannot view instead of disclosing their content through a visible item.
-	workspaceID, err := s.items.GetWorkspaceIDCtx(ctx, itemID)
+	return s.ancestorsForAuthorizedItem(ctx, userID, itemID, workspaceID)
+}
+
+// ancestorsForAuthorizedItem lists ancestors of an item whose view access and
+// workspace are already authorized. Related ancestor workspaces still need a
+// separate view check.
+func (s *ItemApplicationService) ancestorsForAuthorizedItem(ctx context.Context, userID, itemID, workspaceID int) ([]models.Item, error) {
+	items, err := s.hierarchy.GetAncestorsContext(ctx, itemID)
 	if err != nil {
 		return nil, err
 	}
@@ -2178,6 +2193,19 @@ func (s *ItemApplicationService) PersonalTasks(ctx context.Context, userID, item
 		items = []models.Item{}
 	}
 	return items, err
+}
+
+// personalTaskCountForAuthorizedItem counts linked personal tasks for an
+// item whose view access is already authorized.
+func (s *ItemApplicationService) personalTaskCountForAuthorizedItem(userID, itemID int) (int, error) {
+	workspaceID, err := repository.NewWorkspaceRepository(s.db).GetActivePersonalWorkspaceID(userID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return s.items.CountRelatedPersonalItems(itemID, workspaceID)
 }
 
 func (s *ItemApplicationService) UnlinkPersonalTask(userID, itemID int) error {

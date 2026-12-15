@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -180,6 +181,82 @@ func (s *ApprovalService) GetDecisionCommentsForItem(itemID int, includeAgentOwn
 	return comments, nil
 }
 
+// GetDecisionCommentsForItems returns the newest bounded decision-comment page
+// for each requested item in one query, ranked per item newest-first.
+func (s *ApprovalService) GetDecisionCommentsForItems(itemIDs []int, includeAgentOwner bool, options CommentFeedOptions) (map[int][]models.Comment, error) {
+	result := make(map[int][]models.Comment, len(itemIDs))
+	if len(itemIDs) == 0 {
+		return result, nil
+	}
+	seen := make(map[int]struct{}, len(itemIDs))
+	ids := make([]int, 0, len(itemIDs))
+	placeholders := make([]string, 0, len(itemIDs))
+	args := make([]any, 0, len(itemIDs)+1)
+	for _, id := range itemIDs {
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	limit := normalizeCommentFeedLimit(options.Limit)
+	args = append(args, limit+1)
+	query := fmt.Sprintf(`
+		SELECT feed_id, item_id, author_id, author_name, author_email, author_avatar, content, is_agent, agent_owner_name, feed_created_at
+		FROM (
+			SELECT -d.id AS feed_id, ar.item_id, d.actor_user_id AS author_id,
+			       COALESCE(NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), ''), 'Unknown User') AS author_name,
+			       u.email AS author_email, u.avatar_url AS author_avatar,
+			       d.comment AS content, COALESCE(u.is_agent, FALSE) AS is_agent,
+			       COALESCE(NULLIF(TRIM(COALESCE(owner.first_name, '') || ' ' || COALESCE(owner.last_name, '')), ''), owner.username, '') AS agent_owner_name,
+			       d.created_at AS feed_created_at,
+			       ROW_NUMBER() OVER (PARTITION BY ar.item_id ORDER BY d.created_at DESC, -d.id DESC) AS rn
+			FROM approval_decisions d
+			JOIN approval_requests ar ON ar.id = d.approval_request_id
+			LEFT JOIN users u ON u.id = d.actor_user_id
+			LEFT JOIN users owner ON owner.id = u.agent_owner_user_id
+			WHERE ar.item_id IN (%s) AND d.comment IS NOT NULL AND d.comment <> ''
+		) ranked
+		WHERE rn <= ?
+		ORDER BY item_id, feed_created_at DESC, feed_id DESC
+	`, strings.Join(placeholders, ","))
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("get approval decision comments for %d items: %w", len(ids), err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var c models.Comment
+		var authorID sql.NullInt64
+		var authorName, authorEmail, authorAvatar, agentOwnerName sql.NullString
+		if err := rows.Scan(
+			&c.ID, &c.ItemID, &authorID, &authorName, &authorEmail, &authorAvatar,
+			&c.Content, &c.IsAgent, &agentOwnerName, &c.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan approval decision comment: %w", err)
+		}
+		if authorID.Valid {
+			id := int(authorID.Int64)
+			c.AuthorID = &id
+		}
+		c.UpdatedAt = c.CreatedAt
+		c.Source = "approval"
+		c.AuthorName = authorName.String
+		c.AuthorEmail = authorEmail.String
+		c.AuthorAvatar = authorAvatar.String
+		if includeAgentOwner {
+			c.AgentOwnerName = agentOwnerName.String
+		}
+		result[c.ItemID] = append(result[c.ItemID], c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate approval decision comments: %w", err)
+	}
+	return result, nil
+}
+
 // CountDecisionCommentsForItem returns the number of approval decisions with
 // comments that participate in the merged item comment feed.
 func (s *ApprovalService) CountDecisionCommentsForItem(itemID int) (int, error) {
@@ -265,11 +342,22 @@ func (s *ApprovalService) getForActor(ctx context.Context, actorColumn string, a
 }
 
 func (s *ApprovalService) loadRequests(ctx context.Context, ids []int) ([]*models.ApprovalRequest, error) {
+	if len(ids) == 0 {
+		return []*models.ApprovalRequest{}, nil
+	}
+	loaded, err := s.runtimeRepo.FindFullRequestsByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int]*models.ApprovalRequest, len(loaded))
+	for _, req := range loaded {
+		byID[req.ID] = req
+	}
 	out := make([]*models.ApprovalRequest, 0, len(ids))
 	for _, id := range ids {
-		req, err := s.GetRequest(ctx, id)
-		if err != nil {
-			return nil, err
+		req, ok := byID[id]
+		if !ok {
+			return nil, sql.ErrNoRows
 		}
 		out = append(out, req)
 	}
@@ -277,11 +365,22 @@ func (s *ApprovalService) loadRequests(ctx context.Context, ids []int) ([]*model
 }
 
 func (s *ApprovalService) loadRequestsInChannel(ctx context.Context, ids []int, channelID int) ([]*models.ApprovalRequest, error) {
+	if len(ids) == 0 {
+		return []*models.ApprovalRequest{}, nil
+	}
+	loaded, err := s.runtimeRepo.FindFullRequestsByIDsInChannel(ctx, ids, channelID)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int]*models.ApprovalRequest, len(loaded))
+	for _, req := range loaded {
+		byID[req.ID] = req
+	}
 	out := make([]*models.ApprovalRequest, 0, len(ids))
 	for _, id := range ids {
-		req, err := s.GetRequestInChannel(ctx, id, channelID)
-		if err != nil {
-			return nil, err
+		req, ok := byID[id]
+		if !ok {
+			return nil, sql.ErrNoRows
 		}
 		out = append(out, req)
 	}

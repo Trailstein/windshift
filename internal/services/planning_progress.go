@@ -68,19 +68,99 @@ func planningWorkspaceFilter(column string, workspaceIDs []int) (whereClause str
 	return " AND " + column + " IN (" + placeholders + ")", args
 }
 
+func newProgressAccumulator() *progressAccumulator {
+	return &progressAccumulator{
+		StatusBreakdown: []StatusBreakdown{},
+		ItemsByCategory: make(map[string][]ProgressItem),
+	}
+}
+
+func (a *progressAccumulator) addItem(item repository.ProgressItemRow) {
+	categoryName := "No Status"
+	categoryBuiltinKey := ""
+	categoryColor := "#9ca3af"
+	statusColor := ""
+	isCompleted := false
+	if item.CategoryName.Valid {
+		categoryName = item.CategoryName.String
+		categoryBuiltinKey = item.CategoryBuiltinKey
+		categoryColor = item.CategoryColor
+		isCompleted = item.IsCompleted.Valid && item.IsCompleted.Bool
+	}
+	if item.StatusID != nil && item.CategoryName.Valid {
+		statusColor = categoryColor
+	}
+
+	entry := a.ItemsByCategory[categoryName]
+	if len(entry) == 0 {
+		found := false
+		for i := range a.StatusBreakdown {
+			if a.StatusBreakdown[i].CategoryName == categoryName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			a.StatusBreakdown = append(a.StatusBreakdown, StatusBreakdown{
+				CategoryName:       categoryName,
+				CategoryBuiltinKey: categoryBuiltinKey,
+				CategoryColor:      categoryColor,
+				IsCompleted:        isCompleted,
+			})
+		}
+	}
+	for i := range a.StatusBreakdown {
+		if a.StatusBreakdown[i].CategoryName == categoryName {
+			a.StatusBreakdown[i].ItemCount++
+			break
+		}
+	}
+	entry = append(entry, ProgressItem{
+		ID:                 item.ID,
+		Title:              item.Title,
+		WorkspaceID:        item.WorkspaceID,
+		WorkspaceKey:       item.WorkspaceKey,
+		ItemNumber:         item.WorkspaceItemNumber,
+		StatusName:         item.StatusName.String,
+		StatusBuiltinKey:   item.StatusBuiltinKey,
+		StatusColor:        statusColor,
+		PriorityName:       item.PriorityName.String,
+		PriorityBuiltinKey: item.PriorityBuiltinKey,
+		PriorityColor:      item.PriorityColor,
+		AssigneeName:       item.AssigneeName.String,
+		AssigneeAvatar:     item.AssigneeAvatar.String,
+	})
+	a.ItemsByCategory[categoryName] = entry
+	a.TotalItems++
+	if isCompleted {
+		a.CompletedItems++
+	}
+}
+
+func finalizeProgressAccumulator(acc *progressAccumulator) *progressAccumulator {
+	if acc.StatusBreakdown == nil {
+		acc.StatusBreakdown = []StatusBreakdown{}
+	}
+	slices.SortFunc(acc.StatusBreakdown, func(a, b StatusBreakdown) int {
+		if order := cmp.Compare(progressCategoryOrder(a), progressCategoryOrder(b)); order != 0 {
+			return order
+		}
+		return strings.Compare(a.CategoryName, b.CategoryName)
+	})
+	if acc.TotalItems > 0 {
+		acc.PercentComplete = float64(acc.CompletedItems) / float64(acc.TotalItems) * 100.0
+	}
+	return acc
+}
+
 // buildProgressReport lists all items matching the given filters (e.g.
 // MilestoneID or IterationID) through the item repository and computes
 // progress stats, grouping items by status category.
 func (s *PlanningService) buildProgressReport(filters repository.ItemFilters, workspaceIDs []int) (*progressAccumulator, error) {
-	acc := &progressAccumulator{
-		StatusBreakdown: []StatusBreakdown{},
-		ItemsByCategory: make(map[string][]ProgressItem),
-	}
+	acc := newProgressAccumulator()
 	if len(workspaceIDs) == 0 {
-		return acc, nil
+		return finalizeProgressAccumulator(acc), nil
 	}
-
-	breakdownMap := make(map[string]*StatusBreakdown)
 
 	// Keyset pages over a report-specific narrow read: no count query, no OFFSET
 	// rescan, and no description/custom-field/calendar payload.
@@ -95,50 +175,7 @@ func (s *PlanningService) buildProgressReport(filters repository.ItemFilters, wo
 		}
 
 		for _, item := range rows {
-			categoryName := "No Status"
-			categoryBuiltinKey := ""
-			categoryColor := "#9ca3af"
-			statusColor := ""
-			isCompleted := false
-			if item.CategoryName.Valid {
-				categoryName = item.CategoryName.String
-				categoryBuiltinKey = item.CategoryBuiltinKey
-				categoryColor = item.CategoryColor
-				isCompleted = item.IsCompleted.Valid && item.IsCompleted.Bool
-			}
-			if item.StatusID != nil && item.CategoryName.Valid {
-				statusColor = categoryColor
-			}
-
-			if _, exists := breakdownMap[categoryName]; !exists {
-				breakdownMap[categoryName] = &StatusBreakdown{
-					CategoryName:       categoryName,
-					CategoryBuiltinKey: categoryBuiltinKey,
-					CategoryColor:      categoryColor,
-					IsCompleted:        isCompleted,
-				}
-			}
-			breakdownMap[categoryName].ItemCount++
-
-			acc.ItemsByCategory[categoryName] = append(acc.ItemsByCategory[categoryName], ProgressItem{
-				ID:                 item.ID,
-				Title:              item.Title,
-				WorkspaceID:        item.WorkspaceID,
-				WorkspaceKey:       item.WorkspaceKey,
-				ItemNumber:         item.WorkspaceItemNumber,
-				StatusName:         item.StatusName.String,
-				StatusBuiltinKey:   item.StatusBuiltinKey,
-				StatusColor:        statusColor,
-				PriorityName:       item.PriorityName.String,
-				PriorityBuiltinKey: item.PriorityBuiltinKey,
-				PriorityColor:      item.PriorityColor,
-				AssigneeName:       item.AssigneeName.String,
-				AssigneeAvatar:     item.AssigneeAvatar.String,
-			})
-			acc.TotalItems++
-			if isCompleted {
-				acc.CompletedItems++
-			}
+			acc.addItem(item)
 		}
 
 		if !more || len(rows) == 0 {
@@ -149,22 +186,80 @@ func (s *PlanningService) buildProgressReport(filters repository.ItemFilters, wo
 		afterID = last.ID
 	}
 
-	acc.StatusBreakdown = make([]StatusBreakdown, 0, len(breakdownMap))
-	for _, b := range breakdownMap {
-		acc.StatusBreakdown = append(acc.StatusBreakdown, *b)
-	}
-	slices.SortFunc(acc.StatusBreakdown, func(a, b StatusBreakdown) int {
-		if order := cmp.Compare(progressCategoryOrder(a), progressCategoryOrder(b)); order != 0 {
-			return order
+	return finalizeProgressAccumulator(acc), nil
+}
+
+// BuildIterationProgressBatch pages workspace-visible items once for every
+// permitted iteration and groups each report by iteration ID.
+func (s *PlanningService) BuildIterationProgressBatch(iterations map[int]*IterationResult, iterationIDs, workspaceIDs []int) (map[int]*IterationProgressReport, error) {
+	reports := make(map[int]*IterationProgressReport, len(iterationIDs))
+	accumulators := make(map[int]*progressAccumulator, len(iterationIDs))
+	permitted := make([]int, 0, len(iterationIDs))
+	for _, id := range iterationIDs {
+		iter := iterations[id]
+		if iter == nil {
+			continue
 		}
-		return strings.Compare(a.CategoryName, b.CategoryName)
-	})
-
-	if acc.TotalItems > 0 {
-		acc.PercentComplete = float64(acc.CompletedItems) / float64(acc.TotalItems) * 100.0
+		startDate, endDate := iter.rawStartDate, iter.rawEndDate
+		if startDate == "" {
+			startDate = iter.StartDate
+		}
+		if endDate == "" {
+			endDate = iter.EndDate
+		}
+		report := &IterationProgressReport{
+			IterationID:   id,
+			IterationName: iter.Name,
+			Description:   iter.Description,
+			StartDate:     startDate,
+			EndDate:       endDate,
+			Status:        iter.Status,
+			TypeColor:     iter.TypeColor,
+		}
+		reports[id] = report
+		accumulators[id] = newProgressAccumulator()
+		permitted = append(permitted, id)
 	}
-
-	return acc, nil
+	if len(permitted) == 0 {
+		return reports, nil
+	}
+	if len(workspaceIDs) > 0 {
+		filters := repository.ItemFilters{IterationIDs: permitted}
+		var afterNumber, afterID int
+		for {
+			rows, more, err := s.items.ListProgressItems(context.Background(), repository.ItemListParams{
+				WorkspaceIDs: workspaceIDs,
+				Filters:      filters,
+			}, afterNumber, afterID, progressPageSize)
+			if err != nil {
+				return nil, fmt.Errorf("failed to query progress items: %w", err)
+			}
+			for _, item := range rows {
+				if item.IterationID == nil {
+					continue
+				}
+				if acc := accumulators[*item.IterationID]; acc != nil {
+					acc.addItem(item)
+				}
+			}
+			if !more || len(rows) == 0 {
+				break
+			}
+			last := rows[len(rows)-1]
+			afterNumber = last.WorkspaceItemNumber
+			afterID = last.ID
+		}
+	}
+	for _, id := range permitted {
+		acc := finalizeProgressAccumulator(accumulators[id])
+		report := reports[id]
+		report.TotalItems = acc.TotalItems
+		report.CompletedItems = acc.CompletedItems
+		report.PercentComplete = acc.PercentComplete
+		report.StatusBreakdown = acc.StatusBreakdown
+		report.ItemsByCategory = acc.ItemsByCategory
+	}
+	return reports, nil
 }
 
 func progressCategoryOrder(category StatusBreakdown) int {

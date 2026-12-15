@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { items } from '../../api/items.js';
   import { navigate } from '../../router.js';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -19,7 +19,8 @@
 
   let {
     itemId,
-    workspaceId
+    workspaceId,
+    hasPersonalTasks = null
   } = $props();
   const instanceId = $props.id();
   const contentId = `${instanceId}-personal-tasks`;
@@ -45,6 +46,8 @@
   });
   let personalWorkspace = $derived($workspacesStore.personalWorkspace);
   let hasInitiallyLoaded = $state(false);
+  let loadedItemId = null;
+  let activeLoadController = null;
   let showCompleted = $state(false);
 
   // Storage keys
@@ -95,6 +98,9 @@
   function toggleExpanded() {
     expanded = !expanded;
     saveExpandedState(expanded);
+    if (expanded && itemId && loadedItemId !== itemId && !loading) {
+      requestLoad(itemId);
+    }
   }
 
   // Toggle show completed state and save preference
@@ -122,14 +128,22 @@
   let completedTasks = $derived(personalTasks.filter(task => isTaskCompleted(task)));
   let displayedTasks = $derived(showCompleted ? personalTasks : openTasks);
 
+  function requestLoad(currentItemId) {
+    activeLoadController?.abort();
+    const controller = new AbortController();
+    activeLoadController = controller;
+    void loadPersonalTasks(currentItemId, controller.signal);
+  }
+
   // Load personal tasks for this work item
   async function loadPersonalTasks(currentItemId, signal) {
     try {
       loading = true;
       error = null;
       const tasks = await items.getPersonalTasks(currentItemId, { signal });
-      if (signal.aborted) return;
+      if (signal.aborted || itemId !== currentItemId) return;
       personalTasks = tasks || [];
+      loadedItemId = currentItemId;
 
       // On first load, auto-expand if there are tasks, otherwise use saved preference
       if (!hasInitiallyLoaded) {
@@ -141,12 +155,12 @@
         }
       }
     } catch (err) {
-      if (signal.aborted || err?.name === 'AbortError' || err?.status === 404) return;
+      if (signal.aborted || itemId !== currentItemId || err?.name === 'AbortError' || err?.status === 404) return;
       console.error('Failed to load personal tasks:', err);
       error = err.message;
       personalTasks = [];
     } finally {
-      if (!signal.aborted) loading = false;
+      if (!signal.aborted && itemId === currentItemId) loading = false;
     }
   }
 
@@ -236,10 +250,24 @@
     if (!currentItemId) return;
 
     hasInitiallyLoaded = false;
-    const controller = new AbortController();
-    void loadPersonalTasks(currentItemId, controller.signal);
-
-    return () => controller.abort();
+    loadedItemId = null;
+    personalTasks = [];
+    error = null;
+    loading = false;
+    const presence = untrack(() => hasPersonalTasks);
+    if (presence === true) {
+      expanded = true;
+      hasInitiallyLoaded = true;
+    } else if (presence === false) {
+      expanded = loadExpandedState();
+      hasInitiallyLoaded = true;
+    }
+    const shouldLoad = presence !== false || untrack(() => expanded);
+    activeLoadController?.abort();
+    if (shouldLoad) {
+      requestLoad(currentItemId);
+    }
+    return () => activeLoadController?.abort();
   });
 </script>
 

@@ -52,6 +52,8 @@ func scanIterationRow(sc iterationScanner) (IterationResult, error) {
 		return iter, err
 	}
 
+	iter.rawStartDate = iter.StartDate
+	iter.rawEndDate = iter.EndDate
 	iter.Description = description.String
 	if start, parseErr := parseDate(iter.StartDate); parseErr == nil {
 		iter.StartDate = start.Format("2006-01-02")
@@ -102,6 +104,8 @@ type IterationResult struct {
 	Description   string
 	StartDate     string
 	EndDate       string
+	rawStartDate  string
+	rawEndDate    string
 	Status        string
 	TypeID        *int
 	TypeName      string
@@ -199,6 +203,33 @@ func (s *PlanningService) GetIteration(id int) (*IterationResult, error) {
 	}
 
 	return &iter, nil
+}
+
+// GetIterationsByIDs loads iteration metadata for a batch in one query.
+func (s *PlanningService) GetIterationsByIDs(ids []int) (map[int]*IterationResult, error) {
+	result := make(map[int]*IterationResult, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.Query(iterationSelectQuery+"\nWHERE i.id IN ("+placeholders+")", args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get iterations: %w", err)
+	}
+	defer rows.Close()
+	iterations, err := scanIterations(rows)
+	if err != nil {
+		return nil, err
+	}
+	for i := range iterations {
+		iter := iterations[i]
+		result[iter.ID] = &iter
+	}
+	return result, nil
 }
 
 // FindIterationIDByName resolves an iteration by exact (case-insensitive)

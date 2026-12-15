@@ -769,6 +769,67 @@ func (r *AssetRepository) GetUserSetRole(userID, setID int) (*models.AssetRole, 
 	return &role, nil
 }
 
+// GetUserSetRoles resolves the effective role for each requested set in one
+// query, preserving direct > group > everyone precedence and the highest
+// display_order among active groups.
+func (r *AssetRepository) GetUserSetRoles(userID int, setIDs []int) (map[int]*models.AssetRole, error) {
+	roles := make(map[int]*models.AssetRole, len(setIDs))
+	if len(setIDs) == 0 {
+		return roles, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(setIDs)), ",")
+	args := make([]any, 0, len(setIDs)+2)
+	args = append(args, userID, userID)
+	for _, id := range setIDs {
+		args = append(args, id)
+	}
+	rows, err := r.db.Query(`
+		SELECT set_id, role_id, name, description, is_system, display_order
+		FROM (
+			SELECT candidates.set_id, ar.id AS role_id, ar.name, ar.description, ar.is_system, ar.display_order,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY candidates.set_id
+			           ORDER BY candidates.source_rank ASC, ar.display_order DESC, ar.id ASC
+			       ) AS rn
+			FROM (
+				SELECT uasr.set_id, uasr.role_id, 0 AS source_rank
+				FROM user_asset_set_roles uasr
+				WHERE uasr.user_id = ?
+				UNION ALL
+				SELECT gasr.set_id, gasr.role_id, 1 AS source_rank
+				FROM group_asset_set_roles gasr
+				JOIN groups g ON g.id = gasr.group_id AND g.is_active = TRUE
+				JOIN group_members gm ON gasr.group_id = gm.group_id
+				WHERE gm.user_id = ?
+				UNION ALL
+				SELECT ser.set_id, ser.role_id, 2 AS source_rank
+				FROM asset_set_everyone_roles ser
+				WHERE ser.role_id IS NOT NULL
+			) candidates
+			JOIN asset_roles ar ON ar.id = candidates.role_id
+			WHERE candidates.set_id IN (`+placeholders+`)
+		) ranked
+		WHERE rn = 1
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user asset roles: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var setID int
+		var role models.AssetRole
+		if err := rows.Scan(&setID, &role.ID, &role.Name, &role.Description, &role.IsSystem, &role.DisplayOrder); err != nil {
+			return nil, fmt.Errorf("failed to scan user asset role: %w", err)
+		}
+		roleCopy := role
+		roles[setID] = &roleCopy
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate user asset roles: %w", err)
+	}
+	return roles, nil
+}
+
 func (r *AssetRepository) RoleHasPermission(roleID int, permissionKey string) (bool, error) {
 	if roleID == -1 {
 		return true, nil

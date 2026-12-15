@@ -166,6 +166,10 @@ class ItemDetailStore {
   availableStatusTransitions = $state([]);
   loadingStatusTransitions = $state(false);
   pendingApproval = $state(null);
+  hasApprovalHistory = $state(false);
+  hasPersonalTasks = $state(false);
+  scmAvailable = $state(false);
+  hasAgentRuns = $state(false);
 
   // Links
   itemLinks = $state([]);
@@ -517,6 +521,10 @@ class ItemDetailStore {
       this.#applyLinks(summary.links);
       this.availableStatusTransitions = summary.transitions?.available_transitions || [];
       this.pendingApproval = summary.transitions?.pending_approval || null;
+      this.hasApprovalHistory = summary.has_approval_history === true;
+      this.hasPersonalTasks = summary.has_personal_tasks === true;
+      this.scmAvailable = summary.scm_available === true;
+      this.hasAgentRuns = summary.has_agent_runs === true;
       this.isWatching = summary.watching || false;
       this.watcherCount = summary.watcher_count || 0;
       this.watchers = null;
@@ -1656,6 +1664,10 @@ class ItemDetailStore {
     this.availableStatusTransitions = [];
     this.loadingStatusTransitions = false;
     this.pendingApproval = null;
+    this.hasApprovalHistory = false;
+    this.hasPersonalTasks = false;
+    this.scmAvailable = false;
+    this.hasAgentRuns = false;
     this.itemLinks = [];
     this.linkTypes = [];
     this.loadingLinks = false;

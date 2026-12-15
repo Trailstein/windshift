@@ -56,6 +56,8 @@ type ItemDetailSummary struct {
 	ScreenContext          ItemDetailScreenContext       `json:"screen_context"`
 	ManualActions          []*models.Action              `json:"manual_actions"`
 	PersonalTaskCount      int                           `json:"personal_task_count"`
+	HasPersonalTasks       bool                          `json:"has_personal_tasks"`
+	HasApprovalHistory     bool                          `json:"has_approval_history"`
 	SCMAvailable           bool                          `json:"scm_available"`
 	HasAgentRuns           bool                          `json:"has_agent_runs"`
 	SectionErrors          []ItemDetailSectionError      `json:"section_errors"`
@@ -138,14 +140,14 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 		}()
 	}
 	run("transitions", func() error {
-		value, err := s.items.AvailableTransitions(ctx, userID, item.ID)
+		value, err := s.items.availableTransitionsForItem(ctx, userID, item)
 		if err == nil {
 			result.Transitions = value
 		}
 		return err
 	})
 	run("watch", func() error {
-		value, err := s.items.WatchStatus(ctx, userID, item.ID)
+		value, err := s.items.watchStatus(userID, item.ID)
 		if err == nil {
 			result.Watching = value.Watching
 			result.WatcherCount = value.WatcherCount
@@ -163,7 +165,7 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 		return nil
 	})
 	run("children", func() error {
-		value, err := s.items.Children(ctx, userID, item.ID)
+		value, err := s.items.childrenForAuthorizedItem(ctx, userID, item.ID, item.WorkspaceID)
 		if err == nil {
 			result.Children = value
 		}
@@ -183,7 +185,7 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 	}
 	if item.ParentID != nil {
 		run("ancestors", func() error {
-			value, err := s.items.Ancestors(ctx, userID, item.ID)
+			value, err := s.items.ancestorsForAuthorizedItem(ctx, userID, item.ID, item.WorkspaceID)
 			if err == nil {
 				result.Ancestors = value
 			}
@@ -198,22 +200,29 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 		result.applyTypeContext(item, types, levels)
 		return nil
 	})
-	if mobile {
-		run("personal tasks", func() error {
-			items, err := s.items.PersonalTasks(ctx, userID, item.ID)
-			if err == nil {
-				result.PersonalTaskCount = len(items)
-			}
-			return err
-		})
-		run("panel availability", func() error {
-			var err error
-			result.SCMAvailable, result.HasAgentRuns, err = repository.NewItemRepository(s.db).GetDetailPanelAvailability(item.WorkspaceID, item.ID)
-			return err
-		})
-	} else {
+	run("personal tasks", func() error {
+		count, err := s.items.personalTaskCountForAuthorizedItem(userID, item.ID)
+		if err == nil {
+			result.PersonalTaskCount = count
+			result.HasPersonalTasks = count > 0
+		}
+		return err
+	})
+	run("approval history", func() error {
+		exists, err := repository.NewApprovalRepository(s.db).HasRequestHistory(ctx, item.ID)
+		if err == nil {
+			result.HasApprovalHistory = exists
+		}
+		return err
+	})
+	run("panel availability", func() error {
+		var err error
+		result.SCMAvailable, result.HasAgentRuns, err = repository.NewItemRepository(s.db).GetDetailPanelAvailabilityContext(ctx, item.WorkspaceID, item.ID)
+		return err
+	})
+	if !mobile {
 		run("links", func() error {
-			outgoing, incoming, err := s.links.ListLinksForEntityWithChecks(userID, "item", item.ID)
+			outgoing, incoming, err := s.links.ListLinksForAuthorizedItem(userID, item.ID)
 			if err == nil {
 				result.Links = EntityLinks{Outgoing: nonNilItemLinks(outgoing), Incoming: nonNilItemLinks(incoming)}
 			}
