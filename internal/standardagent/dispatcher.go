@@ -604,7 +604,11 @@ func (d *Dispatcher) execute(run *models.AgentRun) {
 		return
 	}
 
-	private := d.inheritedPrivacy(ctx, run.Trigger)
+	private, err := d.inheritedPrivacy(ctx, run.Trigger)
+	if err != nil {
+		d.fail(run, err)
+		return
+	}
 	comment, err := d.opts.Comments.Create(services.CreateCommentParams{
 		ItemID:                optionalInt(run.ItemID),
 		AuthorID:              snapshot.ActingUserID,
@@ -781,16 +785,19 @@ func runFailureMessage(cause error) string {
 	}
 }
 
-func (d *Dispatcher) inheritedPrivacy(ctx context.Context, trigger *models.RunTrigger) bool {
+func (d *Dispatcher) inheritedPrivacy(ctx context.Context, trigger *models.RunTrigger) (bool, error) {
 	if trigger == nil || trigger.CommentID <= 0 {
-		return false
+		return false, nil
 	}
 	var private bool
 	if err := d.opts.DB.QueryRowContext(ctx,
-		`SELECT COALESCE(is_private, false) FROM comments WHERE id = ?`, trigger.CommentID).Scan(&private); err != nil {
-		return false
+		`SELECT is_private FROM comments WHERE id = ?`, trigger.CommentID).Scan(&private); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, newRunCauseError("Could not verify the original comment's visibility. No reply was posted.")
 	}
-	return private
+	return private, nil
 }
 
 func (d *Dispatcher) userDisplayName(ctx context.Context, userID int) string {
