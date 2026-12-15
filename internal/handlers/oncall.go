@@ -1066,6 +1066,7 @@ func (h *OnCallHandler) ListIncidents(w http.ResponseWriter, r *http.Request) {
 
 	incidents, err := h.onCallRepo.ListIncidents(repository.IncidentFilter{
 		PolicyID:     policyID,
+		ActiveOnly:   true,
 		TeamIDs:      teamIDs,
 		WorkspaceIDs: workspaceIDs,
 		AllTeams:     allTeams,

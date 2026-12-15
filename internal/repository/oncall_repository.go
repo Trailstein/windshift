@@ -21,6 +21,7 @@ type OnCallRepository struct {
 type IncidentFilter struct {
 	PolicyID     *int
 	Status       string
+	ActiveOnly   bool
 	ItemID       *int
 	TeamIDs      []int
 	WorkspaceIDs []int
@@ -1320,6 +1321,9 @@ func (r *OnCallRepository) ListIncidents(filter IncidentFilter) ([]models.Incide
 	if filter.Status != "" {
 		query += " AND inc.status = ?"
 		args = append(args, filter.Status)
+	}
+	if filter.ActiveOnly {
+		query += " AND inc.status IN ('triggered', 'acknowledged')"
 	}
 	if filter.ItemID != nil {
 		query += " AND inc.item_id = ?"
