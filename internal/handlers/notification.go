@@ -756,7 +756,7 @@ func (nm *NotificationManager) queryNotifications(userID, limit, offset int) ([]
 		SELECT id, user_id, title, message, type, timestamp, read, seen_at, sent_at, avatar, action_url, metadata,
 		       authorization_scope, workspace_id, item_id, source_type, source_id,
 		       referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
-		       created_at, updated_at
+		       created_at, updated_at, CAST(timestamp AS TEXT) AS timestamp_text
 		FROM notifications
 		WHERE user_id = ? AND timestamp >= ?
 		ORDER BY timestamp DESC, id DESC
@@ -781,7 +781,7 @@ func (nm *NotificationManager) queryNotifications(userID, limit, offset int) ([]
 			&n.Timestamp, &n.Read, &n.SeenAt, &n.SentAt, &avatar, &actionURL, &metadata,
 			&n.AuthorizationScope, &workspaceID, &itemID, &sourceType, &sourceID,
 			&referencedEntityType, &n.ReferencedEntityID, &n.ReferencedWorkspaceID, &referencedPermission,
-			&n.CreatedAt, &n.UpdatedAt,
+			&n.CreatedAt, &n.UpdatedAt, &n.TimestampText,
 		)
 		if err != nil {
 			return nil, err
@@ -825,7 +825,7 @@ const notificationCandidateBatchSize = 100
 const notificationSelectColumns = `id, user_id, title, message, type, timestamp, read, seen_at, sent_at, avatar, action_url, metadata,
 	authorization_scope, workspace_id, item_id, source_type, source_id,
 	referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
-	created_at, updated_at`
+	created_at, updated_at, CAST(timestamp AS TEXT) AS timestamp_text`
 
 type notificationRowScanner interface {
 	Scan(dest ...any) error
@@ -839,7 +839,7 @@ func scanNotification(row notificationRowScanner) (models.Notification, error) {
 		&notification.Timestamp, &notification.Read, &notification.SeenAt, &notification.SentAt, &avatar, &actionURL, &metadata,
 		&notification.AuthorizationScope, &notification.WorkspaceID, &notification.ItemID, &sourceType, &notification.SourceID,
 		&referencedEntityType, &notification.ReferencedEntityID, &notification.ReferencedWorkspaceID, &referencedPermission,
-		&notification.CreatedAt, &notification.UpdatedAt,
+		&notification.CreatedAt, &notification.UpdatedAt, &notification.TimestampText,
 	); err != nil {
 		return notification, err
 	}
@@ -865,19 +865,23 @@ func scanNotification(row notificationRowScanner) (models.Notification, error) {
 }
 
 type notificationCursor struct {
-	timestamp time.Time
-	id        int
-	set       bool
+	timestamp    time.Time
+	rawTimestamp string
+	id           int
+	set          bool
 }
 
-// notificationCursorTimestamp preserves SQLite's stored timestamp text for
-// rows written with the schema's CURRENT_TIMESTAMP default, which has no
-// offset. Other engines bind the time value directly.
-func (nm *NotificationManager) notificationCursorTimestamp(timestamp time.Time) any {
+// notificationCursorTimestamp formats a cursor time to match SQLite's stored
+// text when the cursor came from outside a managed response (for example an
+// older opaque cursor). Rows read from the table keep their exact stored text.
+func (nm *NotificationManager) notificationCursorTimestamp(cursor notificationCursor) any {
 	if nm.db.GetDriverName() != "sqlite" {
-		return timestamp
+		return cursor.timestamp
 	}
-	utc := timestamp.UTC()
+	if cursor.rawTimestamp != "" {
+		return cursor.rawTimestamp
+	}
+	utc := cursor.timestamp.UTC()
 	if utc.Nanosecond() == 0 {
 		return utc.Format("2006-01-02 15:04:05")
 	}
@@ -897,7 +901,7 @@ func (nm *NotificationManager) loadNotificationCandidates(ctx context.Context, u
 	}
 	if cursor.set {
 		query += " AND (timestamp, id) < (?, ?)"
-		args = append(args, nm.notificationCursorTimestamp(cursor.timestamp), cursor.id)
+		args = append(args, nm.notificationCursorTimestamp(cursor), cursor.id)
 	}
 	query += " ORDER BY timestamp DESC, id DESC LIMIT ?"
 	args = append(args, batchSize)
@@ -943,7 +947,7 @@ func (nm *NotificationManager) GetVisibleUserNotificationsContext(ctx context.Co
 			return notifications, nil
 		}
 		for _, notification := range candidates {
-			cursor = notificationCursor{timestamp: notification.Timestamp, id: notification.ID, set: true}
+			cursor = notificationCursor{timestamp: notification.Timestamp, rawTimestamp: notification.TimestampText, id: notification.ID, set: true}
 			visible, err := snapshot.Visible(notification)
 			if err != nil {
 				return nil, err
@@ -971,13 +975,17 @@ func (nm *NotificationManager) GetVisibleUserNotificationsContext(ctx context.Co
 // ahead by one visible row so has_more reflects remaining authorized rows
 // without issuing an extra empty request.
 func (nm *NotificationManager) GetVisibleUserNotificationsAfter(ctx context.Context, userID int, snapshot *services.NotificationAuthorizationSnapshot, limit int, beforeTimestamp time.Time, beforeID int) ([]models.Notification, bool, error) {
+	return nm.getVisibleUserNotificationsAfter(ctx, userID, snapshot, limit, beforeTimestamp, beforeID, "")
+}
+
+func (nm *NotificationManager) getVisibleUserNotificationsAfter(ctx context.Context, userID int, snapshot *services.NotificationAuthorizationSnapshot, limit int, beforeTimestamp time.Time, beforeID int, beforeTimestampText string) ([]models.Notification, bool, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	cutoff := time.Now().Add(-notificationTrayRetention)
 	cursor := notificationCursor{}
 	if !beforeTimestamp.IsZero() {
-		cursor = notificationCursor{timestamp: beforeTimestamp, id: beforeID, set: true}
+		cursor = notificationCursor{timestamp: beforeTimestamp, rawTimestamp: beforeTimestampText, id: beforeID, set: true}
 	}
 	notifications := make([]models.Notification, 0, limit)
 	for {
@@ -989,7 +997,7 @@ func (nm *NotificationManager) GetVisibleUserNotificationsAfter(ctx context.Cont
 			return notifications, false, nil
 		}
 		for _, notification := range candidates {
-			cursor = notificationCursor{timestamp: notification.Timestamp, id: notification.ID, set: true}
+			cursor = notificationCursor{timestamp: notification.Timestamp, rawTimestamp: notification.TimestampText, id: notification.ID, set: true}
 			visible, err := snapshot.Visible(notification)
 			if err != nil {
 				return nil, false, err
@@ -1011,11 +1019,17 @@ func (nm *NotificationManager) GetVisibleUserNotificationsAfter(ctx context.Cont
 // ListVisibleNotifications resolves the caller's authorization snapshot and
 // returns one cursor page from their current inbox.
 func (nh *NotificationHandler) ListVisibleNotifications(ctx context.Context, userID, limit int, beforeTimestamp time.Time, beforeID int) ([]models.Notification, bool, error) {
+	return nh.ListVisibleNotificationsForCursor(ctx, userID, limit, beforeTimestamp, beforeID, "")
+}
+
+// ListVisibleNotificationsForCursor forwards the stored SQLite timestamp text
+// carried by an opaque cursor alongside its parsed time.
+func (nh *NotificationHandler) ListVisibleNotificationsForCursor(ctx context.Context, userID, limit int, beforeTimestamp time.Time, beforeID int, beforeTimestampText string) ([]models.Notification, bool, error) {
 	snapshot, err := nh.notificationAuth.Snapshot(userID)
 	if err != nil {
 		return nil, false, err
 	}
-	return nh.manager.GetVisibleUserNotificationsAfter(ctx, userID, snapshot, limit, beforeTimestamp, beforeID)
+	return nh.manager.getVisibleUserNotificationsAfter(ctx, userID, snapshot, limit, beforeTimestamp, beforeID, beforeTimestampText)
 }
 
 // Stop stops the notification manager

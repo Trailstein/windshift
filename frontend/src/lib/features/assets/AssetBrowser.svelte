@@ -201,8 +201,9 @@
       assetTypes = (types || []).filter(t => t.is_active);
       if (!assetId) {
         if (!fieldsExpanded) {
+          let fields;
           try {
-            allCustomFields = await loadAssetTypeFields(
+            fields = await loadAssetTypeFields(
               assetTypes,
               (typeId) => assetTypesApi.getFields(typeId),
               { isStale: () => requestSeq !== assetTypesRequestSeq || selectedSetId !== setId }
@@ -210,9 +211,10 @@
           } catch (error) {
             if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
             console.error('Failed to load asset type fields:', error);
-            allCustomFields = collectAssetTypeFields(assetTypes);
+            fields = collectAssetTypeFields(assetTypes);
           }
           if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
+          allCustomFields = fields;
         } else {
           allCustomFields = collectAssetTypeFields(assetTypes);
         }
