@@ -26,6 +26,8 @@
     ariaLabel = undefined,
     ariaExpanded = undefined,
     ariaControls = undefined,
+    /** @type {ReturnType<typeof import('@melt-ui/svelte').createPopover>['elements']['trigger'] | undefined} */
+    popoverTrigger = undefined,
     onclick = null,
     hotkeyConfig = null,
     dataTestid = undefined,
@@ -199,7 +201,7 @@
       {@render linkContent()}
     </a>
   {:else}
-    <button bind:this={buttonEl} {id} type={buttonType} disabled={effectiveDisabled} aria-label={accessibleName} aria-expanded={ariaExpanded} aria-controls={ariaControls} aria-busy={loading} aria-pressed={pressed} {style} data-testid={dataTestid} data-page-id={dataPageId} class={allClasses} onclick={handleClick}>
+    <button bind:this={buttonEl} {id} type={buttonType} disabled={effectiveDisabled} aria-label={accessibleName} aria-expanded={ariaExpanded} aria-controls={ariaControls} {...$popoverTrigger} use:popoverTrigger aria-busy={loading} aria-pressed={pressed} {style} data-testid={dataTestid} data-page-id={dataPageId} class={allClasses} onclick={handleClick}>
       {@render buttonContent()}
     </button>
   {/if}

@@ -6,6 +6,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Package from '@lucide/svelte/icons/package';
   import { workspaceIconMap, workspaceIconOptions } from '../utils/icons.js';
+  import Button from '../components/Button.svelte';
   import Label from '../components/Label.svelte';
   import Input from '../components/Input.svelte';
   import { t } from '../stores/i18n.svelte.js';
@@ -28,7 +29,6 @@
     compact = false,
     colorOnly = false,
     triggerVariant = 'default',
-    triggerText = '',
     triggerTitle = '',
     dataTestid = undefined,
     onchange = null,
@@ -99,7 +99,7 @@
   {@const SelectedIcon = resolvedIconMap[selectedIcon] || Package}
   <div
     class="icon-selector icon-selector-compact"
-    class:icon-selector-color-only={colorOnly}
+    class:icon-selector-inline={colorOnly || triggerVariant === 'button'}
     data-testid={dataTestid}
   >
     {#if resolvedLabel}
@@ -117,23 +117,17 @@
         title={t('editors.clickToChangeColor')}
         aria-label={t('editors.clickToChangeColor')}
       ></button>
-    {:else if triggerVariant === 'badge'}
-      <button
-        use:melt={$trigger}
-        data-testid={dataTestid ? `${dataTestid}-trigger` : undefined}
-        type="button"
-        class="icon-badge-trigger"
-        style="--icon-selector-color: {selectedColor};"
-        title={triggerTitle || triggerText || selectedIcon}
-        aria-label={triggerTitle || triggerText || selectedIcon}
-      >
-        <span class="icon-badge-trigger__icon" aria-hidden="true">
-          <SelectedIcon size={12} />
-        </span>
-        {#if triggerText}
-          <span>{triggerText}</span>
-        {/if}
-      </button>
+    {:else if triggerVariant === 'button'}
+      <Button
+        popoverTrigger={trigger}
+        dataTestid={dataTestid ? `${dataTestid}-trigger` : undefined}
+        variant="ghost"
+        size="small"
+        class="size-8 p-0"
+        icon={SelectedIcon}
+        style="color: {selectedColor};"
+        title={triggerTitle || selectedIcon}
+      />
     {:else}
       <button
         use:melt={$trigger}
@@ -475,7 +469,7 @@
     width: 100%;
   }
 
-  .icon-selector-compact.icon-selector-color-only {
+  .icon-selector-compact.icon-selector-inline {
     width: fit-content;
     flex-shrink: 0;
   }
@@ -515,32 +509,6 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-  }
-
-  .icon-badge-trigger {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    height: 1.5rem;
-    padding: 0 0.5rem;
-    border: 1px solid var(--icon-selector-color, var(--ds-border));
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--icon-selector-color, var(--ds-text-subtle)) 10%, transparent);
-    color: var(--ds-text);
-    font-size: 0.75rem;
-    cursor: pointer;
-    transition: background-color 120ms ease, border-color 120ms ease;
-  }
-
-  .icon-badge-trigger:hover {
-    background: color-mix(in srgb, var(--icon-selector-color, var(--ds-text-subtle)) 16%, transparent);
-  }
-
-  .icon-badge-trigger__icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--icon-selector-color, var(--ds-text-subtle));
   }
 
   /* Popover styles */

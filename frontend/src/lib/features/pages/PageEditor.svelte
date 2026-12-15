@@ -4,7 +4,8 @@
 
   /** Frameless page body editor. */
   let {
-    entityId,
+    entityId = null,
+    testId = null,
     workspaceId,
     content = $bindable(''),
     readonly = false,
@@ -13,17 +14,29 @@
     onDiagramPersisted = (_payload) => {},
     onContentChange = () => {},
   } = $props();
+
+  let host = $state(null);
+
+  export function focus() {
+    host?.focus();
+  }
+
+  export function getMarkdown() {
+    return host?.getMarkdown({ preserveUnchanged: true }) ?? content;
+  }
 </script>
 
 <div class="editor-frame flex min-h-0 min-w-0 flex-1 flex-col" data-testid="page-editor">
   <PluginEditorHost
+    bind:this={host}
+    {testId}
     bind:content
     placeholder={t('pages.editorPlaceholder')}
     showToolbar={true}
     {readonly}
     entityType="page"
     {entityId}
-    enableDiagrams={true}
+    enableDiagrams={!!entityId}
     {workspaceId}
     {expectedContentHash}
     {onBeforeDiagramOpen}

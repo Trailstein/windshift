@@ -9,6 +9,7 @@
   import { pageLabels } from '../../api/pages.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
+  import Button from '../../components/Button.svelte';
   import Input from '../../components/Input.svelte';
 
   /** Page-label picker for page editing and sidebar filtering. The parent owns
@@ -145,17 +146,17 @@
   let customColorActive = $derived(!palette.includes(createColor));
 </script>
 
-<button
-  use:melt={$trigger}
-  type="button"
-  class="trigger"
-  class:trigger--icon-only={triggerIconOnly}
-  data-testid={triggerTestid}
-  aria-label={triggerLabel || t('pages.labelsAdd')}
+<Button
+  popoverTrigger={trigger}
+  variant="ghost"
+  size="small"
+  icon={IconPlus}
+  class={triggerIconOnly ? 'size-8 p-0' : 'min-h-8 gap-1 px-2 py-1 text-ds-text-subtle'}
+  dataTestid={triggerTestid}
+  ariaLabel={triggerLabel || t('pages.labelsAdd')}
 >
-  <IconPlus size={14} />
-  {#if !triggerIconOnly}<span>{triggerLabel || t('pages.labelsAdd')}</span>{/if}
-</button>
+  {#if !triggerIconOnly}{triggerLabel || t('pages.labelsAdd')}{/if}
+</Button>
 
 {#if $open}
   <div use:melt={$content} use:ownedPopup={{ close: () => { $open = false; } }} class="popover" data-testid="page-label-picker">
@@ -255,29 +256,6 @@
 {/if}
 
 <style>
-  .trigger {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.25rem 0.5rem;
-    border: 1px dashed var(--ds-border);
-    background: transparent;
-    color: var(--ds-text-subtle);
-    border-radius: 999px;
-    font-size: 0.75rem;
-    cursor: pointer;
-    transition: background 120ms, color 120ms;
-  }
-
-  .trigger:hover {
-    background: var(--ds-surface-hovered);
-    color: var(--ds-text);
-  }
-
-  .trigger--icon-only {
-    padding: 0.25rem;
-  }
-
   .popover {
     z-index: 1000;
     min-width: 260px;

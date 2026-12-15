@@ -3,6 +3,7 @@
   import { pageLabels, pages } from '../../api/pages.js';
   import { navigate } from '../../router.js';
   import PageEditor from './PageEditor.svelte';
+  import PageCanvas from './PageCanvas.svelte';
   import PageToolbar from './PageToolbar.svelte';
   import PageLabelsRow from './PageLabelsRow.svelte';
   import PagesOverview from './PagesOverview.svelte';
@@ -71,6 +72,7 @@
   const catalog = useRequirementTypes(() => managed && !requirementContext ? workspaceId : null);
   let pageRequirementRequestSeq = 0;
   let titleInputEl = $state(null);
+  let editor = $state(null);
   let pageEffectiveLevel = $state('');
   let pagePermissionsLoaded = $state(false);
   let canEditPage = $derived(
@@ -546,16 +548,6 @@
     }
   }
 
-  function onTitleKeydown(event) {
-    if (event.key === 'Enter') {
-      // Move focus into the body so the user can start typing right
-      // away after committing the title.
-      event.preventDefault();
-      const editor = document.querySelector('.editor-frame .ProseMirror');
-      if (editor instanceof HTMLElement) editor.focus();
-    }
-  }
-
   // Toolbar actions mirror the server contract: move needs edit on the
   // page, the ACL dialog needs admin. History and print are view-level.
   let canAdminPage = $derived(pagePermissionsLoaded && pageEffectiveLevel === 'admin');
@@ -689,7 +681,6 @@
 
 <main
   class="flex h-full min-h-0 flex-col overflow-y-auto @container/pages [--page-gutter:clamp(1rem,4cqi,3rem)]"
-  class:requirement-context={requirementContext}
   data-testid="pages-view"
 >
   {#if error}
@@ -714,7 +705,7 @@
            publishes it. Sits outside the centered page frame so the bar
            runs edge to edge across the whole pane. -->
       <div
-        class="mb-4 flex items-center gap-2 border-b border-ds-status-success-border bg-ds-status-success-bg px-(--page-gutter) py-2 text-[0.8125rem] text-ds-text-success"
+        class="flex items-center gap-2 border-b border-ds-status-success-border bg-ds-status-success-bg px-(--page-gutter) py-2 text-[0.8125rem] text-ds-text-success"
         data-testid="page-publication-banner"
       >
         {pagePublication.portals?.length
@@ -724,15 +715,7 @@
           : t('pages.publiclyViewableBanner')}
       </div>
     {/if}
-    <div
-      class="mx-auto flex w-full flex-col gap-4 [flex:1_0_auto] {canvasExpanded
-        ? 'max-w-none'
-        : 'min-[1281px]:max-w-[75%]'}"
-      class:canvas-expanded={canvasExpanded}
-      class:has-document-footer={!!documentFooter}
-      data-testid="page-canvas"
-      data-width={canvasExpanded ? 'wide' : 'comfortable'}
-    >
+    <PageCanvas expanded={canvasExpanded} {requirementContext} published={pagePublication?.publicly_viewable}>
       <PageToolbar
         page={selectedPage}
         {workspaceId}
@@ -751,7 +734,7 @@
         {PageTitleIcon}
         {pageTitleIconColor}
         onTitleInput={onTitleInput}
-        onTitleKeydown={onTitleKeydown}
+        onTitleEnter={() => editor?.focus()}
         onLinkCreated={pageLinksState.handleCreated}
         onLinkRemoved={pageLinksState.handleRemoved}
       >
@@ -769,35 +752,32 @@
           {/if}
         {/snippet}
       </PageToolbar>
-      <div class="page-properties">
-        {#if documentMeta}
-          <div class="document-meta">
-            {@render documentMeta({ title: draftTitle, canEdit: canEditPage })}
-          </div>
-        {:else if managed}
-          <div class="document-meta flex flex-wrap items-center gap-2 text-sm text-ds-text-subtle">
-            <span data-testid="page-requirement-type">
-              {requirementTypeLabel(t, currentRequirement.requirement_type, catalog.types)}
-            </span>
-            <Lozenge>{t(`requirements.status.${currentRequirement.status}`)}</Lozenge>
-            <span>{requirementOwner || t('requirements.mobile.ownerUnset')}</span>
-          </div>
-        {/if}
-        <PageLabelsRow
-          page={selectedPage}
-          {workspaceId}
-          editable={mode === 'edit' && canEditPage}
-          {appearanceSaving}
-          bind:pickerIcon
-          bind:pickerColor
-          {selectedLabelIds}
-          onToggleLabel={onLabelToggle}
-          onChangeAppearance={updatePageAppearance}
-          onClearAppearance={() => updatePageAppearance({ clear: true })}
-        />
-      </div>
+      {#if managed && !documentMeta}
+        <div class="flex flex-wrap items-center gap-2 px-(--page-gutter) text-sm text-ds-text-subtle">
+          <span data-testid="page-requirement-type">
+            {requirementTypeLabel(t, currentRequirement.requirement_type, catalog.types)}
+          </span>
+          <Lozenge>{t(`requirements.status.${currentRequirement.status}`)}</Lozenge>
+          <span>{requirementOwner || t('requirements.mobile.ownerUnset')}</span>
+        </div>
+      {/if}
+      <PageLabelsRow
+        page={selectedPage}
+        {workspaceId}
+        editable={mode === 'edit' && canEditPage}
+        {appearanceSaving}
+        bind:pickerIcon
+        bind:pickerColor
+        {selectedLabelIds}
+        onToggleLabel={onLabelToggle}
+        onChangeAppearance={updatePageAppearance}
+        onClearAppearance={() => updatePageAppearance({ clear: true })}
+      >
+        {@render documentMeta?.({ title: draftTitle, canEdit: canEditPage })}
+      </PageLabelsRow>
       <div class="flex min-h-0 flex-1 flex-row gap-8">
         <PageEditor
+          bind:this={editor}
           entityId={selectedPage.id}
           {workspaceId}
           bind:content={draftContent}
@@ -816,7 +796,7 @@
           {@render documentFooter({ canEdit: canEditPage })}
         </div>
       {/if}
-    </div>
+    </PageCanvas>
   {/if}
 </main>
 
@@ -859,48 +839,8 @@
 {/if}
 
 <style>
-  /* Requirements render the page editor with inline metadata and a
-     traceability footer. The properties row lays the requirement metadata
-     and page labels side by side; ordinary pages keep `display: contents`
-     so the labels row keeps its own layout. */
-  .requirement-context {
-    padding-top: 1rem;
-  }
-
-  .page-properties {
-    display: contents;
-  }
-
-  .requirement-context .page-properties {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem 0.75rem;
-    padding: 0 var(--page-gutter);
-  }
-
-  .document-meta {
-    padding: 0 var(--page-gutter);
-  }
-
-  .requirement-context .document-meta {
-    min-width: 0;
-    max-width: 100%;
-    padding: 0;
-  }
-
   .document-footer {
     padding: 0 var(--page-gutter) 1rem;
     margin-top: 1rem;
-  }
-
-  .requirement-context [data-testid='page-canvas']:not(.canvas-expanded) {
-    max-width: 68rem;
-  }
-
-  @container (min-width: 52rem) {
-    .requirement-context [data-testid='page-canvas']:not(.canvas-expanded) {
-      max-width: min(75%, 68rem);
-    }
   }
 </style>

@@ -11,6 +11,8 @@
     workspaceId,
     id = 'page-picker',
     placeholder = '',
+    ariaLabel = undefined,
+    children = null,
     disabled = false,
     allowClear = true,
     class: className = '',
@@ -56,6 +58,12 @@
   loading={pages.loading}
   error={pages.error}
   placeholder={resolvedPlaceholder}
+  searchPlaceholder={resolvedPlaceholder}
+  {ariaLabel}
+  {children}
+  showUnassigned={!!children && allowClear && value != null}
+  unassignedLabel={t('pages.moveRoot')}
+  searchTestid={inputTestid}
   {disabled}
   {allowClear}
   class={className}

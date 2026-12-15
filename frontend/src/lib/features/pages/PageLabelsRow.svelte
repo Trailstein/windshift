@@ -4,10 +4,10 @@
   import IconX from '@tabler/icons-svelte-runes/icons/x';
   import { t } from '../../stores/i18n.svelte.js';
 
-  /** Page-icon appearance controls and the attached label chips. */
   let {
     page,
     workspaceId,
+    children = undefined,
     editable = false,
     appearanceSaving = false,
     pickerIcon = $bindable('Plus'),
@@ -24,15 +24,14 @@
   data-testid="page-label-row"
 >
   {#if editable}
-    <div class="appearance-actions group inline-flex items-center gap-0" aria-label={t('aria.pageIcon')}>
+    <div class="group inline-flex items-center" aria-label={t('aria.pageIcon')}>
       <IconSelector
         dataTestid="page-icon-picker"
         bind:selectedIcon={pickerIcon}
         bind:selectedColor={pickerColor}
         compact
         hideLabel
-        label=""
-        triggerVariant="badge"
+        triggerVariant="button"
         triggerTitle={page.metadata?.icon ? 'Change page icon' : 'Add page icon'}
         onchange={(event) => onChangeAppearance(event.detail)}
       />
@@ -50,6 +49,7 @@
       {/if}
     </div>
   {/if}
+  {@render children?.()}
   {#each page.labels || [] as label (label.id)}
     <span
       class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs"
@@ -85,11 +85,3 @@
     />
   {/if}
 </div>
-
-<style>
-  /* IconSelector's compact variant is a full-width form control; as the
-     badge-style page-icon trigger it must hug its content instead. */
-  .appearance-actions :global(.icon-selector-compact) {
-    width: auto;
-  }
-</style>

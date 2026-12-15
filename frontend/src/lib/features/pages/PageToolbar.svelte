@@ -13,7 +13,7 @@
   /** Header of the page pane: save status, work-items popover, the
    * segmented edit/read toggle, canvas width, kebab menu, and title. */
   let {
-    page,
+    page = null,
     workspaceId,
     pageLinks = [],
     loadingPageLinks = false,
@@ -25,16 +25,24 @@
     mode = $bindable('edit'),
     canvasExpanded = $bindable(true),
     title = '',
+    titleTestid = undefined,
+    titleLabel = undefined,
     titleInputEl = $bindable(null),
     PageTitleIcon = null,
     pageTitleIconColor = '',
     hideWorkItems = false,
     titleExtra = undefined,
     onTitleInput,
-    onTitleKeydown,
+    onTitleEnter,
     onLinkCreated = () => {},
     onLinkRemoved = () => {},
   } = $props();
+
+  function onTitleKeydown(event) {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    onTitleEnter();
+  }
 
   /* Segmented Edit | Read toggle. Two buttons sharing a 1px border;
      active button uses --ds-surface-selected to read as pressed.
@@ -61,6 +69,9 @@
     {/if}
     <textarea
       id="page-title-input"
+      data-testid={titleTestid}
+      aria-label={titleLabel}
+      aria-required={page ? undefined : true}
       bind:this={titleInputEl}
       class="block w-full min-w-0 flex-1 resize-none overflow-hidden bg-transparent p-0 text-[1.75rem] leading-[1.2] font-semibold text-ds-text outline-none [overflow-wrap:anywhere]"
       rows={1}

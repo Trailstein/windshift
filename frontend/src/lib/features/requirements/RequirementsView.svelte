@@ -5,8 +5,6 @@
   import IconExternalLink from '@tabler/icons-svelte-runes/icons/external-link';
   import IconHistory from '@tabler/icons-svelte-runes/icons/history';
   import IconCopy from '@tabler/icons-svelte-runes/icons/copy';
-  import IconChevronDown from '@tabler/icons-svelte-runes/icons/chevron-down';
-  import IconUser from '@tabler/icons-svelte-runes/icons/user';
   import { requirements } from '../../api/requirements.js';
   import { getAssignableUsers } from '../../api/users.js';
   import { currentRoute, navigate } from '../../router.js';
@@ -15,18 +13,16 @@
   import PageHeader from '../../layout/PageHeader.svelte';
   import Button from '../../components/Button.svelte';
   import DataTable from '../../components/DataTable.svelte';
-  import Avatar from '../../components/Avatar.svelte';
-  import ItemPicker from '../../pickers/ItemPicker.svelte';
-  import UserPicker from '../../pickers/UserPicker.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
   import Spinner from '../../components/Spinner.svelte';
   import PagesView from '../pages/PagesView.svelte';
   import RequirementHistoryDrawer from './RequirementHistoryDrawer.svelte';
   import RequirementTraceabilityPanel from './RequirementTraceabilityPanel.svelte';
   import RequirementListFilters from './RequirementListFilters.svelte';
-  import { requirementTypeLabel, requirementTypeOptions } from './requirementTypes.js';
+  import RequirementProperties from './RequirementProperties.svelte';
+  import { requirementTypeLabel } from './requirementTypes.js';
   import { useRequirementTypes } from './useRequirementTypes.svelte.js';
-  import { requirementStatusOptions, requirementStatusLozenge } from './requirementStatuses.js';
+  import { requirementStatusLozenge } from './requirementStatuses.js';
   import { canEditRequirement } from './requirementFormHelpers.js';
   import { formatDateShort } from '../../utils/dateFormatter.js';
   import { errorToast, successToast } from '../../stores/toasts.svelte.js';
@@ -92,7 +88,6 @@
 
   let metaType = $derived(detail?.requirement_type ?? '');
   let metaStatus = $derived(detail?.status ?? '');
-  const owner = $derived(assignableUsers.find((user) => user.id === detail?.owner_id));
 
   $effect(() => {
     assignableUsersLoading = true;
@@ -277,67 +272,20 @@
       {#if detail?.page_id}
         <PagesView {workspaceId} pageId={detail.page_id} requirement={detail} requirementContext>
           {#snippet documentMeta({ canEdit: canEditPage })}
-            {@const disabled = !canEdit || !canEditPage || savingMeta}
-            <div class="requirements-detail__properties" aria-busy={savingMeta}>
-              <div class="meta-field">
-                <ItemPicker
-                  bind:value={metaType}
-                  items={requirementTypeOptions(t, catalog.types)}
-                  ariaLabel={`${t('requirements.fieldType')}: ${requirementTypeLabel(t, metaType, catalog.types)}`}
-                  config={{ getValue: (option) => option.value }}
-                  allowClear={false}
-                  {disabled}
-                  onSelect={onTypeChange}
-                >
-                  <div class="meta-value" title={t('requirements.fieldType')}>
-                    <span class="meta-value__text">{requirementTypeLabel(t, metaType, catalog.types)}</span>
-                    {#if !disabled}<IconChevronDown size={12} aria-hidden="true" />{/if}
-                  </div>
-                </ItemPicker>
-              </div>
-              <div class="meta-field">
-                <ItemPicker
-                  bind:value={metaStatus}
-                  items={requirementStatusOptions(t)}
-                  ariaLabel={`${t('requirements.fieldStatus')}: ${t(`requirements.status.${metaStatus}`)}`}
-                  config={{ getValue: (option) => option.value }}
-                  allowClear={false}
-                  {disabled}
-                  onSelect={onStatusChange}
-                >
-                  <div class="meta-value" title={t('requirements.fieldStatus')}>
-                    <Lozenge color={requirementStatusLozenge(metaStatus)}>
-                      {t(`requirements.status.${metaStatus}`)}
-                    </Lozenge>
-                    {#if !disabled}<IconChevronDown size={12} aria-hidden="true" />{/if}
-                  </div>
-                </ItemPicker>
-              </div>
-              <div class="meta-field">
-                <UserPicker
-                  value={detail.owner_id}
-                  users={assignableUsers}
-                  loading={assignableUsersLoading}
-                  placeholder={t('pickers.unassigned')}
-                  ariaLabel={`${t('requirements.fieldOwner')}: ${detail.owner_id ? ownerLabel(detail.owner_id) : t('pickers.unassigned')}`}
-                  showUnassigned
-                  {disabled}
-                  onSelect={onOwnerChange}
-                >
-                  <div class="meta-value" title={t('requirements.fieldOwner')}>
-                    <span class="meta-value__avatar" aria-hidden="true">
-                      {#if detail.owner_id}
-                        <Avatar src={owner?.avatar_url} name={ownerLabel(detail.owner_id)} size="2xs" variant="neutral" />
-                      {:else}
-                        <IconUser size={16} />
-                      {/if}
-                    </span>
-                    <span class="meta-value__text">{detail.owner_id ? ownerLabel(detail.owner_id) : t('pickers.unassigned')}</span>
-                    {#if !disabled}<IconChevronDown size={12} aria-hidden="true" />{/if}
-                  </div>
-                </UserPicker>
-              </div>
-            </div>
+            <RequirementProperties
+              {workspaceId}
+              types={catalog.types}
+              bind:requirementType={metaType}
+              bind:status={metaStatus}
+              ownerId={detail.owner_id}
+              users={assignableUsers}
+              usersLoading={assignableUsersLoading}
+              disabled={!canEdit || !canEditPage || savingMeta}
+              saving={savingMeta}
+              {onTypeChange}
+              {onStatusChange}
+              {onOwnerChange}
+            />
           {/snippet}
           {#snippet documentFooter({ canEdit: canEditPage })}
             {#key detail.page_id}
@@ -500,49 +448,5 @@
     padding: 0.75rem 1.5rem;
     color: var(--ds-text-danger);
     font-size: 0.875rem;
-  }
-  .requirements-detail__properties {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.25rem 0.75rem;
-  }
-  .meta-field {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .meta-value {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-height: 2rem;
-    padding: 0.25rem 0.375rem;
-    font-size: 0.8125rem;
-    color: var(--ds-text-subtle);
-  }
-  .meta-value__text {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .meta-value__avatar {
-    display: flex;
-    flex-shrink: 0;
-  }
-  .meta-value :global(svg) {
-    flex-shrink: 0;
-  }
-  .meta-field :global([role='combobox']) {
-    border-radius: 0.25rem;
-  }
-  .meta-field :global([role='combobox'][aria-disabled='false']) {
-    cursor: pointer;
-  }
-  .meta-field :global([role='combobox'][aria-disabled='false']:hover),
-  .meta-field :global([role='combobox'][aria-expanded='true']) {
-    background: var(--ds-background-neutral-hovered);
-  }
-  .meta-field :global([role='combobox']:focus-visible) {
-    outline: 2px solid var(--ds-border-focused);
-    outline-offset: 2px;
   }
 </style>

@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import ArrowLeft from '@tabler/icons-svelte-runes/icons/arrow-left';
-  import FileStack from '@tabler/icons-svelte-runes/icons/file-stack';
+  import { pages } from '../../api/pages.js';
   import { requirements } from '../../api/requirements.js';
   import { getAssignableUsers } from '../../api/users.js';
   import { currentRoute, navigate } from '../../router.js';
@@ -10,7 +10,6 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { confirm } from '../../composables/useConfirm.js';
-  import PageHeader from '../../layout/PageHeader.svelte';
   import Button from '../../components/Button.svelte';
   import RequirementCreateForm from './RequirementCreateForm.svelte';
   import {
@@ -28,7 +27,9 @@
   let requirementType = $state(DEFAULT_REQUIREMENT_TYPE);
   let status = $state(DEFAULT_REQUIREMENT_STATUS);
   let ownerId = $state(null);
-  let parentId = $state(null);
+  let parent = $state(null);
+  let users = $state([]);
+  let usersLoading = $state(true);
   let contentTouched = $state(false);
   let saving = $state(false);
   let error = $state('');
@@ -45,7 +46,15 @@
     }
     const currentUserId = authStore.currentUser?.id ?? null;
     ownerId = currentUserId;
-    parentId = Number($currentRoute.query.parent) || null;
+    const parentId = Number($currentRoute.query.parent);
+    if (parentId) {
+      parent = { id: parentId };
+      void pages.getPage(workspaceId, parentId).then((page) => {
+        if (parent?.id === parentId) parent = { id: page.id, title: page.title };
+      }).catch((err) => {
+        if (parent?.id === parentId) error = err?.message || t('requirements.loadError');
+      });
+    }
     try {
       const settings = await requirements.typeSettings(workspaceId);
       types = settings.types;
@@ -56,10 +65,12 @@
       return;
     }
     try {
-      const assignableUsers = await getAssignableUsers(workspaceId);
-      if (ownerId === currentUserId) ownerId = defaultRequirementOwnerId(currentUserId, assignableUsers ?? []);
+      users = (await getAssignableUsers(workspaceId)) ?? [];
+      if (ownerId === currentUserId) ownerId = defaultRequirementOwnerId(currentUserId, users);
     } catch {
-      return;
+      users = [];
+    } finally {
+      usersLoading = false;
     }
   });
 
@@ -98,16 +109,17 @@
       return;
     }
 
+    content = formRef?.getMarkdown() ?? content;
     saving = true;
     error = '';
     try {
       const created = await requirements.create(workspaceId, {
         title: title.trim(),
-        content: formRef?.getMarkdown() ?? content,
+        content,
         requirement_type: requirementType,
         status,
         owner_id: ownerId,
-        parent_id: parentId,
+        parent_id: parent?.id ?? null,
       });
       pagesTreeRefresh.bump();
       navigate(`/workspaces/${workspaceId}/requirements/${created.requirement_number}`);
@@ -120,51 +132,63 @@
 </script>
 
 <section
-  class="requirement-create-page flex h-full min-h-0 flex-col px-6 py-4 sm:px-8"
+  class="flex h-full min-h-0 min-w-0 flex-col"
   data-testid="requirement-create-page"
+  aria-label={t('requirements.create')}
 >
-  <div class="mx-auto flex h-full w-full max-w-5xl min-h-0 flex-col">
-  <Button
-    variant="subtle"
-    size="small"
-    icon={ArrowLeft}
-    onclick={goBack}
-    dataTestid="requirement-create-back"
-  >
-    {t('requirements.backToList')}
-  </Button>
-
-  <PageHeader icon={FileStack} title={t('requirements.create')} />
+  <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-ds-border px-4 py-2.5">
+    <Button
+      variant="ghost"
+      size="small"
+      icon={ArrowLeft}
+      onclick={goBack}
+      disabled={saving}
+      dataTestid="requirement-create-back"
+    >
+      {t('requirements.backToList')}
+    </Button>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        variant="ghost"
+        size="small"
+        onclick={() => formRef?.resetToTemplate()}
+        disabled={saving || !formRef}
+        dataTestid="requirement-create-reset"
+      >
+        {t('requirements.templates.reset')}
+      </Button>
+      <Button
+        variant="primary"
+        size="small"
+        onclick={submit}
+        loading={saving}
+        disabled={!types.length}
+        dataTestid="requirement-create-submit"
+      >
+        {t('requirements.create')}
+      </Button>
+    </div>
+  </header>
 
   {#if error}
-    <p class="mb-4 text-sm text-[var(--ds-text-danger)]">{error}</p>
+    <p class="px-4 py-2 text-sm text-ds-text-danger" role="alert">{error}</p>
   {/if}
 
-  <div class="requirement-create-page__form min-h-0 flex-1 overflow-y-auto px-1">
-    {#if types.length}
-      <RequirementCreateForm
-        {types}
-        bind:this={formRef}
-        {workspaceId}
-        bind:title
-        bind:content
-        bind:requirementType
-        bind:status
-        bind:ownerId
-        bind:parentId
-        bind:contentTouched
-        {saving}
-      />
-    {/if}
-  </div>
-
-  <div class="requirement-create-page__actions mt-6 flex justify-end gap-2 border-t border-ds-border pt-4">
-    <Button variant="secondary" onclick={goBack} disabled={saving}>
-      {t('common.cancel')}
-    </Button>
-    <Button onclick={submit} disabled={saving || !types.length} dataTestid="requirement-create-submit">
-      {t('requirements.create')}
-    </Button>
-  </div>
-  </div>
+  {#if types.length}
+    <RequirementCreateForm
+      {types}
+      {users}
+      {usersLoading}
+      bind:this={formRef}
+      {workspaceId}
+      bind:title
+      bind:content
+      bind:requirementType
+      bind:status
+      bind:ownerId
+      bind:parent
+      bind:contentTouched
+      {saving}
+    />
+  {/if}
 </section>

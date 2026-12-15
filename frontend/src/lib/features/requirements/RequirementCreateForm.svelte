@@ -1,15 +1,11 @@
 <script>
-  import Button from '../../components/Button.svelte';
-  import FormField from '../../components/FormField.svelte';
-  import Input from '../../components/Input.svelte';
-  import Select from '../../components/Select.svelte';
-  import LazyMilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
-  import UserPicker from '../../pickers/UserPicker.svelte';
-  import PagePicker from '../../pickers/PagePicker.svelte';
+  import { onMount } from 'svelte';
+  import PageCanvas from '../pages/PageCanvas.svelte';
+  import PageEditor from '../pages/PageEditor.svelte';
+  import PageToolbar from '../pages/PageToolbar.svelte';
+  import RequirementProperties from './RequirementProperties.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { confirm } from '../../composables/useConfirm.js';
-  import { requirementTypeOptions } from './requirementTypes.js';
-  import { requirementStatusOptions } from './requirementStatuses.js';
   import {
     DEFAULT_REQUIREMENT_STATUS,
     DEFAULT_REQUIREMENT_TYPE,
@@ -20,27 +16,42 @@
   let {
     workspaceId,
     types,
+    users,
+    usersLoading,
     title = $bindable(''),
     content = $bindable(''),
     requirementType = $bindable(DEFAULT_REQUIREMENT_TYPE),
     status = $bindable(DEFAULT_REQUIREMENT_STATUS),
     ownerId = $bindable(null),
-    parentId = $bindable(null),
+    parent = $bindable(null),
     contentTouched = $bindable(false),
     saving = false,
-    disabled = false,
   } = $props();
 
   let previousRequirementType = $derived(types.find((type) => type.default).id);
   let editorKey = $state(0);
   let editor = $state(null);
+  let titleInputEl = $state(null);
+  let canvasExpanded = $state(true);
+  let mode = $state('edit');
+
+  onMount(() => {
+    titleInputEl?.focus();
+  });
 
   export function getMarkdown() {
-    return editor?.getMarkdown() ?? content;
+    return mode === 'read' ? content : editor?.getMarkdown() ?? content;
   }
 
-  const typeOptions = $derived(requirementTypeOptions(t, types));
-  const statusOptions = $derived(requirementStatusOptions(t));
+  function changeMode(next) {
+    if (mode === next) return;
+    if (mode === 'edit') {
+      const markdown = getMarkdown();
+      if (markdown !== content) contentTouched = true;
+      content = markdown;
+    }
+    mode = next;
+  }
 
   function applyTemplate(type) {
     content = applyStarterTemplate(type, t, types);
@@ -49,6 +60,8 @@
   }
 
   async function confirmReplace() {
+    const markdown = getMarkdown();
+    if (!shouldConfirmTemplateReplace(markdown, contentTouched || markdown !== content)) return true;
     return confirm({
       title: t('requirements.fieldType'),
       message: t('requirements.templates.replaceConfirm'),
@@ -63,24 +76,17 @@
     const oldType = previousRequirementType;
     if (newType === oldType) return;
 
-    if (shouldConfirmTemplateReplace(content, contentTouched)) {
-      const ok = await confirmReplace();
-      if (!ok) {
-        requirementType = oldType;
-        return;
-      }
+    if (!(await confirmReplace())) {
+      requirementType = oldType;
+      return;
     }
 
     applyTemplate(newType);
     previousRequirementType = newType;
   }
 
-  async function resetToTemplate() {
-    if (shouldConfirmTemplateReplace(content, contentTouched)) {
-      const ok = await confirmReplace();
-      if (!ok) return;
-    }
-    applyTemplate(requirementType);
+  export async function resetToTemplate() {
+    if (await confirmReplace()) applyTemplate(requirementType);
   }
 
   function onContentInput() {
@@ -88,88 +94,46 @@
   }
 </script>
 
-<div class="create-form" data-testid="requirement-create-form">
-  <FormField label={t('requirements.fieldTitle')} required>
-    <Input dataTestid="requirement-create-title" bind:value={title} disabled={disabled || saving} />
-  </FormField>
-
-  <div class="create-form__grid">
-    <div class="create-form__meta">
-      <FormField label={t('requirements.fieldType')} required>
-        <Select
-          bind:value={requirementType}
-          options={typeOptions}
-          onchange={handleTypeChange}
-          disabled={disabled || saving}
-        />
-      </FormField>
-      <FormField label={t('requirements.fieldStatus')}>
-        <Select bind:value={status} options={statusOptions} disabled={disabled || saving} />
-      </FormField>
-      <FormField label={t('requirements.fieldOwner')}>
-        <UserPicker bind:value={ownerId} {workspaceId} disabled={disabled || saving} />
-      </FormField>
-      <FormField label={t('requirements.fieldParent')}>
-        <PagePicker bind:value={parentId} {workspaceId} disabled={disabled || saving} />
-      </FormField>
+<div class="flex min-h-0 flex-1 flex-col overflow-y-auto @container/pages [--page-gutter:clamp(1rem,4cqi,3rem)]" data-testid="requirement-create-form">
+  <PageCanvas expanded={canvasExpanded} requirementContext>
+    <PageToolbar
+      {workspaceId}
+      {title}
+      titleLabel={t('requirements.fieldTitle')}
+      titleTestid="requirement-create-title"
+      bind:titleInputEl
+      bind:canvasExpanded
+      bind:mode={() => mode, changeMode}
+      canEditPage={!saving}
+      onTitleInput={(event) => (title = event.currentTarget.value)}
+      onTitleEnter={() => editor?.focus()}
+    />
+    <div class="-mt-2 px-(--page-gutter)">
+      <RequirementProperties
+        {workspaceId}
+        {types}
+        {users}
+        {usersLoading}
+        bind:requirementType
+        bind:status
+        {ownerId}
+        {parent}
+        disabled={saving}
+        {saving}
+        onTypeChange={handleTypeChange}
+        onOwnerChange={(user) => (ownerId = user?.id ?? null)}
+        onParentChange={(page) => (parent = page)}
+      />
     </div>
-
-    <FormField label={t('requirements.fieldContent')} class="create-form__content">
-      <div class="content-field">
-        {#key editorKey}
-          <LazyMilkdownEditor
-            bind:this={editor}
-            bind:content
-            placeholder={t('requirements.fieldContent')}
-            showToolbar={true}
-            {workspaceId}
-            entityType="page"
-            readonly={disabled || saving}
-            onContentChange={onContentInput}
-            testId="requirement-create-editor"
-          />
-        {/key}
-        <Button variant="ghost" size="sm" onclick={resetToTemplate} disabled={disabled || saving}>
-          {t('requirements.templates.reset')}
-        </Button>
-      </div>
-    </FormField>
-  </div>
+    {#key editorKey}
+      <PageEditor
+        bind:this={editor}
+        bind:content
+        {workspaceId}
+        readonly={saving || mode === 'read'}
+        onContentChange={onContentInput}
+        testId="requirement-create-editor"
+      />
+    {/key}
+  </PageCanvas>
 </div>
-
-<style>
-  .create-form {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .create-form__grid {
-    display: grid;
-    grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
-    gap: 1.5rem;
-    align-items: start;
-  }
-
-  .create-form__meta {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-    /* Keep focus rings from being clipped by the scroll container. */
-    padding-inline: 3px;
-  }
-
-  .content-field {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.35rem;
-    width: 100%;
-  }
-
-  @media (max-width: 768px) {
-    .create-form__grid {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>
