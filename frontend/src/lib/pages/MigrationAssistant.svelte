@@ -10,7 +10,6 @@
   import AlertBox from '../components/AlertBox.svelte';
   import Badge from '../components/Badge.svelte';
   import TabStrip from '../components/TabStrip.svelte';
-  import Input from '../components/Input.svelte';
   import X from '@lucide/svelte/icons/x';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import Type from '@lucide/svelte/icons/type';
@@ -52,7 +51,8 @@
   // Mappings for each dimension
   let statusMappings = $state([]);
   let itemTypeMappings = $state([]);
-  let customFieldMappings = $state([]);
+  const fieldVisibility = $derived((migrationAnalysis?.custom_field_migrations || [])
+    .filter(field => field.action === 'keep' || field.action === 'orphan'));
   let priorityMappings = $state([]);
 
   // Tab state
@@ -94,15 +94,6 @@
         ? migration.available_targets
         : analysis.available_item_types || []
     }));
-    customFieldMappings = (analysis.custom_field_migrations || []).map(migration => ({
-      field_id: migration.field_id,
-      field_name: migration.field_name,
-      field_type: migration.field_type,
-      item_count: migration.item_count,
-      action: migration.action,
-      requires_default: migration.requires_default,
-      default_value: null
-    }));
     priorityMappings = (analysis.priority_migrations || []).map(migration => ({
       from_priority_id: migration.current_priority_id,
       from_priority_name: migration.current_priority_name,
@@ -114,14 +105,12 @@
     }));
 
     if (itemTypeMappings.some(mapping => mapping.requires_migration)) activeTab = 'itemType';
-    else if (customFieldMappings.some(mapping => mapping.requires_default)) activeTab = 'fields';
     else if (priorityMappings.some(mapping => mapping.requires_migration)) activeTab = 'priority';
   }
 
   // Compute tab counts
   let statusCount = $derived(statusMappings.filter(m => m.requires_migration).length);
   let itemTypeCount = $derived(itemTypeMappings.filter(m => m.requires_migration).length);
-  let fieldCount = $derived(customFieldMappings.filter(m => m.requires_default).length);
   let priorityCount = $derived(priorityMappings.filter(m => m.requires_migration).length);
 
   async function analyzeMigration() {
@@ -144,59 +133,7 @@
       } else {
         response = await configurationSets.analyzeMigration(configurationSet.id, workspaceId);
       }
-      migrationAnalysis = response;
-
-      // Initialize status mappings
-      statusMappings = (migrationAnalysis.status_migrations || []).map(migration => ({
-        from_status: migration.current_status,
-        from_status_id: migration.current_status_id,
-        item_type_id: migration.item_type_id || null,
-        item_type_name: migration.item_type_name || null,
-        to_status_id: migration.suggested_status_id || null,
-        item_count: migration.item_count,
-        requires_migration: migration.requires_migration
-      }));
-
-      // Initialize item type mappings (comprehensive only)
-      if (comprehensive) {
-        itemTypeMappings = (migrationAnalysis.item_type_migrations || []).map(migration => ({
-          from_item_type_id: migration.current_item_type_id,
-          from_item_type_name: migration.current_item_type_name,
-          to_item_type_id: migration.suggested_item_type_id || null,
-          to_item_type_name: migration.suggested_item_type_name || '',
-          item_count: migration.item_count,
-          requires_migration: migration.requires_migration,
-          available_targets: Array.isArray(migration.available_targets)
-            ? migration.available_targets
-            : migrationAnalysis.available_item_types || []
-        }));
-
-        customFieldMappings = (migrationAnalysis.custom_field_migrations || []).map(migration => ({
-          field_id: migration.field_id,
-          field_name: migration.field_name,
-          field_type: migration.field_type,
-          item_count: migration.item_count,
-          action: migration.action,
-          requires_default: migration.requires_default,
-          default_value: null
-        }));
-
-        priorityMappings = (migrationAnalysis.priority_migrations || []).map(migration => ({
-          from_priority_id: migration.current_priority_id,
-          from_priority_name: migration.current_priority_name,
-          to_priority_id: migration.suggested_priority_id || null,
-          to_priority_name: migration.suggested_priority_name || '',
-          item_count: migration.item_count,
-          requires_migration: migration.requires_migration,
-          available_targets: migrationAnalysis.available_priorities || []
-        }));
-
-        // Set active tab to first one with required migrations
-        if (itemTypeCount > 0) activeTab = 'itemType';
-        else if (fieldCount > 0) activeTab = 'fields';
-        else if (priorityCount > 0) activeTab = 'priority';
-        else activeTab = 'status';
-      }
+      hydrateFromAnalysis(response);
     } catch (error) {
       console.error('Migration analysis failed:', error);
       analysisError = error.message || 'Failed to analyze migration requirements';
@@ -226,16 +163,6 @@
       if (invalidItemTypeMappings.length > 0) {
         migrationError = 'Please select target item types for all items that require migration.';
         activeTab = 'itemType';
-        return;
-      }
-
-      // Validate custom field mappings (default values for required new fields)
-      const invalidFieldMappings = customFieldMappings.filter(mapping =>
-        mapping.requires_default && mapping.default_value === null
-      );
-      if (invalidFieldMappings.length > 0) {
-        migrationError = 'Please provide default values for all new required fields.';
-        activeTab = 'fields';
         return;
       }
 
@@ -286,13 +213,6 @@
             .map(mapping => ({
               from_item_type_id: mapping.from_item_type_id,
               to_item_type_id: mapping.to_item_type_id
-            })),
-          custom_field_mappings: customFieldMappings
-            .filter(mapping => mapping.requires_default || mapping.action === 'add_default')
-            .map(mapping => ({
-              field_id: mapping.field_id,
-              action: mapping.action,
-              default_value: mapping.default_value
             })),
           priority_mappings: priorityMappings
             .filter(mapping => mapping.requires_migration && mapping.to_priority_id)
@@ -367,14 +287,6 @@
     );
   }
 
-  function updateFieldDefaultValue(fieldId, value) {
-    customFieldMappings = customFieldMappings.map(mapping =>
-      mapping.field_id === fieldId
-        ? { ...mapping, default_value: value }
-        : mapping
-    );
-  }
-
   function closeAssistant(cancelled = false) {
     const wasSuccessful = migrationSuccess;
 
@@ -383,7 +295,6 @@
     migrationAnalysis = null;
     statusMappings = [];
     itemTypeMappings = [];
-    customFieldMappings = [];
     priorityMappings = [];
     analysisError = null;
     migrationError = null;
@@ -433,12 +344,7 @@
   }
 
   // Check if migration is needed
-  let requiresMigration = $derived(comprehensive
-    ? (migrationAnalysis?.requires_migration ?? false)
-    : (migrationAnalysis?.requires_migration ?? false));
-
-  // Check if any tab has pending migrations
-  let hasPendingMigrations = $derived(statusCount > 0 || itemTypeCount > 0 || fieldCount > 0 || priorityCount > 0);
+  let requiresMigration = $derived(migrationAnalysis?.requires_migration ?? false);
   let hasUnmappableItemTypes = $derived(itemTypeMappings.some(mapping =>
     mapping.requires_migration && mapping.available_targets.length === 0
   ));
@@ -498,7 +404,7 @@
                 panelElement={tabPanelElement}
                 tabs={[
                   { id: 'itemType', label: t('migrationAssistant.itemTypes'), count: itemTypeCount, countVariant: 'warning', icon: Type, testid: 'migration-tab-item-types' },
-                  { id: 'fields', label: t('migrationAssistant.fields'), count: fieldCount, countVariant: 'warning', icon: FileText, testid: 'migration-tab-fields' },
+                  { id: 'fields', label: t('migrationAssistant.fields'), icon: FileText, testid: 'migration-tab-fields' },
                   { id: 'status', label: t('migrationAssistant.status'), count: statusCount, countVariant: 'warning', icon: Activity, testid: 'migration-tab-status' },
                   { id: 'priority', label: t('migrationAssistant.priority'), count: priorityCount, countVariant: 'warning', icon: Flag, testid: 'migration-tab-priority' }
                 ]}
@@ -582,11 +488,11 @@
             {#if activeTab === 'fields' && comprehensive}
               <div>
                 <h3 class="text-lg font-medium mb-4" style="color: var(--ds-text);">{t('migrationAssistant.customFieldChanges')}</h3>
-                {#if customFieldMappings.length === 0}
+                {#if fieldVisibility.length === 0}
                   <p class="text-sm" style="color: var(--ds-text-subtle);">No field changes detected.</p>
                 {:else}
                   <div class="space-y-4">
-                    {#each customFieldMappings as mapping}
+                    {#each fieldVisibility as mapping}
                       <div class="rounded p-4" style="background-color: var(--ds-surface-raised);">
                         <div class="flex items-center justify-between">
                           <div class="flex-1">
@@ -605,20 +511,6 @@
                                 <Badge variant="info" size="sm">
                                   Hidden (data preserved) - {mapping.item_count} values
                                 </Badge>
-                              {:else if mapping.action === 'add_default'}
-                                <div class="flex items-center gap-3">
-                                  <Badge variant="warning" size="sm">
-                                    New required field
-                                  </Badge>
-                                  <Input
-                                    type="text"
-                                    class="w-48"
-                                    placeholder="Enter default value..."
-                                    bind:value={mapping.default_value}
-                                    oninput={(e) => updateFieldDefaultValue(mapping.field_id, /** @type {HTMLInputElement} */ (e.target).value)}
-                                    size="small"
-                                  />
-                                </div>
                               {/if}
                             </div>
                           </div>

@@ -952,13 +952,6 @@ func (r *ItemRepository) applyCapturedRemapTx(tx database.Tx, column string, fro
 	return int(rows), nil
 }
 
-func (r *ItemRepository) SetCustomFieldValuesRawTx(tx database.Tx, itemID int, raw string, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE items SET custom_field_values = ?, updated_at = ? WHERE id = ?`, raw, now, itemID); err != nil {
-		return fmt.Errorf("set custom field values: %w", err)
-	}
-	return nil
-}
-
 func (r *ItemRepository) DeleteByWorkspaceTx(tx database.Tx, workspaceID int) error {
 	if _, err := tx.Exec(`DELETE FROM items WHERE workspace_id = ?`, workspaceID); err != nil {
 		return fmt.Errorf("delete items by workspace: %w", err)
@@ -1644,40 +1637,6 @@ func (r *ItemRepository) ListItemsLinkedToTestResult(resultID, workspaceID int) 
 		items = append(items, item)
 	}
 	return items, rows.Err()
-}
-
-type ItemCustomFields struct {
-	ID      int
-	CFVJSON string
-}
-
-// ListItemCustomFieldsTx streams item custom-field JSON, coercing NULL to "{}".
-func (r *ItemRepository) ListItemCustomFieldsTx(tx database.Tx, workspaceIDs []int) ([]ItemCustomFields, error) {
-	if len(workspaceIDs) == 0 {
-		return []ItemCustomFields{}, nil
-	}
-	placeholders, args := inPlaceholders(workspaceIDs)
-	query := fmt.Sprintf(`
-		SELECT id, COALESCE(custom_field_values, '{}') as cfv
-		FROM items
-		WHERE workspace_id IN (%s)
-	`, placeholders)
-
-	rows, err := tx.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list item custom fields: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	results := []ItemCustomFields{}
-	for rows.Next() {
-		var row ItemCustomFields
-		if err := rows.Scan(&row.ID, &row.CFVJSON); err != nil {
-			return nil, fmt.Errorf("scan item custom fields row: %w", err)
-		}
-		results = append(results, row)
-	}
-	return results, rows.Err()
 }
 
 // SearchLinkableItems searches linkable items within the given workspaces.

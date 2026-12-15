@@ -447,14 +447,11 @@ func (h *ConfigurationSetHandler) AnalyzeComprehensiveMigration(w http.ResponseW
 	analysis.AvailableItemTypes = availableItemTypes
 	analysis.RequiresItemTypeMigration = requiresItemTypeMigration
 
-	// Analyze custom fields
-	customFieldMigrations, requiresFieldMigration, err := h.analyzeCustomFieldMigration(workspaceID, effectiveSourceID, targetConfigSetID)
+	analysis.CustomFieldMigrations, err = h.describeFieldVisibility(workspaceID, effectiveSourceID, targetConfigSetID)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
 	}
-	analysis.CustomFieldMigrations = customFieldMigrations
-	analysis.RequiresFieldMigration = requiresFieldMigration
 
 	// Analyze priorities
 	priorityMigrations, availablePriorities, requiresPriorityMigration, err := h.analyzePriorityMigration(workspaceID, targetConfigSetID)
@@ -476,8 +473,7 @@ func (h *ConfigurationSetHandler) AnalyzeComprehensiveMigration(w http.ResponseW
 	analysis.RequiresStatusMigration = requiresStatusMigration
 
 	// Overall migration flag
-	analysis.RequiresMigration = requiresItemTypeMigration || requiresFieldMigration ||
-		requiresPriorityMigration || requiresStatusMigration
+	analysis.RequiresMigration = requiresItemTypeMigration || requiresPriorityMigration || requiresStatusMigration
 
 	respondJSONOK(w, analysis)
 }
@@ -607,88 +603,20 @@ func (h *ConfigurationSetHandler) analyzeItemTypeMigration(workspaceID, targetCo
 	return migrations, availableTargets, requiresMigration, nil
 }
 
-// analyzeCustomFieldMigration compares custom fields between source and target screens
-func (h *ConfigurationSetHandler) analyzeCustomFieldMigration(workspaceID, sourceConfigSetID, targetConfigSetID int) ([]models.CustomFieldMigrationInfo, bool, error) {
-	// Get custom fields from source config set screens
-	sourceFields := make(map[int]struct {
-		name      string
-		fieldType string
-	})
-	rows, err := h.db.Query(`
-		SELECT DISTINCT cfd.id, cfd.name, cfd.field_type
-		FROM configuration_set_screens css
-		JOIN screen_fields sf ON css.screen_id = sf.screen_id
-		JOIN custom_field_definitions cfd ON sf.field_type = 'custom'
-			AND (CASE WHEN sf.field_type = 'custom' THEN CAST(sf.field_identifier AS INTEGER) END) = cfd.id
-		WHERE css.configuration_set_id = ?
-	`, sourceConfigSetID)
-	if err != nil {
-		return nil, false, err
+func (h *ConfigurationSetHandler) describeFieldVisibility(workspaceID, sourceConfigSetID, targetConfigSetID int) ([]models.CustomFieldMigrationInfo, error) {
+	fields, err := h.repo.ListFieldVisibility(sourceConfigSetID, targetConfigSetID)
+	if err != nil || len(fields) == 0 {
+		return fields, err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id int
-		var name, fieldType string
-		if err := rows.Scan(&id, &name, &fieldType); err != nil {
-			return nil, false, err
-		}
-		sourceFields[id] = struct {
-			name      string
-			fieldType string
-		}{name, fieldType}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-
-	// Get custom fields from target config set screens
-	targetFields := make(map[int]struct {
-		name      string
-		fieldType string
-		required  bool
-	})
-	rows, err = h.db.Query(`
-		SELECT DISTINCT cfd.id, cfd.name, cfd.field_type, sf.is_required
-		FROM configuration_set_screens css
-		JOIN screen_fields sf ON css.screen_id = sf.screen_id
-		JOIN custom_field_definitions cfd ON sf.field_type = 'custom'
-			AND (CASE WHEN sf.field_type = 'custom' THEN CAST(sf.field_identifier AS INTEGER) END) = cfd.id
-		WHERE css.configuration_set_id = ?
-	`, targetConfigSetID)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id int
-		var name, fieldType string
-		var required bool
-		if err := rows.Scan(&id, &name, &fieldType, &required); err != nil {
-			return nil, false, err
-		}
-		targetFields[id] = struct {
-			name      string
-			fieldType string
-			required  bool
-		}{name, fieldType, required}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-
-	var migrations []models.CustomFieldMigrationInfo
-	requiresMigration := false
-
-	// Count items with values for each source field
 	fieldValueCounts := make(map[int]int)
 	cfvJSONs, err := repository.NewItemRepository(h.db).ListNonEmptyCustomFieldJSONForWorkspace(workspaceID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	for _, cfvJSON := range cfvJSONs {
-		var cfv map[string]any
+		var cfv map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(cfvJSON), &cfv); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		for key := range cfv {
 			if fieldID, err := strconv.Atoi(key); err == nil {
@@ -697,45 +625,10 @@ func (h *ConfigurationSetHandler) analyzeCustomFieldMigration(workspaceID, sourc
 		}
 	}
 
-	// Analyze each source field
-	for fieldID, sourceField := range sourceFields {
-		if _, existsInTarget := targetFields[fieldID]; existsInTarget {
-			// Field exists in both - keep
-			migrations = append(migrations, models.CustomFieldMigrationInfo{
-				FieldID:   fieldID,
-				FieldName: sourceField.name,
-				FieldType: sourceField.fieldType,
-				ItemCount: fieldValueCounts[fieldID],
-				Action:    "keep",
-			})
-		} else {
-			// Field in source but not target - orphan (data preserved but hidden)
-			migrations = append(migrations, models.CustomFieldMigrationInfo{
-				FieldID:   fieldID,
-				FieldName: sourceField.name,
-				FieldType: sourceField.fieldType,
-				ItemCount: fieldValueCounts[fieldID],
-				Action:    "orphan",
-			})
-		}
+	for i := range fields {
+		fields[i].ItemCount = fieldValueCounts[fields[i].FieldID]
 	}
-
-	// Check for new required fields in target that aren't in source
-	for fieldID, targetField := range targetFields {
-		if _, existsInSource := sourceFields[fieldID]; !existsInSource && targetField.required {
-			migrations = append(migrations, models.CustomFieldMigrationInfo{
-				FieldID:         fieldID,
-				FieldName:       targetField.name,
-				FieldType:       targetField.fieldType,
-				ItemCount:       0,
-				Action:          "add_default",
-				RequiresDefault: true,
-			})
-			requiresMigration = true
-		}
-	}
-
-	return migrations, requiresMigration, nil
+	return fields, nil
 }
 
 // analyzePriorityMigration compares priorities between source and target config sets

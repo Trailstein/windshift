@@ -468,14 +468,13 @@ type ItemTypeTarget struct {
 	HierarchyLevel int    `json:"hierarchy_level"`
 }
 
-// CustomFieldMigrationInfo describes a custom field migration need
+// CustomFieldMigrationInfo describes source field visibility after assignment.
 type CustomFieldMigrationInfo struct {
-	FieldID         int    `json:"field_id"`
-	FieldName       string `json:"field_name"`
-	FieldType       string `json:"field_type"`
-	ItemCount       int    `json:"item_count"`       // items with non-null value for this field
-	Action          string `json:"action"`           // keep, orphan, add_default
-	RequiresDefault bool   `json:"requires_default"` // new required field needs default value
+	FieldID   int    `json:"field_id"`
+	FieldName string `json:"field_name"`
+	FieldType string `json:"field_type"`
+	ItemCount int    `json:"item_count"` // items with non-null value for this field
+	Action    string `json:"action"`     // keep, orphan
 }
 
 // PriorityMigrationInfo describes a priority that needs migration
@@ -535,11 +534,10 @@ type ItemTypeMigrationMapping struct {
 	ToItemTypeID   int  `json:"to_item_type_id"`
 }
 
-// CustomFieldMigrationMapping specifies how to handle a custom field
+// CustomFieldMigrationMapping acknowledges field visibility without changing values.
 type CustomFieldMigrationMapping struct {
-	FieldID      int    `json:"field_id"`
-	Action       string `json:"action"`                  // keep, orphan, add_default
-	DefaultValue any    `json:"default_value,omitempty"` // for new required fields
+	FieldID int    `json:"field_id"`
+	Action  string `json:"action"` // keep, orphan
 }
 
 // PriorityMigrationMapping maps old priority to new

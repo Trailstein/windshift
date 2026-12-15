@@ -494,6 +494,37 @@ func (r *ConfigurationSetRepository) loadScreens(cs *models.ConfigurationSet) er
 	return nil
 }
 
+// ListFieldVisibility compares source screen fields with the target screens.
+func (r *ConfigurationSetRepository) ListFieldVisibility(sourceID, targetID int) ([]models.CustomFieldMigrationInfo, error) {
+	rows, err := r.db.Query(`
+		SELECT DISTINCT cf.id, cf.name, cf.field_type,
+			CASE WHEN EXISTS (
+				SELECT 1 FROM configuration_set_screens target
+				JOIN screen_fields tf ON tf.screen_id = target.screen_id
+				WHERE target.configuration_set_id = ? AND tf.field_type = 'custom'
+					AND tf.field_identifier = sf.field_identifier
+			) THEN 'keep' ELSE 'orphan' END
+		FROM configuration_set_screens css
+		JOIN screen_fields sf ON sf.screen_id = css.screen_id AND sf.field_type = 'custom'
+		JOIN custom_field_definitions cf ON CAST(cf.id AS TEXT) = sf.field_identifier
+		WHERE css.configuration_set_id = ?
+		ORDER BY cf.id
+	`, targetID, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("compare configuration screen fields: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var fields []models.CustomFieldMigrationInfo
+	for rows.Next() {
+		var field models.CustomFieldMigrationInfo
+		if err := rows.Scan(&field.FieldID, &field.FieldName, &field.FieldType, &field.Action); err != nil {
+			return nil, err
+		}
+		fields = append(fields, field)
+	}
+	return fields, rows.Err()
+}
+
 // loadItemTypeConfigs loads item type configurations for a configuration set
 func (r *ConfigurationSetRepository) loadItemTypeConfigs(configSetID int) ([]models.ItemTypeConfig, error) {
 	query := `

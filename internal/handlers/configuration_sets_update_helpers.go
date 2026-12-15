@@ -288,11 +288,6 @@ func (h *ConfigurationSetHandler) respondMigrationConflictIfNeeded(
 		respondInternalError(w, r, err)
 		return true
 	}
-	customFieldMigrations, requiresFieldMigration, err := h.analyzeCustomFieldMigration(workspaceID, analysisSourceConfigSetID, targetConfigSetID)
-	if err != nil {
-		respondInternalError(w, r, err)
-		return true
-	}
 	priorityMigrations, _, requiresPriorityMigration, err := h.analyzePriorityMigration(workspaceID, targetConfigSetID)
 	if err != nil {
 		respondInternalError(w, r, err)
@@ -307,10 +302,15 @@ func (h *ConfigurationSetHandler) respondMigrationConflictIfNeeded(
 		return true
 	}
 
-	requiresMigration := requiresItemTypeMigration || requiresFieldMigration ||
-		requiresPriorityMigration || requiresStatusMigration
+	requiresMigration := requiresItemTypeMigration || requiresPriorityMigration || requiresStatusMigration
 	if !requiresMigration {
 		return false
+	}
+
+	customFieldMigrations, err := h.describeFieldVisibility(workspaceID, analysisSourceConfigSetID, targetConfigSetID)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return true
 	}
 
 	var targetConfigSetName string
@@ -334,7 +334,6 @@ func (h *ConfigurationSetHandler) respondMigrationConflictIfNeeded(
 		StatusMigrations:          statusMigrations,
 		RequiresMigration:         true,
 		RequiresItemTypeMigration: requiresItemTypeMigration,
-		RequiresFieldMigration:    requiresFieldMigration,
 		RequiresPriorityMigration: requiresPriorityMigration,
 		RequiresStatusMigration:   requiresStatusMigration,
 	}

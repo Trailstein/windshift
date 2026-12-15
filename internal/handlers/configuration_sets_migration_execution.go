@@ -2,12 +2,10 @@ package handlers
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"windshift/internal/database"
@@ -27,53 +25,9 @@ func sanitizeStatusMappings(mappings []models.StatusMigrationMapping) {
 	}
 }
 
-// defaultValueNodeBudget bounds migration default-value JSON structure.
-const defaultValueNodeBudget = 256
-
-// sanitizeJSONValue recursively sanitizes strings and keys under a shared node
-// budget, preventing nested values from bypassing input bounds.
-func sanitizeJSONValue(v any, budget *int) any {
-	if *budget <= 0 {
-		return nil
-	}
-	*budget--
-	switch x := v.(type) {
-	case string:
-		return sanitize.PlainTextField.Sanitize(x)
-	case []any:
-		out := make([]any, 0, len(x))
-		for _, e := range x {
-			if *budget <= 0 {
-				break
-			}
-			out = append(out, sanitizeJSONValue(e, budget))
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, e := range x {
-			if *budget <= 0 {
-				break
-			}
-			out[sanitize.PlainTextField.Sanitize(k)] = sanitizeJSONValue(e, budget)
-		}
-		return out
-	default:
-		return x
-	}
-}
-
-// sanitizeCustomFieldMappings scrubs the custom-field migration batch. Action
-// is identifier-shaped ("keep"/"orphan"/"add_default"); DefaultValue is
-// persisted verbatim into item custom-field JSON and rendered on item views,
-// so every string anywhere in its decoded shape gets the plain-text scrub —
-// not just a top-level string, which would leave array/object wrappers as a
-// trivial bypass. The node budget bounds the structure itself.
 func sanitizeCustomFieldMappings(mappings []models.CustomFieldMigrationMapping) {
 	for i := range mappings {
 		sanitize.Apply(&mappings[i].Action, sanitize.ShortIdentifier)
-		budget := defaultValueNodeBudget
-		mappings[i].DefaultValue = sanitizeJSONValue(mappings[i].DefaultValue, &budget)
 	}
 }
 
@@ -382,7 +336,6 @@ func (h *ConfigurationSetHandler) ExecuteComprehensiveMigration(w http.ResponseW
 		return
 	}
 
-	// 1. Execute Item Type Migrations
 	for _, mapping := range req.ItemTypeMappings {
 		var rowsAffected int
 		rowsAffected, err = itemRepo.RemapFieldForWorkspacesTxAsUser(tx, "item_type_id", mapping.FromItemTypeID, mapping.ToItemTypeID, nil, req.WorkspaceIDs, now, actorUserID)
@@ -393,28 +346,12 @@ func (h *ConfigurationSetHandler) ExecuteComprehensiveMigration(w http.ResponseW
 		stats.ItemTypesMigrated += rowsAffected
 	}
 
-	// 2. Execute Custom Field Migrations (only add_default needs action)
-	for _, mapping := range req.CustomFieldMappings {
-		if mapping.Action == "add_default" && mapping.DefaultValue != nil {
-			var count int
-			count, err = h.addDefaultFieldValue(tx, req.WorkspaceIDs, mapping.FieldID, mapping.DefaultValue)
-			if err != nil {
-				respondInternalError(w, r, fmt.Errorf("failed to add default field values: %w", err))
-				return
-			}
-			stats.CustomFieldsUpdated += count
-		}
-		// "keep" and "orphan" require no action - data is preserved in JSON
-	}
-
-	// 3. Apply statuses to their original source items, not the remapped types.
 	stats.StatusesMigrated, err = itemRepo.ApplyStatusRemapsTxAsUser(tx, statusPlan, now, actorUserID)
 	if err != nil {
 		respondInternalError(w, r, fmt.Errorf("failed to migrate statuses: %w", err))
 		return
 	}
 
-	// 4. Execute Priority Migrations
 	for _, mapping := range req.PriorityMappings {
 		var rowsAffected int
 		rowsAffected, err = itemRepo.RemapFieldForWorkspacesTxAsUser(tx, "priority_id", mapping.FromPriorityID, mapping.ToPriorityID, nil, req.WorkspaceIDs, now, actorUserID)
@@ -425,10 +362,6 @@ func (h *ConfigurationSetHandler) ExecuteComprehensiveMigration(w http.ResponseW
 		stats.PrioritiesMigrated += rowsAffected
 	}
 
-	// 5. Optional atomic attach: swap each workspace's configuration_set_id
-	// from req.OldConfigurationSetID to req.NewConfigurationSetID in the same
-	// transaction. Compare-and-swap detects concurrent edits without needing
-	// FOR UPDATE (which SQLite does not support).
 	swappedWorkspaceIDs := []int{}
 	if req.AttachAfterMigration {
 		for _, wsID := range req.WorkspaceIDs {
@@ -447,7 +380,6 @@ func (h *ConfigurationSetHandler) ExecuteComprehensiveMigration(w http.ResponseW
 		}
 	}
 
-	// 6. Optional atomic workflow swap on the target configuration set.
 	// Used by the intra-set workflow-change flow: the FE pre-validates target
 	// statuses against this workflow, the items are migrated to it, and the
 	// config set's workflow_id is updated — all in one transaction.
@@ -461,9 +393,6 @@ func (h *ConfigurationSetHandler) ExecuteComprehensiveMigration(w http.ResponseW
 		}
 	}
 
-	// 7. Optional atomic item-type allow-list replacement. Item remaps above
-	// and this configuration change commit together, so there is no successful
-	// state in which migrated items still depend on a removed type.
 	if req.ApplyItemTypeConfigsToConfigSet != nil {
 		configRepo := repository.NewConfigurationSetRepository(h.db)
 		if err = configRepo.SaveItemTypeConfigs(tx, req.NewConfigurationSetID, *req.ApplyItemTypeConfigsToConfigSet); err != nil {
@@ -751,57 +680,6 @@ func (h *ConfigurationSetHandler) swapWorkspaceConfigSet(tx database.Tx, workspa
 	}
 }
 
-// addDefaultFieldValue adds a default value for a custom field to items that don't have it
-func (h *ConfigurationSetHandler) addDefaultFieldValue(tx database.Tx, workspaceIDs []int, fieldID int, defaultValue any) (int, error) {
-	fieldKey := strconv.Itoa(fieldID)
-	count := 0
-
-	// Get all items in the workspaces (through the repository so NULL handling
-	// is uniform with the rest of the codebase).
-	itemRows, err := repository.NewItemRepository(h.db).ListItemCustomFieldsTx(tx, workspaceIDs)
-	if err != nil {
-		return 0, err
-	}
-
-	type itemUpdate struct {
-		id     int
-		newCFV string
-	}
-	var updates []itemUpdate
-
-	for _, row := range itemRows {
-		id := row.ID
-		cfvJSON := row.CFVJSON
-
-		var cfv map[string]any
-		if err := json.Unmarshal([]byte(cfvJSON), &cfv); err != nil {
-			cfv = make(map[string]any)
-		}
-
-		// Only add if field not already set
-		if _, exists := cfv[fieldKey]; !exists {
-			cfv[fieldKey] = defaultValue
-			newJSON, err := json.Marshal(cfv)
-			if err != nil {
-				return 0, err
-			}
-			updates = append(updates, itemUpdate{id: id, newCFV: string(newJSON)})
-		}
-	}
-
-	// Apply updates
-	now := time.Now()
-	itemRepo := repository.NewItemRepository(h.db)
-	for _, update := range updates {
-		if err := itemRepo.SetCustomFieldValuesRawTx(tx, update.id, update.newCFV, now); err != nil {
-			return 0, err
-		}
-		count++
-	}
-
-	return count, nil
-}
-
 // migrationStatusSourceKey identifies a status-migration source. statusID 0
 // means items with NULL status_id; itemTypeID 0 means "no per-type filter".
 type migrationStatusSourceKey struct {
@@ -826,11 +704,6 @@ func (h *ConfigurationSetHandler) validateMigrationMappingPayload(req *models.Co
 		if !exists {
 			return fmt.Sprintf("Workspace %d not found", workspaceID), nil
 		}
-	}
-
-	effectiveSourceID, _, err := h.resolveMigrationSourceConfigSet(req.OldConfigurationSetID)
-	if err != nil {
-		return "", err
 	}
 
 	// Item-type sources are path-dependent: an intra-set allow-list change is
@@ -883,17 +756,6 @@ func (h *ConfigurationSetHandler) validateMigrationMappingPayload(req *models.Co
 		}] = struct{}{}
 	}
 
-	validFieldActions := make(map[int]string)
-	for _, workspaceID := range req.WorkspaceIDs {
-		migrations, _, err := h.analyzeCustomFieldMigration(workspaceID, effectiveSourceID, req.NewConfigurationSetID)
-		if err != nil {
-			return "", err
-		}
-		for _, migration := range migrations {
-			validFieldActions[migration.FieldID] = migration.Action
-		}
-	}
-
 	seenItemTypes := make(map[int]struct{}, len(req.ItemTypeMappings))
 	for _, mapping := range req.ItemTypeMappings {
 		fromID := nullableInt(mapping.FromItemTypeID)
@@ -933,6 +795,21 @@ func (h *ConfigurationSetHandler) validateMigrationMappingPayload(req *models.Co
 		}
 	}
 
+	if len(req.CustomFieldMappings) == 0 {
+		return "", nil
+	}
+	effectiveSourceID, _, err := h.resolveMigrationSourceConfigSet(req.OldConfigurationSetID)
+	if err != nil {
+		return "", err
+	}
+	fields, err := h.repo.ListFieldVisibility(effectiveSourceID, req.NewConfigurationSetID)
+	if err != nil {
+		return "", err
+	}
+	validFieldActions := make(map[int]string, len(fields))
+	for _, field := range fields {
+		validFieldActions[field.FieldID] = field.Action
+	}
 	seenFields := make(map[int]struct{}, len(req.CustomFieldMappings))
 	for _, mapping := range req.CustomFieldMappings {
 		if _, duplicate := seenFields[mapping.FieldID]; duplicate {
@@ -940,7 +817,7 @@ func (h *ConfigurationSetHandler) validateMigrationMappingPayload(req *models.Co
 		}
 		seenFields[mapping.FieldID] = struct{}{}
 		switch mapping.Action {
-		case "keep", "orphan", "add_default":
+		case "keep", "orphan":
 		default:
 			return fmt.Sprintf("Unsupported custom field action %q", mapping.Action), nil
 		}
@@ -950,9 +827,6 @@ func (h *ConfigurationSetHandler) validateMigrationMappingPayload(req *models.Co
 		}
 		if mapping.Action != action {
 			return fmt.Sprintf("Custom field %d action %q does not match the analyzed action %q", mapping.FieldID, mapping.Action, action), nil
-		}
-		if mapping.Action == "add_default" && mapping.DefaultValue == nil {
-			return fmt.Sprintf("Custom field %d requires a default value", mapping.FieldID), nil
 		}
 	}
 
@@ -991,17 +865,6 @@ func (h *ConfigurationSetHandler) validateAttachMigrationMappings(req *models.Co
 		}
 		providedStatuses[key] = struct{}{}
 	}
-	providedDefaults := make(map[int]struct{}, len(req.CustomFieldMappings))
-	for _, mapping := range req.CustomFieldMappings {
-		if mapping.Action == "add_default" && mapping.DefaultValue != nil {
-			providedDefaults[mapping.FieldID] = struct{}{}
-		}
-	}
-
-	effectiveSourceID, _, err := h.resolveMigrationSourceConfigSet(req.OldConfigurationSetID)
-	if err != nil {
-		return "", err
-	}
 	for _, workspaceID := range req.WorkspaceIDs {
 		itemTypes, _, _, err := h.analyzeItemTypeMigration(workspaceID, req.NewConfigurationSetID)
 		if err != nil {
@@ -1034,19 +897,6 @@ func (h *ConfigurationSetHandler) validateAttachMigrationMappings(req *models.Co
 			}
 			if _, ok := providedPriorities[fromID]; !ok {
 				return fmt.Sprintf("A migration mapping is required for priority %q", migration.CurrentPriorityName), nil
-			}
-		}
-
-		fields, _, err := h.analyzeCustomFieldMigration(workspaceID, effectiveSourceID, req.NewConfigurationSetID)
-		if err != nil {
-			return "", err
-		}
-		for _, migration := range fields {
-			if !migration.RequiresDefault {
-				continue
-			}
-			if _, ok := providedDefaults[migration.FieldID]; !ok {
-				return fmt.Sprintf("A default value is required for custom field %q", migration.FieldName), nil
 			}
 		}
 	}
