@@ -42,6 +42,10 @@ func planE2BCheckout(apiBase string, runID int, spec JobSpec, env map[string]str
 	if err != nil {
 		return e2bCheckoutPlan{}, err
 	}
+	base, err := url.Parse(apiBase)
+	if err != nil {
+		return e2bCheckoutPlan{}, err
+	}
 	// The workspace layout and branch choice are shared with the in-process
 	// runner so the two cannot drift on where a repo lands or what it pushes.
 	layout := repoprep.PlanWorkspace(slugsOf(repos))
@@ -75,13 +79,11 @@ func planE2BCheckout(apiBase string, runID int, spec JobSpec, env map[string]str
 	fmt.Fprintf(&b, "mkdir -p %s\n", shellQuote(e2bWorkspaceRoot))
 	for i, repo := range repos {
 		owner, name, ok := splitSlug(repo.Slug)
-		if !ok {
+		if !ok || !isValidRepoSlug(repo.Slug) {
 			return e2bCheckoutPlan{}, fmt.Errorf("e2b checkout: bad repo slug %q", repo.Slug)
 		}
-		proxy, err := url.JoinPath(strings.TrimRight(apiBase, "/"), "git-proxy", strconv.Itoa(repo.WorkspaceID), owner, name)
-		if err != nil {
-			return e2bCheckoutPlan{}, err
-		}
+		proxy := base.JoinPath("git-proxy",
+			url.PathEscape(strconv.Itoa(repo.WorkspaceID)), url.PathEscape(owner), url.PathEscape(name)).String()
 		dest := e2bWorkspaceRoot
 		if layout.Multi {
 			dest = e2bWorkspaceRoot + "/" + layout.Subdirs[i]
