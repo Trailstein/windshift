@@ -160,6 +160,11 @@ func (g *RunGrants) AllowsHTTP(rawURL string) bool {
 	if err != nil || target.Host == "" || target.User != nil {
 		return false
 	}
+	for segment := range strings.SplitSeq(target.Path, "/") {
+		if segment == "." || segment == ".." || strings.ContainsRune(segment, '\\') {
+			return false
+		}
+	}
 	for _, p := range g.HTTP {
 		if p == "" {
 			continue
