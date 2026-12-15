@@ -120,22 +120,75 @@ func (s *OnCallService) GetCurrentOnCall(scheduleID int) (*models.CurrentOnCallR
 		return nil, fmt.Errorf("failed to get schedule: %w", err)
 	}
 
-	return s.CurrentOnCallForSchedule(schedule, time.Now()), nil
+	return s.CurrentOnCallForSchedule(schedule, time.Now())
 }
 
-// CurrentOnCallForSchedule resolves a fully hydrated schedule without database
-// reads. It is shared by the single-schedule endpoint and the team overview.
-func (s *OnCallService) CurrentOnCallForSchedule(schedule *models.OnCallSchedule, now time.Time) *models.CurrentOnCallResponse {
-	resp := &models.CurrentOnCallResponse{
+// CurrentOnCallForSchedule resolves a hydrated schedule using the same leave
+// and substitution rules as the team overview.
+func (s *OnCallService) CurrentOnCallForSchedule(schedule *models.OnCallSchedule, now time.Time) (*models.CurrentOnCallResponse, error) {
+	schedules := []models.OnCallSchedule{*schedule}
+	if err := s.PopulateCurrentOnCall(schedules, now); err != nil {
+		return nil, err
+	}
+	return schedules[0].CurrentOnCall, nil
+}
+
+// PopulateCurrentOnCall batches leave lookups by team and local calendar day,
+// independent of the number of schedules, layers and overrides.
+func (s *OnCallService) PopulateCurrentOnCall(schedules []models.OnCallSchedule, now time.Time) error {
+	type teamDay struct {
+		teamID int
+		day    string
+	}
+	rosters := make(map[teamDay][]*models.CurrentOnCallResponse)
+	for i := range schedules {
+		schedule := &schedules[i]
+		roster, day := s.scheduledResponders(schedule, now)
+		schedule.CurrentOnCall = roster
+		key := teamDay{schedule.TeamID, day}
+		rosters[key] = append(rosters[key], roster)
+	}
+	for key, group := range rosters {
+		var ids []int
+		for _, roster := range group {
+			for _, entry := range roster.OnCall {
+				ids = append(ids, entry.UserID)
+			}
+		}
+		leave, err := s.leaveRepo.OnCallLeave(key.teamID, key.day, ids)
+		if err != nil {
+			return err
+		}
+		for _, roster := range group {
+			roster.OnCall = availableResponders(roster.OnCall, leave)
+		}
+	}
+	return nil
+}
+
+func availableResponders(entries []models.OnCallUserEntry, leave map[int]*models.OnCallUserEntry) []models.OnCallUserEntry {
+	seen := make(map[int]bool)
+	available := entries[:0]
+	for _, entry := range entries {
+		if substitute, away := leave[entry.UserID]; away {
+			if substitute == nil {
+				continue
+			}
+			entry.UserID, entry.UserName, entry.UserEmail = substitute.UserID, substitute.UserName, substitute.UserEmail
+		}
+		if !seen[entry.UserID] {
+			seen[entry.UserID] = true
+			available = append(available, entry)
+		}
+	}
+	return available
+}
+
+func (s *OnCallService) scheduledResponders(schedule *models.OnCallSchedule, now time.Time) (resp *models.CurrentOnCallResponse, localDay string) {
+	_, location := ResolveTimezoneOrUTC(schedule.Timezone)
+	resp = &models.CurrentOnCallResponse{
 		ScheduleID: schedule.ID,
 		OnCall:     []models.OnCallUserEntry{},
-	}
-
-	_, location, err := ResolveTimezone(schedule.Timezone)
-	if err != nil {
-		// Existing invalid rows predate request validation. UTC preserves the old
-		// behavior without making every rotation disappear.
-		location = time.UTC
 	}
 
 	// Check overrides first. An override replaces the original user with the
@@ -187,7 +240,7 @@ func (s *OnCallService) CurrentOnCallForSchedule(schedule *models.OnCallSchedule
 		})
 	}
 
-	return resp
+	return resp, now.In(location).Format(time.DateOnly)
 }
 
 // CreateSwapOverride converts an approved swap request into a schedule override,

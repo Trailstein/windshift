@@ -300,9 +300,9 @@ func (h *OnCallHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 	if schedules == nil {
 		schedules = []models.OnCallSchedule{}
 	}
-	now := time.Now()
-	for i := range schedules {
-		schedules[i].CurrentOnCall = h.onCallService.CurrentOnCallForSchedule(&schedules[i], now)
+	if err := h.onCallService.PopulateCurrentOnCall(schedules, time.Now()); err != nil {
+		respondInternalError(w, r, err)
+		return
 	}
 	respondJSONOK(w, schedules)
 }
@@ -658,7 +658,7 @@ func (h *OnCallHandler) GetCurrentOnCall(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	result, err := h.onCallService.GetCurrentOnCall(scheduleID)
+	result, err := h.onCallService.CurrentOnCallForSchedule(schedule, time.Now())
 	if err != nil {
 		respondInternalError(w, r, err)
 		return

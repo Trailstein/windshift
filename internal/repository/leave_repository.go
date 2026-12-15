@@ -28,10 +28,69 @@ func NewLeaveRepository(db database.Database) *LeaveRepository {
 // comparison is correct there. Driver branching matches the convention in
 // item_list.go.
 func activeLeaveDateWhere(driver, startCol, endCol string) string {
-	if driver == "postgres" {
-		return fmt.Sprintf("%s <= CURRENT_DATE AND %s >= CURRENT_DATE", startCol, endCol)
+	return leaveDateWhere(driver, startCol, endCol, "CURRENT_DATE")
+}
+
+func leaveDateWhere(driver, startCol, endCol, day string) string {
+	if driver != "postgres" {
+		startCol = fmt.Sprintf("substr(%s, 1, 10)", startCol)
+		endCol = fmt.Sprintf("substr(%s, 1, 10)", endCol)
 	}
-	return fmt.Sprintf("substr(%s, 1, 10) <= CURRENT_DATE AND substr(%s, 1, 10) >= CURRENT_DATE", startCol, endCol)
+	return fmt.Sprintf("%s <= %s AND %s >= %s", startCol, day, endCol, day)
+}
+
+// OnCallLeave maps absent responders to available team substitutes on the
+// schedule's local date. The latest starting period wins for overlapping
+// leave. A nil value means there is no eligible substitute.
+func (r *LeaveRepository) OnCallLeave(teamID int, day string, userIDs []int) (map[int]*models.OnCallUserEntry, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	ids, args := inPlaceholders(userIDs)
+	dateWhere := leaveDateWhere(r.db.GetDriverName(), "start_date", "end_date", "?")
+	rows, err := r.db.Query(fmt.Sprintf(`
+		WITH active_leave AS NOT MATERIALIZED (
+			SELECT id, user_id, substitute_user_id, start_date
+			FROM user_leave_periods WHERE is_active = true AND %s
+		)
+		SELECT lp.user_id, sub.id, sub.first_name || ' ' || sub.last_name, sub.email
+		FROM active_leave lp
+		LEFT JOIN users sub ON sub.id = lp.substitute_user_id AND sub.is_active = true
+			AND sub.id IN (
+				SELECT user_id FROM team_members WHERE team_id = ?
+				UNION ALL
+				SELECT gm.user_id FROM team_groups tg
+				JOIN group_members gm ON gm.group_id = tg.group_id WHERE tg.team_id = ?
+			)
+			AND NOT EXISTS (SELECT 1 FROM active_leave away WHERE away.user_id = sub.id)
+		WHERE lp.user_id IN (%s)
+		ORDER BY lp.start_date DESC, lp.id DESC
+	`, dateWhere, ids), append([]any{day, day, teamID, teamID}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("get on-call leave: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	leave := make(map[int]*models.OnCallUserEntry)
+	for rows.Next() {
+		var userID int
+		var substituteID sql.NullInt64
+		var name, email sql.NullString
+		if err := rows.Scan(&userID, &substituteID, &name, &email); err != nil {
+			return nil, err
+		}
+		if _, exists := leave[userID]; exists {
+			continue
+		}
+		if !substituteID.Valid {
+			leave[userID] = nil
+			continue
+		}
+		leave[userID] = &models.OnCallUserEntry{
+			UserID: int(substituteID.Int64), UserName: name.String, UserEmail: email.String,
+		}
+	}
+	return leave, rows.Err()
 }
 
 func (r *LeaveRepository) GetByID(id int) (*models.UserLeavePeriod, error) {
