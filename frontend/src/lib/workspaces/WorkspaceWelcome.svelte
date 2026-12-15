@@ -5,6 +5,7 @@
   import { workspaces } from '../api/workspaces.js';
   import { collections } from '../api/collections.js';
   import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { overviewChartData, overviewChartRange } from './overviewChartData.js';
   import {
     useGradientStyles,
@@ -69,6 +70,7 @@
   import WorkspaceCustomizationSidebar from './WorkspaceCustomizationSidebar.svelte';
 
   let { workspaceId, collectionId = null } = $props();
+  const canAdmin = $derived(workspacePermissions.canAdminWorkspace(workspaceId));
 
   let workspace = $state(null);
   let statusCategories = $state([]);
@@ -316,6 +318,7 @@
   }
 
   async function saveHomepageLayout(layout = captureLayout()) {
+    if (!canAdmin) return;
     if (savePending) {
       queuedLayout = layout;
       return;
@@ -366,6 +369,15 @@
     getSectionSaveValues: (_section, draft) => draft,
   });
 
+  $effect.pre(() => {
+    if (canAdmin) return;
+    isEditMode = false;
+    isCustomizeMode = false;
+    queuedLayout = null;
+    debouncedSave.cancel();
+    untrack(customization.cancel);
+  });
+
   // Mode toggles
   function toggleEditMode() {
     isEditMode = !isEditMode;
@@ -408,7 +420,7 @@
       cancelText: t('common.cancel'),
       variant: 'danger'
     });
-    if (!confirmed) return;
+    if (!confirmed || !canAdmin) return;
 
     // Remove widgets in this section
     widgets = widgets.filter(w => w.section_id !== sectionId);
@@ -518,11 +530,12 @@
   }
 </script>
 
-<!-- Customization Sidebar -->
-<WorkspaceCustomizationSidebar
-  bind:isOpen={isCustomizeMode}
-  bind:activeCategory={customizationCategory}
-/>
+{#if canAdmin}
+  <WorkspaceCustomizationSidebar
+    bind:isOpen={isCustomizeMode}
+    bind:activeCategory={customizationCategory}
+  />
+{/if}
 
 <StaticViewBackground
   backgroundStyle={gradientStyles.stationaryBackgroundStyle}
@@ -546,27 +559,26 @@
       subtleTextStyle={gradientStyles.subtleTextStyle}
     >
       {#snippet actions()}
-        <div class="flex items-center gap-2">
-          <!-- Edit button -->
-          <Button
-            variant={isEditMode ? 'primary' : 'default'}
-            icon={isEditMode ? X : Edit3}
-            onclick={toggleEditMode}
-            dataTestid="workspace-dashboard-edit-toggle"
-          >
-            {isEditMode ? t('workspaceDashboard.doneEditing') : t('common.edit')}
-          </Button>
-
-          <!-- Customize button -->
-          <Button
-            variant={isCustomizeMode ? 'primary' : 'default'}
-            icon={isCustomizeMode ? X : LayoutGrid}
-            onclick={toggleCustomizeMode}
-            dataTestid="workspace-dashboard-customize"
-          >
-            {isCustomizeMode ? t('common.done') : t('workspaceDashboard.customize')}
-          </Button>
-        </div>
+        {#if canAdmin}
+          <div class="flex items-center gap-2">
+            <Button
+              variant={isEditMode ? 'primary' : 'default'}
+              icon={isEditMode ? X : Edit3}
+              onclick={toggleEditMode}
+              dataTestid="workspace-dashboard-edit-toggle"
+            >
+              {isEditMode ? t('workspaceDashboard.doneEditing') : t('common.edit')}
+            </Button>
+            <Button
+              variant={isCustomizeMode ? 'primary' : 'default'}
+              icon={isCustomizeMode ? X : LayoutGrid}
+              onclick={toggleCustomizeMode}
+              dataTestid="workspace-dashboard-customize"
+            >
+              {isCustomizeMode ? t('common.done') : t('workspaceDashboard.customize')}
+            </Button>
+          </div>
+        {/if}
       {/snippet}
     </ViewHeader>
 
@@ -732,6 +744,7 @@
                     {:else if widget.type === 'saved-search'}
                       <SavedSearchWidget
                         {workspaceId}
+                        readonly={!canAdmin}
                         config={widget.config ?? {}}
                         onconfigchange={(changes) => updateWidgetConfig(widget.id, changes)}
                       />
@@ -746,7 +759,9 @@
             {:else}
               <div class="text-center py-12" style={gradientStyles.emptyStateStyle}>
                 <p class="text-sm">{t('dashboard.sections.noWidgets')}</p>
-                <p class="text-xs mt-1">{t('dashboard.sections.addWidgetsHint')}</p>
+                {#if canAdmin}
+                  <p class="text-xs mt-1">{t('dashboard.sections.addWidgetsHint')}</p>
+                {/if}
               </div>
             {/if}
           </div>
@@ -758,7 +773,9 @@
       <div class="flex flex-col items-center justify-center py-16" style={gradientStyles.emptyStateStyle}>
         <LayoutGrid class="h-16 w-16 mb-4 opacity-30" />
         <p class="text-lg">{t('dashboard.sections.none')}</p>
-        <p class="text-sm mt-2">{t('workspaceDashboard.noSectionsHint')}</p>
+        {#if canAdmin}
+          <p class="text-sm mt-2">{t('workspaceDashboard.noSectionsHint')}</p>
+        {/if}
       </div>
     {/if}
     {/if}

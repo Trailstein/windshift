@@ -17,7 +17,7 @@
     rowCountToLimit,
   } from './taskWidgetState.js';
 
-  let { workspaceId = null, config = {}, onconfigchange = null } = $props();
+  let { workspaceId = null, config = {}, readonly = false, onconfigchange = null } = $props();
 
   let collections = $state([]);
   let workspaces = $state([]);
@@ -55,6 +55,7 @@
   });
 
   $effect(() => {
+    if (readonly && !selectedCollectionId) return;
     if (collectionScope === lastCollectionScope) return;
     lastCollectionScope = collectionScope;
     loadCollections();
@@ -193,7 +194,13 @@
       data-testid="saved-search-collection-toolbar"
     >
       <div class="min-w-0 flex-1">
-        {@render collectionSelector()}
+        {#if readonly}
+          <span class="text-sm">
+            {loadingCollections ? t('widgets.savedSearch.loadingCollections') : selectedCollection?.name ?? t('widgets.savedSearch.collectionUnavailable')}
+          </span>
+        {:else}
+          {@render collectionSelector()}
+        {/if}
       </div>
       {#if !loading && !error}
         <span class="shrink-0 text-xs" style="color: var(--ds-text-subtle);">
@@ -203,7 +210,9 @@
     </div>
   {/if}
 
-  {#if !selectedCollectionId}
+  {#if !selectedCollectionId && readonly}
+    <p class="text-sm text-ds-text-subtle">{t('dashboard.customWidgets.notConfigured')}</p>
+  {:else if !selectedCollectionId}
     <div
       class="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-6 text-center"
       style="border-color: var(--ds-border); color: var(--ds-text-subtle);"
