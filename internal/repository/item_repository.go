@@ -34,16 +34,39 @@ func (r *ItemRepository) GetDetailPanelAvailability(workspaceID, itemID int) (sc
 // GetDetailPanelAvailabilityContext bounds the combined panel availability
 // probe to the request lifetime.
 func (r *ItemRepository) GetDetailPanelAvailabilityContext(ctx context.Context, workspaceID, itemID int) (scmAvailable, hasAgentRuns bool, err error) {
-	err = r.db.QueryRowContext(ctx, `
+	presence, err := r.GetDetailSummaryPresenceContext(ctx, workspaceID, itemID)
+	return presence.SCMAvailable, presence.HasAgentRuns, err
+}
+
+// DetailSummaryPresence holds the optional item-detail panel presence flags.
+type DetailSummaryPresence struct {
+	SCMAvailable        bool
+	HasAgentRuns        bool
+	HasApprovalHistory  bool
+	HasIntegrationLinks bool
+	HasZammadLinks      bool
+}
+
+// GetDetailSummaryPresenceContext resolves the optional item-detail panel
+// presence flags in one probe.
+func (r *ItemRepository) GetDetailSummaryPresenceContext(ctx context.Context, workspaceID, itemID int) (DetailSummaryPresence, error) {
+	var presence DetailSummaryPresence
+	err := r.db.QueryRowContext(ctx, `
 		SELECT
 			EXISTS(
 				SELECT 1 FROM workspace_repositories wr
 				JOIN workspace_scm_connections wsc ON wsc.id = wr.workspace_scm_connection_id
 				WHERE wsc.workspace_id = ? AND wr.is_active = true AND wsc.enabled = true
 			),
-			EXISTS(SELECT 1 FROM agent_runs WHERE item_id = ?)
-	`, workspaceID, itemID).Scan(&scmAvailable, &hasAgentRuns)
-	return scmAvailable, hasAgentRuns, err
+			EXISTS(SELECT 1 FROM agent_runs WHERE item_id = ?),
+			EXISTS(SELECT 1 FROM approval_requests WHERE item_id = ?),
+			EXISTS(SELECT 1 FROM item_integration_links WHERE item_id = ?),
+			EXISTS(SELECT 1 FROM zammad_ticket_links WHERE item_id = ?)
+	`, workspaceID, itemID, itemID, itemID, itemID).Scan(
+		&presence.SCMAvailable, &presence.HasAgentRuns, &presence.HasApprovalHistory,
+		&presence.HasIntegrationLinks, &presence.HasZammadLinks,
+	)
+	return presence, err
 }
 
 const itemBaseColumns = `id, workspace_id, workspace_item_number, item_type_id, title, description, status_id,

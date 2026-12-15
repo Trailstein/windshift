@@ -39,7 +39,7 @@
     isCurrentZammadTimelineRequest,
   } from './zammadPanelContext.js';
 
-  let { itemId, workspaceId, canEdit = false } = $props();
+  let { itemId, workspaceId, canEdit = false, hasExistingLinks = null } = $props();
 
   let connections = $state([]);
   let links = $state([]);
@@ -359,7 +359,7 @@
       }
       connections = loadedConnections;
       let loadedLinks = [];
-      if (loadedConnections.length > 0) {
+      if (loadedConnections.length > 0 || hasExistingLinks === true) {
         loadedLinks = await zammadTickets.forItem(currentItemId);
         if (currentVersion !== loadVersion || !isCurrentContext(version, currentItemId, currentWorkspaceId)) {
           return loadOutcomes.superseded;

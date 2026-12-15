@@ -58,6 +58,8 @@ type ItemDetailSummary struct {
 	PersonalTaskCount      int                           `json:"personal_task_count"`
 	HasPersonalTasks       bool                          `json:"has_personal_tasks"`
 	HasApprovalHistory     bool                          `json:"has_approval_history"`
+	HasIntegrationLinks    bool                          `json:"has_integration_links"`
+	HasZammadLinks         bool                          `json:"has_zammad_links"`
 	SCMAvailable           bool                          `json:"scm_available"`
 	HasAgentRuns           bool                          `json:"has_agent_runs"`
 	SectionErrors          []ItemDetailSectionError      `json:"section_errors"`
@@ -122,6 +124,18 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 	}
 	canView, err := s.permissions.HasWorkspacePermission(userID, item.WorkspaceID, models.PermissionItemView)
 	if err != nil || !canView {
+		if presence, presenceErr := repository.NewItemRepository(s.db).GetDetailSummaryPresenceContext(ctx, item.WorkspaceID, item.ID); presenceErr == nil {
+			result.SCMAvailable = presence.SCMAvailable
+			result.HasAgentRuns = presence.HasAgentRuns
+			result.HasApprovalHistory = presence.HasApprovalHistory
+			result.HasIntegrationLinks = presence.HasIntegrationLinks
+			result.HasZammadLinks = presence.HasZammadLinks
+		}
+		if view, gateErr := repository.NewApprovalRepository(s.db).FindGatedTransitionsForItem(ctx, item.ID, userID); gateErr == nil && view != nil {
+			result.Transitions.PendingApproval = &PendingApprovalSummary{
+				ID: view.RequestID, Status: view.Status, YouCanDecide: view.UserCanDecide,
+			}
+		}
 		return result
 	}
 	mobile := strings.EqualFold(surface, "mobile")
@@ -208,16 +222,15 @@ func (s *ItemDetailApplicationService) load(ctx context.Context, userID int, ite
 		}
 		return err
 	})
-	run("approval history", func() error {
-		exists, err := repository.NewApprovalRepository(s.db).HasRequestHistory(ctx, item.ID)
-		if err == nil {
-			result.HasApprovalHistory = exists
-		}
-		return err
-	})
 	run("panel availability", func() error {
-		var err error
-		result.SCMAvailable, result.HasAgentRuns, err = repository.NewItemRepository(s.db).GetDetailPanelAvailabilityContext(ctx, item.WorkspaceID, item.ID)
+		presence, err := repository.NewItemRepository(s.db).GetDetailSummaryPresenceContext(ctx, item.WorkspaceID, item.ID)
+		if err == nil {
+			result.SCMAvailable = presence.SCMAvailable
+			result.HasAgentRuns = presence.HasAgentRuns
+			result.HasApprovalHistory = presence.HasApprovalHistory
+			result.HasIntegrationLinks = presence.HasIntegrationLinks
+			result.HasZammadLinks = presence.HasZammadLinks
+		}
 		return err
 	})
 	if !mobile {

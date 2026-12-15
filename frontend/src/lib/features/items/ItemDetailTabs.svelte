@@ -387,7 +387,7 @@
       {#if effectiveTab === 'comments'}
         <Comments itemId={item.id} workspaceId={item.workspace_id} isPersonalWorkspace={workspace?.is_personal} isPortalRequest={!!item.request_type_id} isExternalRequest={isExternalRequest(item)} enableInternalComments={workspace?.internal_comments_enabled} onCommentsLoaded={handleCommentsLoaded}>
           {#snippet headerLeft()}
-            <ItemAgentRunIndicator itemId={item.id} enabled={hasAgentRuns} onOpenLog={() => switchTab('agent-log')} />
+            <ItemAgentRunIndicator itemId={item.id} onOpenLog={() => switchTab('agent-log')} />
           {/snippet}
         </Comments>
       {:else if effectiveTab === 'details'}

@@ -168,6 +168,8 @@ class ItemDetailStore {
   pendingApproval = $state(null);
   hasApprovalHistory = $state(false);
   hasPersonalTasks = $state(false);
+  hasIntegrationLinks = $state(false);
+  hasZammadLinks = $state(false);
   scmAvailable = $state(false);
   hasAgentRuns = $state(false);
 
@@ -523,6 +525,8 @@ class ItemDetailStore {
       this.pendingApproval = summary.transitions?.pending_approval || null;
       this.hasApprovalHistory = summary.has_approval_history === true;
       this.hasPersonalTasks = summary.has_personal_tasks === true;
+      this.hasIntegrationLinks = summary.has_integration_links === true;
+      this.hasZammadLinks = summary.has_zammad_links === true;
       this.scmAvailable = summary.scm_available === true;
       this.hasAgentRuns = summary.has_agent_runs === true;
       this.isWatching = summary.watching || false;
@@ -1666,6 +1670,8 @@ class ItemDetailStore {
     this.pendingApproval = null;
     this.hasApprovalHistory = false;
     this.hasPersonalTasks = false;
+    this.hasIntegrationLinks = false;
+    this.hasZammadLinks = false;
     this.scmAvailable = false;
     this.hasAgentRuns = false;
     this.itemLinks = [];

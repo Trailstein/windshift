@@ -32,6 +32,8 @@
     pendingApproval = null,
     hasApprovalHistory = null,
     hasPersonalTasks = null,
+    hasIntegrationLinks = null,
+    hasZammadLinks = null,
     scmAvailable = null,
     hasAgentRuns = null,
     editingDescription = false,
@@ -482,6 +484,8 @@
             {pendingApproval}
             {hasApprovalHistory}
             {hasPersonalTasks}
+            {hasIntegrationLinks}
+            {hasZammadLinks}
             {scmAvailable}
             {onapprovalsChanged}
             {editingStatus}

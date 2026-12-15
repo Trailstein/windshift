@@ -16,7 +16,7 @@
   import { safeHref } from '../../utils/sanitize';
   import { toExternal } from '../../runtime/contextPath.js';
 
-  let { itemId, canEdit = false, onaddlink } = $props();
+  let { itemId, canEdit = false, hasExistingLinks = null, onaddlink } = $props();
 
   const LINKABLE_PROVIDER_TYPES = new Set(['notion']);
 
@@ -54,7 +54,7 @@
   async function initialize(currentItemId, signal) {
     const canLink = await checkStatus(currentItemId, signal);
     if (signal.aborted || itemId !== currentItemId) return;
-    if (canLink) {
+    if (canLink || hasExistingLinks === true) {
       await loadLinksFor(currentItemId, signal);
     } else {
       loading = false;

@@ -119,6 +119,8 @@
     pendingApproval = null,
     hasApprovalHistory = null,
     hasPersonalTasks = null,
+    hasIntegrationLinks = null,
+    hasZammadLinks = null,
     scmAvailable = null,
     onapprovalsChanged = null,
     editingStatus = false,
@@ -719,7 +721,7 @@
         </button>
         {#if approvalsExpanded}
           <div class="mt-2 px-1">
-            {#key item.id}
+            {#key `${item.id}:${item.status_id ?? ''}`}
               <ApprovalsTimeline
                 itemId={item.id}
                 canCancel={canEdit}
@@ -1365,7 +1367,7 @@
 
     <!-- Integration Links (Notion, etc.) -->
     {#if detailItemId && item?.workspace_id}
-      <ZammadItemPanel itemId={detailItemId} workspaceId={detailWorkspaceId} {canEdit} />
+      <ZammadItemPanel itemId={detailItemId} workspaceId={detailWorkspaceId} {canEdit} hasExistingLinks={hasZammadLinks} />
     {/if}
 
     <!-- Customer context (WI-1139): requester, organisation history, and
@@ -1395,6 +1397,7 @@
         {canEdit}
         bind:this={integrationLinksRef}
         itemId={item.id}
+        hasExistingLinks={hasIntegrationLinks}
         onaddlink={() => showAddIntegrationLinkModal = true}
       />
     {/if}
