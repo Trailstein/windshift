@@ -2681,6 +2681,16 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "Name": "include_fields",
+            "In": "query",
+            "Description": "Expands fields for active types on the returned page.",
+            "Required": false,
+            "Schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -10451,6 +10461,44 @@
         "summary": "Get milestone test statistics",
         "tags": [
           "Test management"
+        ]
+      }
+    },
+    "/notifications": {
+      "get": {
+        "description": "Returns one page of the authenticated caller's current notification inbox in descending timestamp and ID order. Continue with the opaque cursor returned for the preceding page. User, retention and visibility checks are applied to every page; has_more is determined from the next visible row.",
+        "parameters": [
+          {
+            "Name": "cursor",
+            "In": "query",
+            "Description": "Opaque continuation cursor returned by the preceding response.",
+            "Required": false,
+            "Schema": {
+              "type": "string"
+            }
+          },
+          {
+            "Name": "page_size",
+            "In": "query",
+            "Description": "Maximum number of notifications to return.",
+            "Required": false,
+            "Schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "List notifications",
+        "tags": [
+          "People"
         ]
       }
     },

@@ -213,6 +213,96 @@ func (s *IDResolverService) ResolveUserNames(ids map[int]struct{}) map[int]strin
 	return names
 }
 
+const historyPrefetchBatchSize = 400
+
+// ResolveUserNamesExact maps user IDs using the same SQL expression as
+// ResolveUserName: no trimming and no email fallback. Missing or malformed ids
+// stay absent from the map.
+func (s *IDResolverService) ResolveUserNamesExact(ids []int) map[int]string {
+	names := make(map[int]string, len(ids))
+	unique := make([]int, 0, len(ids))
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	for start := 0; start < len(unique); start += historyPrefetchBatchSize {
+		batch := unique[start:min(start+historyPrefetchBatchSize, len(unique))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		rows, err := s.db.Query(fmt.Sprintf(
+			`SELECT id, COALESCE(first_name || ' ' || last_name, username) FROM users WHERE id IN (%s)`,
+			strings.Join(placeholders, ",")),
+			args...,
+		)
+		if err != nil {
+			return names
+		}
+		for rows.Next() {
+			var id int
+			var name string
+			if rows.Scan(&id, &name) == nil {
+				names[id] = name
+			}
+		}
+		if rows.Err() != nil {
+			_ = rows.Close()
+			return names
+		}
+		_ = rows.Close()
+	}
+	return names
+}
+
+// ResolveMilestoneNames maps milestone IDs to their names in bounded batches.
+func (s *IDResolverService) ResolveMilestoneNames(ids []int) map[int]string {
+	names := make(map[int]string, len(ids))
+	unique := make([]int, 0, len(ids))
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	for start := 0; start < len(unique); start += historyPrefetchBatchSize {
+		batch := unique[start:min(start+historyPrefetchBatchSize, len(unique))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		rows, err := s.db.Query(fmt.Sprintf(
+			`SELECT id, name FROM milestones WHERE id IN (%s)`,
+			strings.Join(placeholders, ",")),
+			args...,
+		)
+		if err != nil {
+			return names
+		}
+		for rows.Next() {
+			var id int
+			var name string
+			if rows.Scan(&id, &name) == nil {
+				names[id] = name
+			}
+		}
+		if rows.Err() != nil {
+			_ = rows.Close()
+			return names
+		}
+		_ = rows.Close()
+	}
+	return names
+}
+
 // ResolvePriorityIDByName returns the priority ID whose name matches
 // case-insensitively, or nil when there is no match.
 func (s *IDResolverService) ResolvePriorityIDByName(name string) (*int, error) {

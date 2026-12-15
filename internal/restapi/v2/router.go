@@ -782,6 +782,8 @@ type Deps struct {
 	// SLAMetrics serves SLA metric configuration. Optional: nil keeps the
 	// routes registered but answering not-found.
 	SLAMetrics *services.SLAMetricService
+	// Notifications serves the authenticated caller's notification inbox.
+	Notifications notificationInbox
 }
 
 // RegisterRoutes validates dependencies and mounts the canonical inventory twice.
@@ -1019,6 +1021,7 @@ func buildRoutes(deps Deps) []route {
 	registerLabelRoutes(&builder, deps)
 	registerItemParticipantRoutes(&builder, deps)
 	registerPreferenceRoutes(&builder, deps.Preferences)
+	registerNotificationRoutes(&builder, deps.Notifications)
 	registerRecurrenceRoutes(&builder, deps)
 	registerItemDiagramRoutes(&builder, deps)
 	registerPageDiagramRoutes(&builder, deps)
@@ -1256,6 +1259,12 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, ParameterMetadata{Name: "since", In: "query", Description: "Exclusive change cursor. Omit to obtain a stable watermark before a full load.", Schema: map[string]any{"type": "integer", "format": "int64", "minimum": 0}})
 		upsertParameter(route, ParameterMetadata{Name: "through", In: "query", Description: "Inclusive fixed watermark from the first page. Must be greater than or equal to since.", Schema: map[string]any{"type": "integer", "format": "int64", "minimum": 0}})
 		upsertParameter(route, integerQuery("limit", "Maximum log events per page. Supply explicitly to enable incremental pagination; omitted limits preserve the full-reload fallback on overflow.", 500, 500))
+	case "GET /notifications":
+		route.Tag = "People"
+		route.Summary = "List notifications"
+		route.Description = "Returns one page of the authenticated caller's current notification inbox in descending timestamp and ID order. Continue with the opaque cursor returned for the preceding page. User, retention and visibility checks are applied to every page; has_more is determined from the next visible row."
+		upsertParameter(route, stringQuery("cursor", "Opaque continuation cursor returned by the preceding response."))
+		upsertParameter(route, integerQuery("page_size", "Maximum number of notifications to return.", 100, 50))
 	case "GET /items/{item_id}/comments", "GET /milestones/{milestone_id}/comments", "GET /workspaces/{workspace_id}/agent-runs", "GET /items/{item_id}/agent-runs", "GET /agent-runs/{run_id}/events":
 		filtered := route.Parameters[:0]
 		for _, parameter := range route.Parameters {
@@ -1369,6 +1378,8 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, booleanQuery("include_subcategories", "Whether category filtering includes descendant categories.", true))
 		upsertParameter(route, stringQuery("search", "Case-insensitive asset text search."))
 		upsertParameter(route, stringQuery("ql", "Asset query-language expression applied after structured filters."))
+	case "GET /asset-sets/{asset_set_id}/types":
+		upsertParameter(route, booleanQuery("include_fields", "Expands fields for active types on the returned page.", false))
 	case "GET /asset-sets/{asset_set_id}/categories":
 		upsertParameter(route, booleanQuery("tree", "Whether to return categories as a hierarchy.", false))
 	case "GET /workspaces/{workspace_id}/test-cases":

@@ -41,7 +41,7 @@
   import CustomFieldRenderer from '../items/CustomFieldRenderer.svelte';
   import AssetDetailContent from './AssetDetailContent.svelte';
   import { retainValuesForType } from './assetFormValues.js';
-  import { loadAssetTypeFields } from './assetTypeFields.js';
+  import { collectAssetTypeFields } from './assetTypeFields.js';
   import { isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
   import { toHotkeyString } from '../../utils/keyboardShortcuts.js';
   import { formatDateSimple } from '../../utils/dateFormatter.js';
@@ -118,7 +118,6 @@
   let assetTypesRequestSeq = 0;
   let assetCategoriesRequestSeq = 0;
   let assetStatusesRequestSeq = 0;
-  let allCustomFieldsRequestSeq = 0;
   let selectedTypeFieldsRequestSeq = 0;
   let assetsRequestSeq = 0;
 
@@ -176,37 +175,33 @@
     }
   });
 
+  let assetTypesSetId = null;
+
   async function loadAssetTypes() {
     if (!selectedSetId) return;
     const setId = selectedSetId;
     const requestSeq = ++assetTypesRequestSeq;
+    if (!assetId && assetTypesSetId !== setId) {
+      assetTypesSetId = setId;
+      assetTypes = [];
+      allCustomFields = [];
+    }
+    const includeFields = !assetId;
     try {
-      const types = await assetTypesApi.getAll(setId);
+      let types;
+      try {
+        types = await assetTypesApi.getAll(setId, includeFields ? { include_fields: true } : {});
+      } catch (error) {
+        if (!includeFields) throw error;
+        types = await assetTypesApi.getAll(setId);
+      }
       if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
       assetTypes = (types || []).filter(t => t.is_active);
-      if (!assetId) void loadAllCustomFields(setId, assetTypes);
+      if (!assetId) allCustomFields = collectAssetTypeFields(assetTypes);
     } catch (error) {
       if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
       console.error('Failed to load asset types:', error);
-    }
-  }
-
-  async function loadAllCustomFields(setId = selectedSetId, types = assetTypes) {
-    const requestSeq = ++allCustomFieldsRequestSeq;
-    if (types.length === 0) {
-      allCustomFields = [];
-      return;
-    }
-    const isStale = () => requestSeq !== allCustomFieldsRequestSeq || selectedSetId !== setId;
-    try {
-      const fields = await loadAssetTypeFields(types, (typeId) => assetTypesApi.getFields(typeId), {
-        isStale,
-      });
-      if (isStale()) return;
-      allCustomFields = fields;
-    } catch (error) {
-      if (isStale()) return;
-      console.error('Failed to load custom fields for filter:', error);
+      assetTypes = [];
       allCustomFields = [];
     }
   }

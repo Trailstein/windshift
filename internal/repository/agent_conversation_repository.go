@@ -196,34 +196,19 @@ func (r *AgentConversationRepository) Get(ctx context.Context, sessionID int) (*
 		       title, draft_text, archived_at, created_at, updated_at
 		FROM agent_sessions WHERE id = ?
 	`, sessionID)
-	var session models.AgentSession
-	var workspaceID, profileID sql.NullInt64
-	var archivedAt sql.NullTime
-	if err := row.Scan(&session.ID, &session.SessionType, &session.OwnerUserID,
-		&workspaceID, &profileID, &session.Title, &session.DraftText, &archivedAt,
-		&session.CreatedAt, &session.UpdatedAt); err != nil {
+	session, err := scanAgentSession(row)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAgentSessionNotFound
 		}
 		return nil, err
-	}
-	if workspaceID.Valid {
-		v := int(workspaceID.Int64)
-		session.WorkspaceID = &v
-	}
-	if profileID.Valid {
-		v := int(profileID.Int64)
-		session.AgentProfileID = &v
-	}
-	if archivedAt.Valid {
-		session.ArchivedAt = &archivedAt.Time
 	}
 	participants, err := r.listParticipants(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	session.Participants = participants
-	return &session, nil
+	return session, nil
 }
 
 func (r *AgentConversationRepository) listParticipants(ctx context.Context, sessionID int) ([]models.AgentSessionParticipant, error) {
@@ -253,9 +238,36 @@ func (r *AgentConversationRepository) listParticipants(ctx context.Context, sess
 	return out, rows.Err()
 }
 
+const agentSessionParticipantBatchSize = 400
+
+func scanAgentSession(s rowScanner) (*models.AgentSession, error) {
+	var session models.AgentSession
+	var workspaceID, profileID sql.NullInt64
+	var archivedAt sql.NullTime
+	if err := s.Scan(&session.ID, &session.SessionType, &session.OwnerUserID,
+		&workspaceID, &profileID, &session.Title, &session.DraftText, &archivedAt,
+		&session.CreatedAt, &session.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if workspaceID.Valid {
+		v := int(workspaceID.Int64)
+		session.WorkspaceID = &v
+	}
+	if profileID.Valid {
+		v := int(profileID.Int64)
+		session.AgentProfileID = &v
+	}
+	if archivedAt.Valid {
+		v := archivedAt.Time
+		session.ArchivedAt = &v
+	}
+	return &session, nil
+}
+
 func (r *AgentConversationRepository) ListForParticipant(ctx context.Context, userID int, includeArchived bool) ([]*models.AgentSession, error) {
 	query := `
-		SELECT s.id
+		SELECT s.id, s.session_type, s.owner_user_id, s.workspace_id, s.agent_profile_id,
+		       s.title, s.draft_text, s.archived_at, s.created_at, s.updated_at
 		FROM agent_sessions s
 		JOIN agent_session_participants p ON p.session_id = s.id
 		WHERE p.user_id = ?
@@ -271,24 +283,72 @@ func (r *AgentConversationRepository) ListForParticipant(ctx context.Context, us
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []int
+	out := make([]*models.AgentSession, 0)
+	ids := make([]int, 0)
 	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]*models.AgentSession, 0, len(ids))
-	for _, id := range ids {
-		session, err := r.Get(ctx, id)
+		session, err := scanAgentSession(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, session)
+		ids = append(ids, session.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	participants, err := r.participantsForSessions(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, session := range out {
+		session.Participants = participants[session.ID]
+	}
+	return out, nil
+}
+
+func (r *AgentConversationRepository) participantsForSessions(ctx context.Context, sessionIDs []int) (map[int][]models.AgentSessionParticipant, error) {
+	out := make(map[int][]models.AgentSessionParticipant, len(sessionIDs))
+	for start := 0; start < len(sessionIDs); start += agentSessionParticipantBatchSize {
+		batch := sessionIDs[start:min(start+agentSessionParticipantBatchSize, len(sessionIDs))]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		rows, err := r.db.QueryContext(ctx, `
+			SELECT p.session_id, p.user_id, p.participant_role, p.joined_at,
+			       COALESCE(NULLIF(TRIM(u.first_name || ' ' || u.last_name), ''), u.username),
+			       u.username, COALESCE(u.is_agent, false)
+			FROM agent_session_participants p
+			JOIN users u ON u.id = p.user_id
+			WHERE p.session_id IN (`+strings.Join(placeholders, ",")+`)
+			ORDER BY p.session_id,
+			         CASE p.participant_role WHEN 'human' THEN 0 ELSE 1 END,
+			         p.user_id
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var sessionID int
+			var participant models.AgentSessionParticipant
+			if err := rows.Scan(&sessionID, &participant.UserID, &participant.ParticipantRole,
+				&participant.JoinedAt, &participant.DisplayName, &participant.Username,
+				&participant.IsAgent); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[sessionID] = append(out[sessionID], participant)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
 	return out, nil
 }

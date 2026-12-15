@@ -36,19 +36,24 @@ let streamEverConnected = false;
 
 async function loadNotificationPages(generation) {
   const allNotifications = [];
-  let offset = 0;
+  let cursor = '';
 
   while (true) {
-    const page = await notificationsApi.getAll({ limit: NOTIFICATION_PAGE_SIZE, offset });
+    const params = { page_size: NOTIFICATION_PAGE_SIZE };
+    if (cursor) params.cursor = cursor;
+    const page = await notificationsApi.getPage(params);
     if (generation !== pollerGeneration) return [];
-    if (!page || !Array.isArray(page)) {
-      if (offset === 0) return [];
-      throw new Error(`Invalid notification page at offset ${offset}`);
+    if (!page || !Array.isArray(page.notifications)) {
+      if (!cursor) return [];
+      throw new Error(`Invalid notification page after cursor ${cursor}`);
     }
 
-    allNotifications.push(...page);
-    if (page.length < NOTIFICATION_PAGE_SIZE) return allNotifications;
-    offset += page.length;
+    allNotifications.push(...page.notifications);
+    if (!page.has_more) return allNotifications;
+    if (!page.next_cursor || page.next_cursor === cursor) {
+      throw new Error('Notification page did not advance the cursor');
+    }
+    cursor = page.next_cursor;
   }
 }
 
@@ -60,7 +65,7 @@ function loadNotifications() {
   // Keep component tests and optional consumers resilient when they provide a
   // partial API mock. Importing this module never starts authenticated work;
   // startNotificationPoller owns the first load after auth is established.
-  if (typeof notificationsApi?.getAll !== 'function') {
+  if (typeof notificationsApi?.getPage !== 'function') {
     notifications.set([]);
     return Promise.resolve([]);
   }
@@ -317,22 +322,22 @@ function _scheduleStreamReconcile() {
     _streamReconcileTimer = null;
     const generation = pollerGeneration;
     const reconcile = () => {
-      loadNotifications()
-        .then(() => {
-          if (!_pollerStarted || generation !== pollerGeneration) return;
-          _dispatchNew(get(notifications));
-        })
-        .catch((err) => console.warn('notification stream: reconcile failed', err));
+      const run = () => {
+        loadNotifications()
+          .then(() => {
+            if (!_pollerStarted || generation !== pollerGeneration) return;
+            _dispatchNew(get(notifications));
+          })
+          .catch((err) => console.warn('notification stream: reconcile failed', err));
+      };
+      if (loadPromise) {
+        loadPromise.finally(() => {
+          if (_pollerStarted && generation === pollerGeneration) run();
+        });
+        return;
+      }
+      run();
     };
-    // A change that arrives while the initial snapshot is in flight would
-    // otherwise share that stale snapshot and be dropped. Wait for it to seed
-    // the seen set, then fetch again so the new notification is surfaced.
-    if (!_seeded && loadPromise) {
-      loadPromise.finally(() => {
-        if (generation === pollerGeneration) reconcile();
-      });
-      return;
-    }
     reconcile();
   }, 250);
 }

@@ -32,26 +32,30 @@ func (s *TestManagementApplicationService) ItemCoverage(userID, workspaceID, ite
 	if err != nil {
 		return result, err
 	}
-	if err := repo.FillCriterionCases(workspaceID, &item); err != nil {
-		return result, err
-	}
-	result.ItemTestCases, result.ItemTotalTestCases = item.TestCases, item.TotalTestCases
 	criteria, err := repo.CriterionItems(workspaceID, itemID)
 	if err != nil {
 		return result, err
 	}
-	if len(criteria) == 0 {
-		criteria = []repository.TestCriterionCoverage{item}
+	hasChildren := len(criteria) > 0
+	if !hasChildren {
 		result.Basis = "item"
-	}
-	if len(criteria) > 100 {
+	} else if len(criteria) > 100 {
 		result.Truncated = true
 		criteria = criteria[:100]
 	}
+	fillTargets := make([]*repository.TestCriterionCoverage, 0, len(criteria)+1)
+	fillTargets = append(fillTargets, &item)
 	for i := range criteria {
-		if err := repo.FillCriterionCases(workspaceID, &criteria[i]); err != nil {
-			return result, err
-		}
+		fillTargets = append(fillTargets, &criteria[i])
+	}
+	if err := repo.FillCriterionCasesBatch(workspaceID, fillTargets); err != nil {
+		return result, err
+	}
+	if !hasChildren {
+		criteria = []repository.TestCriterionCoverage{item}
+	}
+	result.ItemTestCases, result.ItemTotalTestCases = item.TestCases, item.TotalTestCases
+	for i := range criteria {
 		if criteria[i].Covered {
 			result.Covered++
 		} else {

@@ -892,6 +892,95 @@ func (nm *NotificationManager) GetVisibleUserNotificationsContext(ctx context.Co
 	return notifications, rows.Err()
 }
 
+// GetVisibleUserNotificationsAfter returns one descending page of visible
+// notifications strictly after the supplied (timestamp, id) cursor. It looks
+// ahead by one visible row so has_more reflects remaining authorized rows
+// without issuing an extra empty request.
+func (nm *NotificationManager) GetVisibleUserNotificationsAfter(ctx context.Context, userID int, snapshot *services.NotificationAuthorizationSnapshot, limit int, beforeTimestamp time.Time, beforeID int) ([]models.Notification, bool, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	query := `
+		SELECT id, user_id, title, message, type, timestamp, read, seen_at, avatar, action_url, metadata,
+		       authorization_scope, workspace_id, item_id, source_type, source_id,
+		       referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
+		       created_at, updated_at
+		FROM notifications
+		WHERE user_id = ? AND timestamp >= ?
+	`
+	args := []any{userID, time.Now().Add(-notificationTrayRetention)}
+	if !beforeTimestamp.IsZero() {
+		query += " AND (timestamp < ? OR (timestamp = ? AND id < ?))"
+		args = append(args, beforeTimestamp, beforeTimestamp, beforeID)
+	}
+	query += " ORDER BY timestamp DESC, id DESC"
+	rows, err := nm.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	notifications := make([]models.Notification, 0, limit)
+	hasMore := false
+	for rows.Next() {
+		var notification models.Notification
+		var avatar, actionURL, metadata, sourceType, referencedEntityType, referencedPermission *string
+		if err := rows.Scan(
+			&notification.ID, &notification.UserID, &notification.Title, &notification.Message, &notification.Type,
+			&notification.Timestamp, &notification.Read, &notification.SeenAt, &avatar, &actionURL, &metadata,
+			&notification.AuthorizationScope, &notification.WorkspaceID, &notification.ItemID, &sourceType, &notification.SourceID,
+			&referencedEntityType, &notification.ReferencedEntityID, &notification.ReferencedWorkspaceID, &referencedPermission,
+			&notification.CreatedAt, &notification.UpdatedAt,
+		); err != nil {
+			return nil, false, err
+		}
+		if avatar != nil {
+			notification.Avatar = *avatar
+		}
+		if actionURL != nil {
+			notification.ActionURL = *actionURL
+		}
+		if metadata != nil {
+			notification.Metadata = *metadata
+		}
+		if sourceType != nil {
+			notification.SourceType = *sourceType
+		}
+		if referencedEntityType != nil {
+			notification.ReferencedEntityType = *referencedEntityType
+		}
+		if referencedPermission != nil {
+			notification.ReferencedWorkspacePermission = *referencedPermission
+		}
+		visible, err := snapshot.Visible(notification)
+		if err != nil {
+			return nil, false, err
+		}
+		if !visible {
+			continue
+		}
+		if len(notifications) >= limit {
+			hasMore = true
+			break
+		}
+		notifications = append(notifications, notification)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return notifications, hasMore, nil
+}
+
+// ListVisibleNotifications resolves the caller's authorization snapshot and
+// returns one cursor page from their current inbox.
+func (nh *NotificationHandler) ListVisibleNotifications(ctx context.Context, userID, limit int, beforeTimestamp time.Time, beforeID int) ([]models.Notification, bool, error) {
+	snapshot, err := nh.notificationAuth.Snapshot(userID)
+	if err != nil {
+		return nil, false, err
+	}
+	return nh.manager.GetVisibleUserNotificationsAfter(ctx, userID, snapshot, limit, beforeTimestamp, beforeID)
+}
+
 // Stop stops the notification manager
 func (nm *NotificationManager) Stop() {
 	nm.stopOnce.Do(func() {

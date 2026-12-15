@@ -1,10 +1,13 @@
-import { fetchAPI } from './core.js';
+import { fetchAPI, fetchV2Data } from './core.js';
 import { createCrudClient } from './createCrudClient.js';
 import { buildQueryString } from './utils.js';
 
 export const notifications = {
   getAll: (params = {}) => {
     return fetchAPI(`/notifications${buildQueryString(params)}`);
+  },
+  getPage: (params = {}) => {
+    return fetchV2Data(`/notifications${buildQueryString(params)}`);
   },
   create: (data) =>
     fetchAPI('/notifications', {
