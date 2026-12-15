@@ -72,9 +72,14 @@ type AcceptSuggestion struct {
 }
 
 // AcceptDependenciesResponse is the response for accepting dependency suggestions.
+// Skipped is the total of the reason-specific counters.
 type AcceptDependenciesResponse struct {
-	Created int `json:"created"`
-	Skipped int `json:"skipped"`
+	Created      int `json:"created"`
+	Skipped      int `json:"skipped"`
+	Unauthorized int `json:"unauthorized"`
+	Missing      int `json:"missing"`
+	Duplicate    int `json:"duplicate"`
+	Failed       int `json:"failed"`
 }
 
 // llmDependencyResult matches the structured JSON output from the LLM.
@@ -456,14 +461,17 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Suggestions) == 0 {
-		respondJSONOK(w, AcceptDependenciesResponse{Created: 0, Skipped: 0})
+		respondJSONOK(w, AcceptDependenciesResponse{})
 		return
 	}
 
 	linkService := services.NewItemLinkService(h.db)
 	itemRepo := repository.NewItemRepository(h.db)
 	created := 0
-	skipped := 0
+	unauthorized := 0
+	missing := 0
+	duplicate := 0
+	failed := 0
 
 	// Resolve every referenced item's workspace in one query rather than two
 	// lookups per suggestion. Items that do not exist are absent from the map
@@ -482,24 +490,32 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 		// Verify user has edit permission on the source item's workspace
 		srcWorkspaceID, ok := workspaceByItem[s.SourceItemID]
 		if !ok {
-			skipped++
+			missing++
 			continue
 		}
 		canEdit, err := h.permService.HasWorkspacePermission(user.ID, srcWorkspaceID, models.PermissionItemEdit)
-		if err != nil || !canEdit {
-			skipped++
+		if err != nil {
+			failed++
+			continue
+		}
+		if !canEdit {
+			unauthorized++
 			continue
 		}
 
 		// Verify user has view permission on target item's workspace
 		tgtWorkspaceID, ok := workspaceByItem[s.TargetItemID]
 		if !ok {
-			skipped++
+			missing++
 			continue
 		}
 		canView, err := h.permService.HasWorkspacePermission(user.ID, tgtWorkspaceID, models.PermissionItemView)
-		if err != nil || !canView {
-			skipped++
+		if err != nil {
+			failed++
+			continue
+		}
+		if !canView {
+			unauthorized++
 			continue
 		}
 
@@ -512,17 +528,24 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 			CreatedBy:  &user.ID,
 		}, itemevents.User(user.ID, "agent"))
 		if err != nil {
-			skipped++
+			failed++
 			continue
 		}
 		if linkID == 0 {
-			skipped++ // duplicate
+			duplicate++
 		} else {
 			created++
 		}
 	}
 
-	respondJSONOK(w, AcceptDependenciesResponse{Created: created, Skipped: skipped})
+	respondJSONOK(w, AcceptDependenciesResponse{
+		Created:      created,
+		Skipped:      unauthorized + missing + duplicate + failed,
+		Unauthorized: unauthorized,
+		Missing:      missing,
+		Duplicate:    duplicate,
+		Failed:       failed,
+	})
 }
 
 // ChatMessage represents a single message in conversation history.

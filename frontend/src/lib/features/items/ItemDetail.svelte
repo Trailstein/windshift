@@ -977,7 +977,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       );
     }
 
-    if (canEdit && workspacePermissions.canDelete(itemWorkspaceId)) {
+    if (workspacePermissions.canDelete(itemWorkspaceId)) {
       items.push(
         {
           id: 'divider-1',

@@ -1032,7 +1032,7 @@ func (s *ItemApplicationService) DeleteInfo(userID, itemID int) (ItemDeleteInfo,
 	if err != nil {
 		return ItemDeleteInfo{}, err
 	}
-	if err := s.require(userID, item.WorkspaceID, models.PermissionItemEdit); err != nil {
+	if err := s.require(userID, item.WorkspaceID, models.PermissionItemDelete); err != nil {
 		return ItemDeleteInfo{}, err
 	}
 	// Cross-workspace children exist by design, so the descendant count must be

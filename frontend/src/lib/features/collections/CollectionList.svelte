@@ -22,6 +22,7 @@
   } from '../../utils/workItemListColumns.js';
   import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { collectionFieldLinks } from '../../stores/collectionFieldLinks.svelte.js';
   import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
   import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
@@ -433,7 +434,11 @@
   }
 
   let canCreateItem = $derived(
-    !workspaceId || workspacePermissions.canCreate(workspaceId)
+    workspaceId
+      ? workspacePermissions.canCreate(workspaceId)
+      : $workspacesStore.regularWorkspaces.some((workspace) =>
+          workspacePermissions.canCreate(workspace.id)
+        )
   );
 
   const deleteItem = createDeleteItemHandler({

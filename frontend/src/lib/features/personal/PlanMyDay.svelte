@@ -9,6 +9,7 @@
   import CheckCircle from '@lucide/svelte/icons/check-circle';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import { authStore } from '../../stores/auth.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { navigate } from '../../router.js';
   import PageHeader from '../../layout/PageHeader.svelte';
   import Card from '../../components/Card.svelte';
@@ -27,6 +28,11 @@
   let scheduleErrors = $state([]);
   let connections = $state([]);
   let selectedConnectionId = $state(null);
+  const schedulableActivities = $derived(
+    (plan?.activities ?? []).filter((activity) =>
+      workspacePermissions.canEdit(activity.workspace_id)
+    )
+  );
 
   onMount(async () => {
     try {
@@ -74,7 +80,11 @@
       String(today.getMonth() + 1).padStart(2, '0') + '-' +
       String(today.getDate()).padStart(2, '0');
 
-    const promises = plan.activities.map(async (activity) => {
+    if (schedulableActivities.length === 0) {
+      scheduling = false;
+      return;
+    }
+    const promises = schedulableActivities.map(async (activity) => {
       try {
         await fetchAPI(`/items/${activity.item_id}/schedule`, {
           method: 'POST',
@@ -190,6 +200,11 @@
       {/if}
 
       {#if plan.activities && plan.activities.length > 0}
+        {#if schedulableActivities.length < plan.activities.length}
+          <p class="text-sm text-ds-text-subtle" data-testid="plan-my-day-read-only-notice">
+            {plan.activities.length - schedulableActivities.length} item{plan.activities.length - schedulableActivities.length !== 1 ? 's' : ''} cannot be scheduled because you do not have edit permission in their workspace.
+          </p>
+        {/if}
         <div class="space-y-2">
           {#each plan.activities as activity, i}
             <Card variant="raised" padding="default">
@@ -228,21 +243,23 @@
 
         <!-- Action buttons -->
         <div class="flex items-center gap-3">
-          <Button
-            variant="primary"
-            onclick={addToCalendar}
-            loading={scheduling}
-            icon={CalendarPlus}
-            dataTestid="plan-my-day-add-calendar"
-            keyboardHint="A"
-            hotkeyConfig={{ key: 'a', guard: () => !scheduling && !!plan && !scheduled }}
-          >
-            {#if scheduling}
-              Adding to Calendar...
-            {:else}
-              Add to Calendar
-            {/if}
-          </Button>
+          {#if schedulableActivities.length > 0}
+            <Button
+              variant="primary"
+              onclick={addToCalendar}
+              loading={scheduling}
+              icon={CalendarPlus}
+              dataTestid="plan-my-day-add-calendar"
+              keyboardHint="A"
+              hotkeyConfig={{ key: 'a', guard: () => !scheduling && !!plan && !scheduled }}
+            >
+              {#if scheduling}
+                Adding to Calendar...
+              {:else}
+                Add to Calendar
+              {/if}
+            </Button>
+          {/if}
           <Button variant="secondary" onclick={generate} icon={RotateCcw}>
             Regenerate
           </Button>
@@ -266,7 +283,7 @@
           </div>
           <p class="text-sm" style="color: var(--ds-text);">
             {scheduleErrors.length > 0
-              ? `Scheduled ${plan.activities.length - scheduleErrors.length} of ${plan.activities.length} items`
+              ? `Scheduled ${schedulableActivities.length - scheduleErrors.length} of ${schedulableActivities.length} items`
               : 'All items have been added to your calendar'}
           </p>
           <div class="flex items-center gap-3">

@@ -4,6 +4,7 @@ import { items } from '../api/items.js';
 import { confirm } from '../composables/useConfirm.js';
 import { t } from '../stores/i18n.svelte.js';
 import { errorToast } from '../stores/toasts.svelte.js';
+import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
 
 /**
  * Decorate work items with the workspace display key and name for table
@@ -64,25 +65,33 @@ export function createItemActionsBuilder({
   deleteItem,
   viewTitleKey = 'items.viewItem',
 }) {
-  return (item) => [
-    {
-      id: 'view',
-      type: 'regular',
-      icon: Eye,
-      title: t(viewTitleKey),
-      onClick: () => viewItem(item),
-    },
-    { type: 'divider' },
-    {
-      id: 'delete',
-      type: 'regular',
-      icon: Trash2,
-      title: t('common.delete'),
-      color: 'var(--ds-text-danger)',
-      hoverClass: 'hover-danger',
-      onClick: () => deleteItem(item),
-    },
-  ];
+  return (item) => {
+    /** @type {any[]} */
+    const actions = [
+      {
+        id: 'view',
+        type: 'regular',
+        icon: Eye,
+        title: t(viewTitleKey),
+        onClick: () => viewItem(item),
+      },
+    ];
+    if (workspacePermissions.canDelete?.(item.workspace_id)) {
+      actions.push(
+        { type: 'divider' },
+        {
+          id: 'delete',
+          type: 'regular',
+          icon: Trash2,
+          title: t('common.delete'),
+          color: 'var(--ds-text-danger)',
+          hoverClass: 'hover-danger',
+          onClick: () => deleteItem(item),
+        }
+      );
+    }
+    return actions;
+  };
 }
 
 /**

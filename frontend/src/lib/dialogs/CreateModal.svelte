@@ -49,11 +49,43 @@
     'collection': FolderOpen
   };
 
+  let {
+    isOpen = $bindable(false),
+    lockedType = null,
+    initialType = 'work-item',
+    initialWorkspaceId = null,
+    initialParentContext = null,
+    skipNavigate = false,
+    onclose = null,
+    oncreated = null
+  } = $props();
+
+  const localMilestoneWorkspaceId = $derived(
+    initialWorkspaceId && workspacePermissions.canEdit(initialWorkspaceId) ? Number(initialWorkspaceId) : null
+  );
+
+  const canCreateWorkItem = $derived.by(() => {
+    if (typeof workspacePermissions.canCreate !== 'function') return true;
+    if (!$workspacesStore.loaded) return !$workspacesStore.loadError;
+    const personalId = $workspacesStore.personalWorkspace?.id;
+    if (
+      initialWorkspaceId != null &&
+      String(initialWorkspaceId) !== String(personalId ?? '') &&
+      workspacePermissions.canCreate(initialWorkspaceId)
+    ) {
+      return true;
+    }
+    return $workspacesStore.regularWorkspaces.some((workspace) =>
+      workspacePermissions.canCreate(workspace.id)
+    );
+  });
+
   // Type options - reactive for i18n
   const typeOptions = $derived.by(() => {
-    const options = [
-      { value: 'work-item', label: t('createModal.workItem'), icon: FileText }
-    ];
+    const options = [];
+    if (canCreateWorkItem) {
+      options.push({ value: 'work-item', label: t('createModal.workItem'), icon: FileText });
+    }
 
     if (localMilestoneWorkspaceId || $permissionStore.userPermissionKeys?.has('milestone.create') || $isSystemAdmin) {
       options.push({ value: 'milestone', label: t('createModal.milestone'), icon: Target });
@@ -78,22 +110,14 @@
 
   const submitShortcut = getShortcut('modal', 'submit');
 
-  let {
-    isOpen = $bindable(false),
-    lockedType = null,
-    initialType = 'work-item',
-    initialWorkspaceId = null,
-    initialParentContext = null,
-    skipNavigate = false,
-    onclose = null,
-    oncreated = null
-  } = $props();
+  function resolveAllowedType(candidate, options) {
+    return options.some((option) => option.value === candidate)
+      ? candidate
+      : (options[0]?.value ?? null);
+  }
 
-  const localMilestoneWorkspaceId = $derived(
-    initialWorkspaceId && workspacePermissions.canEdit(initialWorkspaceId) ? Number(initialWorkspaceId) : null
-  );
   // svelte-ignore state_referenced_locally
-  let selectedType = $state(lockedType || initialType);
+  let selectedType = $state(resolveAllowedType(lockedType || initialType, typeOptions));
   const typeAllowed = $derived(typeOptions.some(option => option.value === selectedType));
 
   // Set once item creation commits so a failed post-create step can be retried
@@ -596,10 +620,11 @@
     }
   });
 
-  // Sync selectedType when the opening type changes (e.g. before modal opens).
-  // A locked type always wins so the pinned surface cannot drift.
   $effect(() => {
-    selectedType = lockedType || initialType;
+    const requested = lockedType || initialType;
+    untrack(() => {
+      selectedType = resolveAllowedType(requested, typeOptions);
+    });
   });
 
   // Apply opening context without overwriting later workspace selections.
@@ -624,7 +649,9 @@
   });
 
   $effect(() => {
-    if (isOpen && !typeAllowed) selectedType = 'work-item';
+    if (isOpen && !typeAllowed) {
+      selectedType = resolveAllowedType(selectedType, typeOptions);
+    }
   });
 
   // Event handlers for global events

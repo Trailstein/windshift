@@ -17,6 +17,7 @@
   import { exportTasksToICS } from '../../utils/icsExport.js';
   import { authStore } from '../../stores/auth.svelte.js';
   import { workspacesStore } from '../../stores/workspaces.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { getStatusStyleFromStatuses } from '../../utils/statusColors.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { getAppLocale } from '../../stores/appLocale.svelte.js';
@@ -153,7 +154,7 @@
         assignee_id: user.id,
         limit: 50
       });
-      const assignedItems = assignedResponse.data ?? [];
+      const assignedItems = (assignedResponse.data ?? []).filter(canScheduleItem);
 
       // 2. Items from personal workspace (regardless of assignee)
       let personalItems = [];
@@ -162,7 +163,7 @@
           workspace_id: workspace.id,
           limit: 50
         });
-        personalItems = personalResponse.data ?? [];
+        personalItems = (personalResponse.data ?? []).filter(canScheduleItem);
       }
 
       // Merge and deduplicate by item ID
@@ -180,6 +181,10 @@
       assignedWorkItems = [];
       availableStatuses = [];
     }
+  }
+
+  function canScheduleItem(item) {
+    return item?.workspace_id != null && workspacePermissions.canEdit(item.workspace_id);
   }
 
   // Check if item is from personal workspace (should be checkbox).
@@ -411,7 +416,7 @@
       // Find the work item before removing it
       const workItem = workItems[dateKey].find(w => w.id === itemId);
 
-      if (workItem && workItem.type === 'work-item') {
+      if (workItem && workItem.type === 'work-item' && canScheduleItem(workItem)) {
         try {
           // Unschedule item via API
           await unscheduleItemFromCalendar(itemId);
@@ -752,8 +757,13 @@
                 style="background-color: var(--ds-surface); border-color: var(--ds-border);"
                 role="button"
                 tabindex="0"
-                draggable="true"
+                data-testid={`calendar-sidebar-item-${item.id}`}
+                draggable={canScheduleItem(item)}
                 ondragstart={(e) => {
+                  if (!canScheduleItem(item)) {
+                    e.preventDefault();
+                    return;
+                  }
                   e.dataTransfer.setData('text/plain', JSON.stringify({
                     id: item.id,
                     title: item.title,
@@ -891,6 +901,7 @@
             <div class="flex gap-3 items-center">
               <button
                 onclick={() => showTasksSidebar = true}
+                data-testid="calendar-toggle-tasks"
                 class="px-4 py-2 border rounded transition-colors text-sm flex items-center gap-2"
                 style="background-color: var(--ds-surface-raised); color: var(--ds-text); border-color: var(--ds-border);"
               >
@@ -976,7 +987,7 @@
                   try {
                     const itemData = JSON.parse(e.dataTransfer.getData('text/plain'));
 
-                    if (itemData.type === 'work-item') {
+                    if (itemData.type === 'work-item' && workspacePermissions.canEdit(itemData.workspace_id)) {
                       const isSameDay = itemData.sourceDateKey === day.dateKey;
 
                       if (isSameDay) {
@@ -1042,13 +1053,17 @@
                       <!-- Time-positioned item -->
                       <!-- svelte-ignore a11y_no_static_element_interactions -->
                       <div
-                        class="absolute left-1 right-1 rounded group/item cursor-grab calendar-time-item"
+                        class="absolute left-1 right-1 rounded group/item calendar-time-item {canScheduleItem(workItem) ? 'cursor-grab' : ''}"
                         style="top: {top}px; height: {height}px;"
                         class:calendar-item-personal={workItem.is_personal}
                         class:calendar-item-work={!workItem.is_personal}
                         data-testid={`calendar-scheduled-item-${workItem.id}`}
-                        draggable="true"
+                        draggable={canScheduleItem(workItem)}
                         ondragstart={(e) => {
+                          if (!canScheduleItem(workItem)) {
+                            e.preventDefault();
+                            return;
+                          }
                           isDragging = true;
                           e.dataTransfer.setData('text/plain', JSON.stringify({
                             ...workItem,
@@ -1057,15 +1072,16 @@
                         }}
                         ondragend={() => { isDragging = false; lastDragOrResizeEnd = Date.now(); }}
                       >
-                        <!-- Top resize handle -->
-                        <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div
-                          class="resize-handle resize-handle-top"
-                          onmousedown={(e) => { e.stopPropagation(); e.preventDefault(); startResize(e, workItem, day.dateKey, 'top'); }}
-                        >
-                          <div class="resize-handle-cap resize-handle-cap-left"></div>
-                          <div class="resize-handle-cap resize-handle-cap-right"></div>
-                        </div>
+                        {#if canScheduleItem(workItem)}
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <div
+                            class="resize-handle resize-handle-top"
+                            onmousedown={(e) => { e.stopPropagation(); e.preventDefault(); startResize(e, workItem, day.dateKey, 'top'); }}
+                          >
+                            <div class="resize-handle-cap resize-handle-cap-left"></div>
+                            <div class="resize-handle-cap resize-handle-cap-right"></div>
+                          </div>
+                        {/if}
 
                         <!-- Content -->
                         <div class="p-2 h-full overflow-hidden">
@@ -1096,34 +1112,43 @@
                                 {workItem.workspace_key || 'WORK'}-{workItem.id}
                               </button>
                             </div>
-                            <button
-                              onclick={(e) => { e.stopPropagation(); removeWorkItem(day.dateKey, workItem.id); }}
-                              class="opacity-0 group-hover/item:opacity-100 text-xs"
-                              style="color: var(--ds-text-subtlest);"
-                            >×</button>
+                            {#if canScheduleItem(workItem)}
+                              <button
+                                onclick={(e) => { e.stopPropagation(); removeWorkItem(day.dateKey, workItem.id); }}
+                                data-testid={`calendar-unschedule-${workItem.id}`}
+                                aria-label={t('common.delete')}
+                                class="opacity-0 group-hover/item:opacity-100 text-xs"
+                                style="color: var(--ds-text-subtlest);"
+                              >×</button>
+                            {/if}
                           </div>
                         </div>
 
-                        <!-- Bottom resize handle -->
-                        <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div
-                          class="resize-handle resize-handle-bottom"
-                          onmousedown={(e) => { e.stopPropagation(); e.preventDefault(); startResize(e, workItem, day.dateKey, 'bottom'); }}
-                        >
-                          <div class="resize-handle-cap resize-handle-cap-left"></div>
-                          <div class="resize-handle-cap resize-handle-cap-right"></div>
-                        </div>
+                        {#if canScheduleItem(workItem)}
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <div
+                            class="resize-handle resize-handle-bottom"
+                            onmousedown={(e) => { e.stopPropagation(); e.preventDefault(); startResize(e, workItem, day.dateKey, 'bottom'); }}
+                          >
+                            <div class="resize-handle-cap resize-handle-cap-left"></div>
+                            <div class="resize-handle-cap resize-handle-cap-right"></div>
+                          </div>
+                        {/if}
                       </div>
                     {:else}
                       <!-- Unscheduled item (no time) - show at top -->
                       <!-- svelte-ignore a11y_no_static_element_interactions -->
                       <div
-                        class="mx-1 mt-1 rounded p-2 group/item cursor-grab"
+                        class="mx-1 mt-1 rounded p-2 group/item {canScheduleItem(workItem) ? 'cursor-grab' : ''}"
                         class:calendar-item-personal={workItem.is_personal}
                         class:calendar-item-work={!workItem.is_personal}
                         data-testid={`calendar-scheduled-item-${workItem.id}`}
-                        draggable="true"
+                        draggable={canScheduleItem(workItem)}
                         ondragstart={(e) => {
+                          if (!canScheduleItem(workItem)) {
+                            e.preventDefault();
+                            return;
+                          }
                           isDragging = true;
                           e.dataTransfer.setData('text/plain', JSON.stringify({
                             ...workItem,
@@ -1141,11 +1166,15 @@
                             >
                               {workItem.title}
                             </button>
-                            <button
-                              onclick={(e) => { e.stopPropagation(); removeWorkItem(day.dateKey, workItem.id); }}
-                              class="opacity-0 group-hover/item:opacity-100 text-xs"
-                              style="color: var(--ds-text-subtlest);"
-                            >×</button>
+                            {#if canScheduleItem(workItem)}
+                              <button
+                                onclick={(e) => { e.stopPropagation(); removeWorkItem(day.dateKey, workItem.id); }}
+                                data-testid={`calendar-unschedule-${workItem.id}`}
+                                aria-label={t('common.delete')}
+                                class="opacity-0 group-hover/item:opacity-100 text-xs"
+                                style="color: var(--ds-text-subtlest);"
+                              >×</button>
+                            {/if}
                           </div>
                           {#if workItem.dueDate}
                             {@const dueDate = dateOnlyKey(workItem.dueDate)}

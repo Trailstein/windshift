@@ -23,6 +23,13 @@ export function createProvider(ctx) {
     ctx.isSystemAdmin || ctx.permissions?.userPermissionKeys?.has(permission);
   const canCreateMilestone =
     (workspaceId && workspacePermissions.canEdit(workspaceId)) || allowed('milestone.create');
+  const regularWorkspaces = [
+    ...(ctx.workspace && !ctx.workspace.is_personal ? [ctx.workspace] : []),
+    ...(ctx.workspaces || []).filter((workspace) => workspace && !workspace.is_personal),
+  ];
+  const canCreateWorkItem = regularWorkspaces.some((workspace) =>
+    workspacePermissions.canCreate?.(workspace.id)
+  );
 
   const make = (id, createType, labelKey, descriptionKey, keywords) =>
     createCommand({
@@ -35,13 +42,14 @@ export function createProvider(ctx) {
     });
 
   return [
-    make(
-      'create-work-item',
-      'work-item',
-      'commandPalette.commands.createWorkItem.label',
-      'commandPalette.commands.createWorkItem.description',
-      ['create', 'new', 'work', 'item', 'task', 'issue']
-    ),
+    canCreateWorkItem &&
+      make(
+        'create-work-item',
+        'work-item',
+        'commandPalette.commands.createWorkItem.label',
+        'commandPalette.commands.createWorkItem.description',
+        ['create', 'new', 'work', 'item', 'task', 'issue']
+      ),
     allowed('workspace.create') &&
       make(
         'create-workspace',

@@ -22,6 +22,7 @@
   import Lozenge from '../../components/Lozenge.svelte';
   import ItemKey from '../../components/ItemKey.svelte';
   import { successToast, errorToast } from '../../stores/toasts.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import ItemPicker from '../../pickers/ItemPicker.svelte';
   import DescriptionText from '../../components/DescriptionText.svelte';
   import { buildIterationPickerConfig } from './iterationPickerUtils.js';
@@ -58,10 +59,23 @@
     }
   });
 
-  // Auto-select all suggestions when result changes
+  function canAcceptSuggestion(suggestion) {
+    return (
+      workspacePermissions.canEdit(suggestion.source_workspace_id) &&
+      workspacePermissions.canView(suggestion.target_workspace_id)
+    );
+  }
+
+  const acceptableIndexes = $derived(
+    (result?.suggestions ?? [])
+      .map((suggestion, index) => (canAcceptSuggestion(suggestion) ? index : -1))
+      .filter((index) => index >= 0)
+  );
+  const hasAcceptableSuggestions = $derived(acceptableIndexes.length > 0);
+
   $effect(() => {
     if (result?.suggestions?.length > 0) {
-      selected = new Set(result.suggestions.map((_, i) => i));
+      selected = new Set(acceptableIndexes);
     }
   });
 
@@ -88,7 +102,7 @@
   }
 
   async function handleAccept() {
-    if (selected.size === 0) return;
+    if (selected.size === 0 || !hasAcceptableSuggestions) return;
     accepting = true;
 
     const payload = result.suggestions
@@ -112,6 +126,7 @@
   }
 
   function toggleItem(index) {
+    if (!result?.suggestions?.[index] || !canAcceptSuggestion(result.suggestions[index])) return;
     const next = new Set(selected);
     if (next.has(index)) {
       next.delete(index);
@@ -122,12 +137,20 @@
   }
 
   function toggleAll() {
-    if (!result?.suggestions) return;
-    if (selected.size === result.suggestions.length) {
-      selected = new Set();
-    } else {
-      selected = new Set(result.suggestions.map((_, i) => i));
-    }
+    if (!result?.suggestions || !hasAcceptableSuggestions) return;
+    const allSelected = acceptableIndexes.every((index) => selected.has(index));
+    selected = allSelected ? new Set() : new Set(acceptableIndexes);
+  }
+
+  function describeSkipped(response) {
+    if (!response) return '';
+    const parts = [];
+    if (response.unauthorized > 0) parts.push(`${response.unauthorized} not permitted`);
+    if (response.missing > 0) parts.push(`${response.missing} missing`);
+    if (response.duplicate > 0) parts.push(`${response.duplicate} already existed`);
+    if (response.failed > 0) parts.push(`${response.failed} failed`);
+    if (parts.length === 0 && response.skipped > 0) parts.push(`${response.skipped} skipped`);
+    return parts.join(', ');
   }
 
   const relationshipColors = {
@@ -143,7 +166,7 @@
   };
 
   let allSelected = $derived(
-    result?.suggestions?.length > 0 && selected.size === result.suggestions.length
+    acceptableIndexes.length > 0 && acceptableIndexes.every((index) => selected.has(index))
   );
 
   // Iterations available for comparison (exclude current)
@@ -248,8 +271,8 @@
           </div>
           <p class="text-sm" style="color: var(--ds-text);">
             Created {acceptResult?.created || 0} dependency link{acceptResult?.created !== 1 ? 's' : ''}
-            {#if acceptResult?.skipped > 0}
-              <span style="color: var(--ds-text-subtle);"> ({acceptResult.skipped} already existed)</span>
+            {#if describeSkipped(acceptResult)}
+              <span style="color: var(--ds-text-subtle);"> ({describeSkipped(acceptResult)})</span>
             {/if}
           </p>
           <div class="flex items-center gap-3">
@@ -284,30 +307,35 @@
 
       {#if result.suggestions && result.suggestions.length > 0}
         <!-- Select all bar -->
-        <div class="flex items-center gap-2 pb-2 border-b" style="border-color: var(--ds-border);">
-          <button
-            class="inline-flex items-center gap-2 text-xs transition-colors"
-            style="color: var(--ds-text-subtle);"
-            onclick={toggleAll}
-          >
-            {#if allSelected}
-              <IconSquareCheck class="w-4 h-4" style="color: var(--ds-interactive);" />
-            {:else}
-              <IconSquare class="w-4 h-4" />
-            {/if}
-            {allSelected ? 'Deselect all' : 'Select all'}
-          </button>
-          <span class="text-xs" style="color: var(--ds-text-subtle);">
-            ({selected.size} of {result.suggestions.length} selected)
-          </span>
-        </div>
+        {#if hasAcceptableSuggestions}
+          <div class="flex items-center gap-2 pb-2 border-b" style="border-color: var(--ds-border);">
+            <button
+              class="inline-flex items-center gap-2 text-xs transition-colors"
+              style="color: var(--ds-text-subtle);"
+              onclick={toggleAll}
+            >
+              {#if allSelected}
+                <IconSquareCheck class="w-4 h-4" style="color: var(--ds-interactive);" />
+              {:else}
+                <IconSquare class="w-4 h-4" />
+              {/if}
+              {allSelected ? 'Deselect all' : 'Select all'}
+            </button>
+            <span class="text-xs" style="color: var(--ds-text-subtle);">
+              ({selected.size} of {acceptableIndexes.length} selected)
+            </span>
+          </div>
+        {/if}
 
         <!-- Suggestion cards -->
         <div class="space-y-2">
           {#each result.suggestions as suggestion, i}
+            {@const acceptable = canAcceptSuggestion(suggestion)}
             <button
-              class="w-full text-left p-4 rounded-lg border transition-colors"
+              class="w-full text-left p-4 rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-60"
               style="border-color: {selected.has(i) ? 'var(--ds-interactive)' : 'var(--ds-border)'}; background-color: {selected.has(i) ? 'var(--ds-surface-selected)' : 'var(--ds-surface-raised)'};"
+              disabled={!acceptable}
+              data-testid={`dependency-suggestion-${i}`}
               onclick={() => toggleItem(i)}
             >
               <div class="flex items-start gap-3">
@@ -361,6 +389,11 @@
                       {suggestion.reason}
                     </DescriptionText>
                   {/if}
+                  {#if !acceptable}
+                    <p class="text-xs text-ds-text-subtle">
+                      You do not have permission to create this dependency link.
+                    </p>
+                  {/if}
                 </div>
               </div>
             </button>
@@ -369,9 +402,15 @@
 
         <!-- Action bar -->
         <div class="flex items-center gap-3">
-          <Button variant="primary" onclick={handleAccept} disabled={selected.size === 0} loading={accepting}>
-            Accept Selected ({selected.size})
-          </Button>
+          {#if hasAcceptableSuggestions}
+            <Button variant="primary" onclick={handleAccept} disabled={selected.size === 0} loading={accepting}>
+              Accept Selected ({selected.size})
+            </Button>
+          {:else}
+            <p class="text-sm text-ds-text-subtle" data-testid="dependency-accept-unavailable">
+              You need edit permission on the source workspace to accept dependency links.
+            </p>
+          {/if}
           <Button variant="secondary" onclick={analyze} icon={IconRotate}>
             Re-analyze
           </Button>
