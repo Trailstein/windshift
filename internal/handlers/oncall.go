@@ -168,11 +168,7 @@ func (h *OnCallHandler) resolveLayerForSchedule(w http.ResponseWriter, r *http.R
 
 	layer, err := h.onCallRepo.GetLayerByID(layerID)
 	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			respondNotFound(w, r, "Layer")
-			return 0, false
-		}
-		respondInternalError(w, r, err)
+		respondLayerError(w, r, err)
 		return 0, false
 	}
 
@@ -182,6 +178,14 @@ func (h *OnCallHandler) resolveLayerForSchedule(w http.ResponseWriter, r *http.R
 	}
 
 	return layerID, true
+}
+
+func respondLayerError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, repository.ErrNotFound) {
+		respondNotFound(w, r, "Layer")
+		return
+	}
+	respondInternalError(w, r, err)
 }
 
 // resolvePolicy loads and authorizes management of an escalation policy.
@@ -471,8 +475,8 @@ func (h *OnCallHandler) UpdateLayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.onCallRepo.UpdateLayer(layerID, req.Name, req.Priority, strings.TrimSpace(req.RotationType), req.RotationIntervalDays, req.HandoffTime, req.StartDate, req.EndDate); err != nil {
-		respondInternalError(w, r, err)
+	if err := h.onCallRepo.UpdateLayer(schedule.ID, layerID, req.Name, req.Priority, strings.TrimSpace(req.RotationType), req.RotationIntervalDays, req.HandoffTime, req.StartDate, req.EndDate); err != nil {
+		respondLayerError(w, r, err)
 		return
 	}
 	h.auditMutation(r, logger.ActionOnCallLayerUpdate, logger.ResourceOnCallLayer, &layerID, req.Name, map[string]any{"schedule_id": schedule.ID})
@@ -492,8 +496,8 @@ func (h *OnCallHandler) DeleteLayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.onCallRepo.DeleteLayer(layerID); err != nil {
-		respondInternalError(w, r, err)
+	if err := h.onCallRepo.DeleteLayer(schedule.ID, layerID); err != nil {
+		respondLayerError(w, r, err)
 		return
 	}
 	h.auditMutation(r, logger.ActionOnCallLayerDelete, logger.ResourceOnCallLayer, &layerID, "", map[string]any{"schedule_id": schedule.ID})
@@ -528,8 +532,8 @@ func (h *OnCallHandler) SetLayerMembers(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := h.onCallRepo.SetLayerMembers(layerID, req.UserIDs); err != nil {
-		respondInternalError(w, r, err)
+	if err := h.onCallRepo.SetLayerMembers(schedule.ID, layerID, req.UserIDs); err != nil {
+		respondLayerError(w, r, err)
 		return
 	}
 

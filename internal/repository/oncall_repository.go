@@ -509,20 +509,26 @@ func (r *OnCallRepository) AddLayer(scheduleID int, name string, priority int, r
 	return int(id), nil
 }
 
-func (r *OnCallRepository) UpdateLayer(id int, name string, priority int, rotationType string, intervalDays int, handoffTime, startDate string, endDate *string) error {
+func (r *OnCallRepository) UpdateLayer(scheduleID, id int, name string, priority int, rotationType string, intervalDays int, handoffTime, startDate string, endDate *string) error {
 	now := time.Now()
-	_, err := r.db.ExecWrite(`
+	result, err := r.db.ExecWrite(`
 		UPDATE on_call_schedule_layers
 		SET name = ?, priority = ?, rotation_type = ?, rotation_interval_days = ?,
 			handoff_time = ?, start_date = ?, end_date = ?, updated_at = ?
-		WHERE id = ?
-	`, name, priority, rotationType, intervalDays, handoffTime, startDate, endDate, now, id)
-	return err
+		WHERE schedule_id = ? AND id = ?
+	`, name, priority, rotationType, intervalDays, handoffTime, startDate, endDate, now, scheduleID, id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(result)
 }
 
-func (r *OnCallRepository) DeleteLayer(id int) error {
-	_, err := r.db.ExecWrite("DELETE FROM on_call_schedule_layers WHERE id = ?", id)
-	return err
+func (r *OnCallRepository) DeleteLayer(scheduleID, id int) error {
+	result, err := r.db.ExecWrite("DELETE FROM on_call_schedule_layers WHERE schedule_id = ? AND id = ?", scheduleID, id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(result)
 }
 
 // Layer Members
@@ -559,25 +565,33 @@ func (r *OnCallRepository) GetLayerMembers(layerID int) ([]models.OnCallSchedule
 	return members, nil
 }
 
-func (r *OnCallRepository) SetLayerMembers(layerID int, userIDs []int) error {
-	// Delete existing members
-	if _, err := r.db.ExecWrite("DELETE FROM on_call_schedule_layer_members WHERE layer_id = ?", layerID); err != nil {
-		return err
-	}
-
-	// Insert new members in order
-	now := time.Now()
-	for i, userID := range userIDs {
-		_, err := r.db.ExecWrite(`
-			INSERT INTO on_call_schedule_layer_members (layer_id, user_id, position, created_at)
-			VALUES (?, ?, ?, ?)
-		`, layerID, userID, i+1, now)
+// SetLayerMembers locks the schedule's layer before replacing its roster in order.
+func (r *OnCallRepository) SetLayerMembers(scheduleID, layerID int, userIDs []int) error {
+	return database.WithTx(r.db, func(tx database.Tx) error {
+		now := time.Now()
+		result, err := tx.Exec(`
+			UPDATE on_call_schedule_layers SET updated_at = ? WHERE schedule_id = ? AND id = ?
+		`, now, scheduleID, layerID)
 		if err != nil {
-			return fmt.Errorf("failed to add member %d to layer: %w", userID, err)
+			return err
 		}
-	}
-
-	return nil
+		if err := requireAffected(result); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM on_call_schedule_layer_members WHERE layer_id = ?", layerID); err != nil {
+			return err
+		}
+		for i, userID := range userIDs {
+			_, err := tx.Exec(`
+				INSERT INTO on_call_schedule_layer_members (layer_id, user_id, position, created_at)
+				VALUES (?, ?, ?, ?)
+			`, layerID, userID, i+1, now)
+			if err != nil {
+				return fmt.Errorf("failed to add member %d to layer: %w", userID, err)
+			}
+		}
+		return nil
+	})
 }
 
 // Overrides
