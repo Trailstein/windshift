@@ -145,8 +145,7 @@
   function describeSkipped(response) {
     if (!response) return '';
     const parts = [];
-    if (response.unauthorized > 0) parts.push(`${response.unauthorized} not permitted`);
-    if (response.missing > 0) parts.push(`${response.missing} missing`);
+    if (response.unavailable > 0) parts.push(`${response.unavailable} not permitted or unavailable`);
     if (response.duplicate > 0) parts.push(`${response.duplicate} already existed`);
     if (response.failed > 0) parts.push(`${response.failed} failed`);
     if (parts.length === 0 && response.skipped > 0) parts.push(`${response.skipped} skipped`);

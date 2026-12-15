@@ -74,12 +74,11 @@ type AcceptSuggestion struct {
 // AcceptDependenciesResponse is the response for accepting dependency suggestions.
 // Skipped is the total of the reason-specific counters.
 type AcceptDependenciesResponse struct {
-	Created      int `json:"created"`
-	Skipped      int `json:"skipped"`
-	Unauthorized int `json:"unauthorized"`
-	Missing      int `json:"missing"`
-	Duplicate    int `json:"duplicate"`
-	Failed       int `json:"failed"`
+	Created     int `json:"created"`
+	Skipped     int `json:"skipped"`
+	Unavailable int `json:"unavailable"`
+	Duplicate   int `json:"duplicate"`
+	Failed      int `json:"failed"`
 }
 
 // llmDependencyResult matches the structured JSON output from the LLM.
@@ -468,8 +467,7 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 	linkService := services.NewItemLinkService(h.db)
 	itemRepo := repository.NewItemRepository(h.db)
 	created := 0
-	unauthorized := 0
-	missing := 0
+	unavailable := 0
 	duplicate := 0
 	failed := 0
 
@@ -490,7 +488,7 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 		// Verify user has edit permission on the source item's workspace
 		srcWorkspaceID, ok := workspaceByItem[s.SourceItemID]
 		if !ok {
-			missing++
+			unavailable++
 			continue
 		}
 		canEdit, err := h.permService.HasWorkspacePermission(user.ID, srcWorkspaceID, models.PermissionItemEdit)
@@ -499,14 +497,14 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !canEdit {
-			unauthorized++
+			unavailable++
 			continue
 		}
 
 		// Verify user has view permission on target item's workspace
 		tgtWorkspaceID, ok := workspaceByItem[s.TargetItemID]
 		if !ok {
-			missing++
+			unavailable++
 			continue
 		}
 		canView, err := h.permService.HasWorkspacePermission(user.ID, tgtWorkspaceID, models.PermissionItemView)
@@ -515,7 +513,7 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !canView {
-			unauthorized++
+			unavailable++
 			continue
 		}
 
@@ -539,12 +537,11 @@ func (h *AIHandler) AcceptDependencies(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSONOK(w, AcceptDependenciesResponse{
-		Created:      created,
-		Skipped:      unauthorized + missing + duplicate + failed,
-		Unauthorized: unauthorized,
-		Missing:      missing,
-		Duplicate:    duplicate,
-		Failed:       failed,
+		Created:     created,
+		Skipped:     unavailable + duplicate + failed,
+		Unavailable: unavailable,
+		Duplicate:   duplicate,
+		Failed:      failed,
 	})
 }
 

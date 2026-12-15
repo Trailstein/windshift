@@ -1,7 +1,10 @@
 function hasRequirementsAccess(workspaceId, viewSettingsStore, workspacePermissions) {
   return (
     viewSettingsStore.requirementsEnabled(workspaceId) &&
-    workspacePermissions.hasPermission(workspaceId, 'page.view')
+    (workspacePermissions.isSystemAdmin ||
+      workspacePermissions.hasPermission(workspaceId, 'page.view') ||
+      workspacePermissions.hasPermission(workspaceId, 'page.admin') ||
+      workspacePermissions.hasPermission(workspaceId, 'workspace.admin'))
   );
 }
 
@@ -31,15 +34,32 @@ export function canOpenMobileRequirements(
   );
 }
 
-export function canCreateMobileWorkItem(regularWorkspaces, workspacePermissions) {
+export function canCreateMobileWorkItem(
+  regularWorkspaces,
+  workspacePermissions,
+  personalWorkspaceId = null
+) {
+  if (typeof workspacePermissions.canCreateAnywhere === 'function') {
+    return workspacePermissions.canCreateAnywhere({
+      workspaces: regularWorkspaces,
+      excludeWorkspaceIds: [personalWorkspaceId],
+    });
+  }
   return (regularWorkspaces ?? []).some((workspace) =>
     workspacePermissions.canCreate(workspace.id)
   );
 }
 
-export function mobileCreateFabVisible(view, isTabView, regularWorkspaces, workspacePermissions) {
+export function mobileCreateFabVisible(
+  view,
+  isTabView,
+  regularWorkspaces,
+  workspacePermissions,
+  personalWorkspaceId = null
+) {
   return (
     isTabView &&
-    (view === 'mobile-personal' || canCreateMobileWorkItem(regularWorkspaces, workspacePermissions))
+    (view === 'mobile-personal' ||
+      canCreateMobileWorkItem(regularWorkspaces, workspacePermissions, personalWorkspaceId))
   );
 }

@@ -33,6 +33,9 @@
       workspacePermissions.canEdit(activity.workspace_id)
     )
   );
+  const skippedActivityCount = $derived(
+    (plan?.activities?.length ?? 0) - schedulableActivities.length
+  );
 
   onMount(async () => {
     try {
@@ -282,9 +285,13 @@
             <CheckCircle size={28} style="color: var(--ds-icon-success);" />
           </div>
           <p class="text-sm" style="color: var(--ds-text);">
-            {scheduleErrors.length > 0
-              ? `Scheduled ${schedulableActivities.length - scheduleErrors.length} of ${schedulableActivities.length} items`
-              : 'All items have been added to your calendar'}
+            {#if scheduleErrors.length > 0}
+              Scheduled {schedulableActivities.length - scheduleErrors.length} of {schedulableActivities.length} items{skippedActivityCount > 0 ? `; ${skippedActivityCount} skipped` : ''}
+            {:else if skippedActivityCount > 0}
+              Scheduled {schedulableActivities.length} item{schedulableActivities.length !== 1 ? 's' : ''}; {skippedActivityCount} skipped
+            {:else}
+              All items have been added to your calendar
+            {/if}
           </p>
           <div class="flex items-center gap-3">
             <Button

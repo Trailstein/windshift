@@ -27,9 +27,19 @@ export function createProvider(ctx) {
     ...(ctx.workspace && !ctx.workspace.is_personal ? [ctx.workspace] : []),
     ...(ctx.workspaces || []).filter((workspace) => workspace && !workspace.is_personal),
   ];
-  const canCreateWorkItem = regularWorkspaces.some((workspace) =>
-    workspacePermissions.canCreate?.(workspace.id)
-  );
+  const personalWorkspaceIds = [
+    ...(ctx.workspace?.is_personal ? [ctx.workspace.id] : []),
+    ...(ctx.workspaces || [])
+      .filter((workspace) => workspace?.is_personal)
+      .map((workspace) => workspace.id),
+  ];
+  const canCreateWorkItem =
+    typeof workspacePermissions.canCreateAnywhere === 'function'
+      ? workspacePermissions.canCreateAnywhere({
+          workspaces: regularWorkspaces,
+          excludeWorkspaceIds: personalWorkspaceIds,
+        })
+      : regularWorkspaces.some((workspace) => workspacePermissions.canCreate?.(workspace.id));
 
   const make = (id, createType, labelKey, descriptionKey, keywords) =>
     createCommand({

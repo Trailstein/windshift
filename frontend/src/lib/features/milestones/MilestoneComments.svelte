@@ -66,10 +66,14 @@
 		error = '';
 		try {
 			const response = await milestonesApi.getComments(milestoneId, { limit: COMMENT_PAGE_SIZE });
-			comments = response?.comments || [];
+			const loaded = response?.comments || [];
+			const loadedIds = new Set(loaded.map((comment) => comment.id));
+			const localOnly = comments.filter((comment) => !loadedIds.has(comment.id));
+			comments = [...loaded, ...localOnly];
 			hasMore = Boolean(response?.has_more);
 			olderCursor = response?.next_cursor || '';
-			totalCount = Number.isInteger(response?.total) ? response.total : comments.length;
+			const loadedTotal = Number.isInteger(response?.total) ? response.total : loaded.length;
+			totalCount = loadedTotal + localOnly.length;
 		} catch (err) {
 			console.error('Failed to load milestone comments:', err);
 			error = t('comments.failedToLoad');

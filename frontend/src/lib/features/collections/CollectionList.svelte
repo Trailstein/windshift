@@ -433,13 +433,17 @@
     );
   }
 
-  let canCreateItem = $derived(
-    workspaceId
-      ? workspacePermissions.canCreate(workspaceId)
-      : $workspacesStore.regularWorkspaces.some((workspace) =>
-          workspacePermissions.canCreate(workspace.id)
-        )
-  );
+  let canCreateItem = $derived.by(() => {
+    if (workspaceId) return workspacePermissions.canCreate(workspaceId);
+    const workspaces = $workspacesStore.regularWorkspaces;
+    if (typeof workspacePermissions.canCreateAnywhere === 'function') {
+      return workspacePermissions.canCreateAnywhere({
+        workspaces,
+        excludeWorkspaceIds: [$workspacesStore.personalWorkspace?.id],
+      });
+    }
+    return workspaces.some((workspace) => workspacePermissions.canCreate(workspace.id));
+  });
 
   const deleteItem = createDeleteItemHandler({
     confirmMessage: (item) => t('collections.confirmDeleteItem', { title: item.title }),

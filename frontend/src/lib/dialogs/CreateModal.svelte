@@ -66,7 +66,7 @@
 
   const canCreateWorkItem = $derived.by(() => {
     if (typeof workspacePermissions.canCreate !== 'function') return true;
-    if (!$workspacesStore.loaded) return !$workspacesStore.loadError;
+    if (workspacePermissions.loading) return true;
     const personalId = $workspacesStore.personalWorkspace?.id;
     if (
       initialWorkspaceId != null &&
@@ -75,6 +75,13 @@
     ) {
       return true;
     }
+    if (typeof workspacePermissions.canCreateAnywhere === 'function') {
+      return workspacePermissions.canCreateAnywhere({
+        workspaces: $workspacesStore.regularWorkspaces,
+        excludeWorkspaceIds: [personalId],
+      });
+    }
+    if (!$workspacesStore.loaded) return !$workspacesStore.loadError;
     return $workspacesStore.regularWorkspaces.some((workspace) =>
       workspacePermissions.canCreate(workspace.id)
     );
@@ -117,7 +124,7 @@
   }
 
   // svelte-ignore state_referenced_locally
-  let selectedType = $state(resolveAllowedType(lockedType || initialType, typeOptions));
+  let selectedType = $state(lockedType || resolveAllowedType(initialType, typeOptions));
   const typeAllowed = $derived(typeOptions.some(option => option.value === selectedType));
 
   // Set once item creation commits so a failed post-create step can be retried
@@ -310,7 +317,7 @@
 
   function close() {
     isOpen = false;
-    selectedType = lockedType || initialType;
+    selectedType = lockedType || resolveAllowedType(initialType, typeOptions);
     recoverableItemId = null;
     parentPickedHere = false;
     pickedParent = null;
@@ -623,7 +630,7 @@
   $effect(() => {
     const requested = lockedType || initialType;
     untrack(() => {
-      selectedType = resolveAllowedType(requested, typeOptions);
+      selectedType = lockedType ? lockedType : resolveAllowedType(requested, typeOptions);
     });
   });
 
@@ -649,7 +656,7 @@
   });
 
   $effect(() => {
-    if (isOpen && !typeAllowed) {
+    if (isOpen && !lockedType && !typeAllowed) {
       selectedType = resolveAllowedType(selectedType, typeOptions);
     }
   });
@@ -737,7 +744,7 @@
         {/if}
 
         <!-- Workspace Selector (only for work-items) -->
-        {#if selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
+        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
           <WorkspacePicker
             value={workItemFormStore.formData.workspace_id}
             multiple={false}
@@ -792,7 +799,7 @@
           <ChevronRight size={14} style="color: var(--ds-text-subtle);" />
         {/if}
 
-        {#if selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && !lockedType}
+        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && !lockedType}
           <ChipPicker
             value={pickedParent?.id ?? null}
             items={parentItems}
@@ -842,17 +849,17 @@
       {/snippet}
 
       {#snippet body()}
-        {#if selectedType === 'work-item'}
+        {#if typeAllowed && selectedType === 'work-item'}
           <WorkItemForm
             bind:nameInputRef={nameInputRef}
           />
-        {:else if selectedType === 'milestone'}
+        {:else if typeAllowed && selectedType === 'milestone'}
           <MilestoneForm
             bind:this={milestoneFormRef}
             bind:formData={milestoneFormData}
             bind:nameInputRef={nameInputRef}
           />
-        {:else if selectedType === 'workspace'}
+        {:else if typeAllowed && selectedType === 'workspace'}
           <WorkspaceForm
             bind:formData={workspaceFormData}
             templates={workspaceTemplateOptions}
@@ -863,7 +870,7 @@
             packsError={workspacePacksError}
             bind:nameInputRef={nameInputRef}
           />
-        {:else if selectedType === 'collection'}
+        {:else if typeAllowed && selectedType === 'collection'}
           <CollectionForm
             bind:this={collectionFormRef}
             bind:formData={collectionFormData}

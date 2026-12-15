@@ -95,7 +95,8 @@
       view,
       isTabView,
       $workspacesStore.regularWorkspaces,
-      workspacePermissions
+      workspacePermissions,
+      $workspacesStore.personalWorkspace?.id
     )
   );
   function openCreate() {
@@ -117,6 +118,7 @@
     // the AI-chat availability gate, and the permission-gated create/detail
     // affordances.
     workspacesStore.load();
+    workspacesStore.loadPersonalWorkspace();
     aiStore.load();
     const userId = authStore.currentUser?.id;
     const stopPermissionRefresh = watchPermissionRefresh(userId);

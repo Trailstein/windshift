@@ -74,6 +74,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   // Recording results and finishing a run are the test.execute tier (denied
   // server-side with 404 otherwise); read-only users just follow along.
   let canExecuteTests = $derived(workspacePermissions.canExecuteTests(workspaceId));
+  let canCreateIssues = $derived(workspacePermissions.canCreate?.(workspaceId) ?? false);
   let fromPage = $derived($currentRoute.query?.from);
   let currentCase = $derived((Array.isArray(testCases) && testCases[currentCaseIndex]) || null);
   let currentStep = $derived(currentCase?.test_steps?.[currentStepIndex] || null);
@@ -480,6 +481,7 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
   }
 
   function openCreateModalForStep(stepId) {
+    if (!canCreateIssues) return;
     pendingLinkStepId = stepId;
     showCreateModal = true;
   }
@@ -920,17 +922,18 @@ import { parseScenarioSpec, flattenExamples } from './bddSpec.js';
                         />
                       </div>
 
-                      <!-- Or create new -->
-                      <div class="text-center text-sm" style="color: var(--ds-text-subtle);">{t('testing.or')}</div>
-                      <Button
-                        onclick={() => openCreateModalForStep(currentStep.id)}
-                        variant="default"
-                        size="small"
-                        icon={IconPlus}
-                        dataTestid="test-execution-create-issue"
-                      >
-                        {t('testing.createNewIssue')}
-                      </Button>
+                      {#if canCreateIssues}
+                        <div class="text-center text-sm" style="color: var(--ds-text-subtle);">{t('testing.or')}</div>
+                        <Button
+                          onclick={() => openCreateModalForStep(currentStep.id)}
+                          variant="default"
+                          size="small"
+                          icon={IconPlus}
+                          dataTestid="test-execution-create-issue"
+                        >
+                          {t('testing.createNewIssue')}
+                        </Button>
+                      {/if}
                     </div>
                   {/if}
                   </div>
