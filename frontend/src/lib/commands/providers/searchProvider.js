@@ -16,15 +16,17 @@ export function searchProvider(ctx) {
     return createCommand({
       id: `goto-item-${item.id}`,
       label: `${itemKey}: ${item.title}`,
-      description: `${item.workspace_name} • ${item.status}${item.priority ? ` • ${item.priority}` : ''}`,
+      description: [item.workspace_name, item.status_name, item.priority_name]
+        .filter(Boolean)
+        .join(' • '),
       bucket: BUCKET.SEARCH_RESULTS,
       searchQuery: workItemsQuery,
       keywords: [
+        String(item.workspace_item_number || ''),
         itemKey.toLowerCase(),
         item.title?.toLowerCase(),
         item.workspace_name?.toLowerCase(),
         item.workspace_key?.toLowerCase(),
-        String(item.workspace_item_number || ''),
         String(item.id),
       ].filter(Boolean),
       url: `/workspaces/${item.workspace_id}/items/${item.id}`,

@@ -10,6 +10,7 @@
   import { workspacesStore, currentWorkspace } from '../stores/workspaces.svelte.js';
   import { moduleSettings } from '../stores/moduleSettings.js';
   import { timerStore } from '../stores/timerStore.svelte.js';
+  import { surfaceError } from '../stores/toasts.svelte.js';
   import { loadExtensions } from '../stores/extensions.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
@@ -90,32 +91,77 @@
     return [...new Map([...cached, ...hits].map((ws) => [String(ws.id), ws])).values()];
   });
 
+  const commandContext = $derived(buildContext({
+    collection: collectionStore.boardCollection,
+    route: $currentRoute,
+    permissions: $permissionStore,
+    isSystemAdmin: $isSystemAdmin,
+    modules: $moduleSettings,
+    workspaces,
+    currentWorkspace: $currentWorkspace,
+    workItems: workItemsQuery === normalizedQuery ? workItems : [],
+    workItemsQuery,
+    item: itemDetailStore.item,
+    itemWorkspace: itemDetailStore.workspace,
+    activeTimer: timerStore.activeTimer,
+    t,
+    query: normalizedQuery,
+  }));
+  const numberSearchWorkspaceId = $derived(
+    /^0*[1-9]\d*$/.test(normalizedQuery) ? commandContext.workspaceId : null,
+  );
+
+  async function searchWorkItems(query, workspaceId, signal) {
+    const limit = 6;
+    const workspaceIds = workspaceId ? [workspaceId] : undefined;
+    const results = await search.items({ query, workspaceIds, limit, signal }) ?? [];
+    if (!workspaceId || signal.aborted || results.length < limit) return results;
+
+    const number = query.replace(/^0+/, '');
+    if (results.some((item) => String(item.workspace_item_number) === number)) return results;
+
+    const key = `${results[0].workspace_key}-${number}`;
+    try {
+      const [exact] = await search.items({
+        ql: `key = ${JSON.stringify(key)}`,
+        workspaceIds,
+        limit: 1,
+        signal,
+      });
+      return exact ? [exact, ...results.slice(0, limit - 1)] : results;
+    } catch (err) {
+      if (!signal.aborted) surfaceError(err, { context: 'palette.exactItemKey', silent: true });
+      return results;
+    }
+  }
+
   $effect(() => {
     if (isOpen !== $open) open.set(isOpen);
   });
 
   $effect(() => {
     const query = normalizedQuery;
+    const workspaceId = numberSearchWorkspaceId;
     const truncated = $workspacesStore.truncated;
     workItems = [];
     workItemsQuery = '';
     workspaceHits = [];
     workspaceHitsQuery = '';
-    if (!isOpen || mode !== 'commands' || query.length < 2) return;
+    if (!isOpen || mode !== 'commands' || (query.length < 2 && !workspaceId)) return;
 
     const controller = new AbortController();
     const ownsQuery = () => !controller.signal.aborted && isOpen && mode === 'commands' && normalizedQuery === query;
     const timer = setTimeout(() => {
-      void search.items({ query, limit: 6, signal: controller.signal }).then((results) => {
+      void searchWorkItems(query, workspaceId, controller.signal).then((results) => {
         if (!ownsQuery()) return;
-        workItems = results || [];
+        workItems = results;
         workItemsQuery = query;
       }).catch((err) => {
         if (!ownsQuery()) return;
         console.error('Failed to search work items:', err);
         workItems = [];
       });
-      if (truncated) {
+      if (truncated && query.length >= 2) {
         void workspacesStore.searchWorkspaces(query, { limit: 25, signal: controller.signal }).then((result) => {
           if (!ownsQuery()) return;
           workspaceHits = result.workspaces;
@@ -149,25 +195,7 @@
     systemProvider,
   ];
 
-  const commands = $derived(buildCommands(
-    buildContext({
-      collection: collectionStore.boardCollection,
-      route: $currentRoute,
-      permissions: $permissionStore,
-      isSystemAdmin: $isSystemAdmin,
-      modules: $moduleSettings,
-      workspaces,
-      currentWorkspace: $currentWorkspace,
-      workItems: workItemsQuery === normalizedQuery ? workItems : [],
-      workItemsQuery,
-      item: itemDetailStore.item,
-      itemWorkspace: itemDetailStore.workspace,
-      activeTimer: timerStore.activeTimer,
-      t,
-      query: normalizedQuery,
-    }),
-    PROVIDERS,
-  ));
+  const commands = $derived(buildCommands(commandContext, PROVIDERS));
 
   // Recently-viewed items mapped to command-shaped entries so the existing
   // render loop + keyboard handling drive navigation. No per-bucket cap is
