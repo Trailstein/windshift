@@ -3,39 +3,39 @@
   // run list as the Agent log tab: a run is in flight until it reaches a
   // terminal status. Stale runners are reaped server-side, so a lingering
   // "running" status self-heals instead of pinning the indicator forever.
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
   import ColorDot from '../../components/ColorDot.svelte';
   import { agentRuns } from '../../api/agentRuns.js';
   import { t } from '../../stores/i18n.svelte.js';
 
-  let { itemId, onOpenLog = undefined } = $props();
+  let { itemId, onOpenLog = undefined, onRunsFound = undefined } = $props();
 
   const TERMINAL = ['succeeded', 'failed', 'canceled', 'killed'];
   const POLL_MS = 10_000;
 
   let activeRun = $state(null);
   let disposed = false;
-  let timer = null;
 
   async function load() {
+    const id = itemId;
     try {
-      const runs = await agentRuns.listForItem(itemId, { limit: 10 });
-      if (disposed) return;
+      const runs = await agentRuns.listForItem(id, { limit: 10 });
+      if (disposed || id !== itemId) return;
+      if (runs?.length) onRunsFound?.();
       activeRun = (runs || []).find((run) => !TERMINAL.includes(run.status)) || null;
     } catch {
       // The indicator is passive; a failed probe just hides it.
-      if (!disposed) activeRun = null;
+      if (!disposed && id === itemId) activeRun = null;
     }
   }
 
   onMount(() => {
     load();
-    timer = setInterval(load, POLL_MS);
-  });
-
-  onDestroy(() => {
-    disposed = true;
-    if (timer) clearInterval(timer);
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
   });
 </script>
 

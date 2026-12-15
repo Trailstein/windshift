@@ -69,6 +69,7 @@ type ItemFilters struct {
 	ItemTypeID    *int
 	MilestoneID   *int
 	IterationID   *int
+	IterationIDs  []int
 	ParentID      *int    // nil = any, 0 = root items only
 	ParentIDIsSet bool    // true if ParentID filter should be applied
 	Level         *int    // Hierarchy level filter
@@ -104,13 +105,13 @@ type ItemFilters struct {
 func (f ItemFilters) hasScalarFilters() bool {
 	return f.StatusID != nil || f.StatusIDNot != nil || f.PriorityID != nil ||
 		f.AssigneeID != nil || f.TeamID != nil || f.CreatorID != nil || f.ItemTypeID != nil ||
-		f.MilestoneID != nil || f.IterationID != nil || f.ParentIDIsSet ||
+		f.MilestoneID != nil || f.IterationID != nil || len(f.IterationIDs) != 0 || f.ParentIDIsSet ||
 		f.Level != nil || f.MaxLevel != nil || f.CreatedSince != nil ||
 		f.CompletedSince != nil || f.CompletedActivitySince != nil || f.ItemID != nil
 }
 
 func (f ItemFilters) hasListFilters() bool {
-	return len(f.StatusIDs) != 0 || len(f.StatusIDsNot) != 0 || len(f.PriorityIDs) != 0 || len(f.ItemIDs) != 0
+	return len(f.StatusIDs) != 0 || len(f.StatusIDsNot) != 0 || len(f.PriorityIDs) != 0 || len(f.ItemIDs) != 0 || len(f.IterationIDs) != 0
 }
 
 func (f ItemFilters) hasTextFilters() bool {
@@ -839,6 +840,13 @@ func (r *ItemRepository) buildWhereClause(params ItemListParams) (whereClause st
 	if params.Filters.IterationID != nil {
 		whereClause += " AND i.iteration_id = ?"
 		args = append(args, *params.Filters.IterationID)
+	}
+	if len(params.Filters.IterationIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(params.Filters.IterationIDs)), ",")
+		whereClause += " AND i.iteration_id IN (" + placeholders + ")"
+		for _, id := range params.Filters.IterationIDs {
+			args = append(args, id)
+		}
 	}
 
 	if params.Filters.ParentIDIsSet {

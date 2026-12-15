@@ -55,13 +55,18 @@ func (s *TestCaseService) List(params TestCaseListParams) ([]models.TestCase, er
 		return nil, err
 	}
 
-	// Load labels for each test case
-	for i := range testCases {
-		labels, err := s.repo.FindLabelsByTestCaseID(testCases[i].ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load labels for test case %d: %w", testCases[i].ID, err)
+	if len(testCases) > 0 {
+		ids := make([]int, len(testCases))
+		for i := range testCases {
+			ids[i] = testCases[i].ID
 		}
-		testCases[i].Labels = labels
+		labelsByCase, err := s.repo.FindLabelsByTestCaseIDs(ids)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load labels for test cases: %w", err)
+		}
+		for i := range testCases {
+			testCases[i].Labels = labelsByCase[testCases[i].ID]
+		}
 	}
 
 	return testCases, nil

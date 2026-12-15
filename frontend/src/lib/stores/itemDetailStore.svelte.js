@@ -1,4 +1,3 @@
-import { actions } from '../api/actions.js';
 import { hierarchyLevels as hierarchyLevelsApi, links as linksApi } from '../api/configuration.js';
 import { items } from '../api/items.js';
 import { getDiagrams } from '../api/misc.js';
@@ -27,6 +26,20 @@ function isNumericID(value) {
 
 function isAbortError(error) {
   return error?.name === 'AbortError';
+}
+
+function panelAvailabilityFromSummary(summary = null) {
+  const unavailable = summary?.section_errors?.some(
+    (entry) => entry?.section === 'panel availability'
+  );
+  return {
+    hasPersonalTasks: summary?.has_personal_tasks === true,
+    hasApprovalHistory: unavailable ? null : summary?.has_approval_history === true,
+    hasIntegrationLinks: unavailable ? null : summary?.has_integration_links === true,
+    hasZammadLinks: unavailable ? null : summary?.has_zammad_links === true,
+    scmAvailable: unavailable ? null : summary?.scm_available === true,
+    hasAgentRuns: unavailable ? null : summary?.has_agent_runs === true,
+  };
 }
 
 // Outcome of a loadItem call. A superseded or failed load must not be treated
@@ -166,6 +179,7 @@ class ItemDetailStore {
   availableStatusTransitions = $state([]);
   loadingStatusTransitions = $state(false);
   pendingApproval = $state(null);
+  panelAvailability = $state.raw(panelAvailabilityFromSummary());
 
   // Links
   itemLinks = $state([]);
@@ -517,6 +531,7 @@ class ItemDetailStore {
       this.#applyLinks(summary.links);
       this.availableStatusTransitions = summary.transitions?.available_transitions || [];
       this.pendingApproval = summary.transitions?.pending_approval || null;
+      this.panelAvailability = panelAvailabilityFromSummary(summary);
       this.isWatching = summary.watching || false;
       this.watcherCount = summary.watcher_count || 0;
       this.watchers = null;
@@ -1535,17 +1550,6 @@ class ItemDetailStore {
     }
   }
 
-  // === Execute Action ===
-
-  async executeAction(actionId) {
-    try {
-      await actions.execute(this.workspaceId, actionId, this.item.id);
-    } catch (err) {
-      console.error('Failed to execute action:', err);
-      throw err;
-    }
-  }
-
   // === Modal Controls ===
 
   openDeleteDialog() {
@@ -1656,6 +1660,7 @@ class ItemDetailStore {
     this.availableStatusTransitions = [];
     this.loadingStatusTransitions = false;
     this.pendingApproval = null;
+    this.panelAvailability = panelAvailabilityFromSummary();
     this.itemLinks = [];
     this.linkTypes = [];
     this.loadingLinks = false;

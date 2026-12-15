@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import Spinner from '../../components/Spinner.svelte';
   import { setOAuthReturnURL } from '../../utils/oauthReturn.js';
   import { useEventListener } from 'runed';
@@ -21,7 +21,7 @@
   import { confirm } from '../../composables/useConfirm.js';
   import { safeHref } from '../../utils/sanitize';
 
-  let { itemId, canEdit = false, onaddlink = null, oncreatebranch = null, oncreatepr = null } = $props();
+  let { itemId, canEdit = false, available = null, onaddlink = null, oncreatebranch = null, oncreatepr = null } = $props();
 
   let loading = $state(true);
   let links = $state([]);
@@ -32,8 +32,9 @@
   // SCM connection status
   let connectionStatus = $state(null);
   let checkingConnection = $state(true);
-  const loadController = new AbortController();
+  let loadController = null;
   let delayedRefresh = null;
+  let loadVersion = 0;
 
   // Segmented buckets for the dev panel
   const pullRequests = $derived(links.filter(l => l.link_type === 'pull_request'));
@@ -48,17 +49,55 @@
     : null
   );
 
-  onMount(async () => {
-    await checkConnectionStatus(loadController.signal);
-    if (!loadController.signal.aborted && connectionStatus?.connected) {
-      await loadLinks(loadController.signal);
+  $effect(() => {
+    const currentItemId = itemId;
+    const presence = available;
+    if (!currentItemId) {
+      loading = false;
+      checkingConnection = false;
+      return;
+    }
+    if (presenceBlocked(presence)) {
+      loadController = new AbortController();
+      loading = false;
+      checkingConnection = false;
+      links = [];
+      connectionStatus = null;
+      error = null;
+      return () => loadController?.abort();
+    }
+    const controller = new AbortController();
+    loadController = controller;
+    const version = ++loadVersion;
+    loading = true;
+    checkingConnection = true;
+    error = null;
+    links = [];
+    connectionStatus = null;
+    void initialize(currentItemId, presence, version, controller.signal);
+    return () => controller.abort();
+  });
+
+  function presenceBlocked(presence) {
+    return presence === false;
+  }
+
+  async function initialize(currentItemId, presence, version, signal) {
+    await checkConnectionStatus(currentItemId, version, signal);
+    if (signal?.aborted || itemId !== currentItemId || version !== loadVersion) return;
+    if (
+      presence === true ||
+      connectionStatus?.connected ||
+      connectionStatus?.has_repositories
+    ) {
+      await loadLinksFor(currentItemId, version, signal);
     } else {
       loading = false;
     }
-  });
+  }
 
   onDestroy(() => {
-    loadController.abort();
+    loadController?.abort();
     if (delayedRefresh) clearTimeout(delayedRefresh);
   });
 
@@ -69,24 +108,26 @@
   useEventListener(() => window, 'item-scm-links-changed', (/** @type {CustomEvent<{itemId?: number|string}>} */ event) => {
     const id = event?.detail?.itemId;
     if (id == null || String(id) !== String(itemId)) return;
-    if (connectionStatus?.connected) loadLinks(loadController.signal);
+    if (available !== false) loadLinks(loadController?.signal);
   });
 
-  async function checkConnectionStatus(signal) {
-    if (!itemId) {
+  async function checkConnectionStatus(currentItemId, version, signal) {
+    if (!currentItemId) {
       checkingConnection = false;
       return;
     }
 
     try {
-      connectionStatus = await itemSCMLinks.getConnectionStatus(itemId, { signal });
+      const loaded = await itemSCMLinks.getConnectionStatus(currentItemId, { signal });
+      if (signal?.aborted || itemId !== currentItemId || version !== loadVersion) return;
+      connectionStatus = loaded;
     } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError' || err?.status === 404) return;
+      if (signal?.aborted || itemId !== currentItemId || version !== loadVersion || err?.name === 'AbortError' || err?.status === 404) return;
       surfaceError(err, { context: 'checkScmConnection' });
       // If we can't check connection status, assume no repos configured
       connectionStatus = { has_repositories: false };
     } finally {
-      checkingConnection = false;
+      if (!signal?.aborted && itemId === currentItemId && version === loadVersion) checkingConnection = false;
     }
   }
 
@@ -109,29 +150,36 @@
 
   export async function loadLinks(signal) {
     if (!itemId) return;
+    await loadLinksFor(itemId, loadVersion, signal ?? loadController?.signal);
+  }
+
+  async function loadLinksFor(currentItemId, version, signal) {
     loading = true;
     error = null;
 
     try {
-      links = await itemSCMLinks.get(itemId, signal ? { signal } : undefined) || [];
+      const loaded = await itemSCMLinks.get(currentItemId, signal ? { signal } : undefined) || [];
+      if (signal?.aborted || itemId !== currentItemId || version !== loadVersion) return;
+      links = loaded;
       // Re-fetch after short delay to pick up background OAuth refresh
       if (links.some(l => l.link_type === 'pull_request' && l.state !== 'merged')) {
+        if (delayedRefresh) clearTimeout(delayedRefresh);
         delayedRefresh = setTimeout(async () => {
           try {
-            const updated = await itemSCMLinks.get(itemId, { signal: loadController.signal }) || [];
-            if (JSON.stringify(updated) !== JSON.stringify(links)) {
+            const updated = await itemSCMLinks.get(currentItemId, { signal: loadController?.signal }) || [];
+            if (!signal?.aborted && itemId === currentItemId && version === loadVersion && JSON.stringify(updated) !== JSON.stringify(links)) {
               links = updated;
             }
           } catch (_) { /* silent */ }
         }, 3000);
       }
     } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError' || err?.status === 404) return;
+      if (signal?.aborted || itemId !== currentItemId || version !== loadVersion || err?.name === 'AbortError' || err?.status === 404) return;
       error = t('scm.failedToLoadLinks');
       links = [];
       surfaceError(err, { context: 'loadScmLinks' });
     } finally {
-      loading = false;
+      if (itemId === currentItemId && version === loadVersion) loading = false;
     }
   }
 
@@ -226,7 +274,7 @@
   }
 </script>
 
-{#if connectionStatus?.has_repositories !== false || checkingConnection}
+{#if available !== false && (connectionStatus?.has_repositories !== false || checkingConnection)}
 <!-- Development Section -->
 <div class="mb-4">
   <!-- Divider -->
@@ -272,25 +320,16 @@
       {:else if !connectionStatus?.has_repositories}
         <!-- No SCM repositories configured for this workspace -->
         <p class="text-xs py-2" style="color: var(--ds-text-subtle);">{t('scm.noRepositoriesLinked')}</p>
-      {:else if !connectionStatus?.connected}
-        <!-- User hasn't connected their SCM account -->
-        <div class="py-3 px-3 rounded-md" style="background-color: var(--ds-background-neutral);">
-          <div class="flex items-center gap-2 mb-2">
-            <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-            <Text size="sm" weight="medium">{t('scm.connectYourAccount', { provider: connectionStatus?.provider_name || 'Git' })}</Text>
-          </div>
-          <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
-            {t('scm.connectToCreate')}
-          </p>
-          <Button size="sm" variant="primary" onclick={startOAuthConnect}>
-            {t('scm.connect', { provider: connectionStatus?.provider_name || t('common.account') })}
-          </Button>
-        </div>
       {:else if error}
         <p class="text-xs py-2" style="color: var(--ds-text-danger);">{error}</p>
+      {:else if links.length === 0 && !connectionStatus?.connected}
+        {@render connectPrompt()}
       {:else if links.length === 0}
         <p class="text-xs py-2" style="color: var(--ds-text-subtle);">{t('scm.noLinksYet')}</p>
       {:else}
+        {#if !connectionStatus?.connected}
+          {@render connectPrompt()}
+        {/if}
         {#if pullRequests.length > 0}
           <section class="space-y-1.5">
             <div class="flex items-center gap-2 px-1">
@@ -344,6 +383,21 @@
   {/if}
 </div>
 {/if}
+
+{#snippet connectPrompt()}
+  <div class="py-3 px-3 rounded-md" style="background-color: var(--ds-background-neutral);">
+    <div class="flex items-center gap-2 mb-2">
+      <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
+      <Text size="sm" weight="medium">{t('scm.connectYourAccount', { provider: connectionStatus?.provider_name || 'Git' })}</Text>
+    </div>
+    <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
+      {t('scm.connectToCreate')}
+    </p>
+    <Button size="sm" variant="primary" onclick={startOAuthConnect}>
+      {t('scm.connect', { provider: connectionStatus?.provider_name || t('common.account') })}
+    </Button>
+  </div>
+{/snippet}
 
 {#snippet linkRow(link)}
   {@const LinkIcon = getLinkIcon(link.link_type)}

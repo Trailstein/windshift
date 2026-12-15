@@ -372,6 +372,10 @@ type itemReader interface {
 	FindByIDsInWorkspace(ctx context.Context, workspaceID int, ids []int) ([]*models.Item, error)
 }
 
+type itemWorkspaceIDsReader interface {
+	GetWorkspaceIDsContext(ctx context.Context, itemIDs []int) (map[int]int, error)
+}
+
 type resourceAccess interface {
 	CanViewWorkspace(int, int) (bool, error)
 	CanEditWorkspace(int, int) (bool, error)

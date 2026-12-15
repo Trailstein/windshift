@@ -13,6 +13,19 @@ import (
 
 // --- Personal-workspace item helpers ----------------------------------------
 
+// CountRelatedPersonalItems returns how many personal tasks link to the work item.
+func (r *ItemRepository) CountRelatedPersonalItems(relatedWorkItemID, personalWorkspaceID int) (int, error) {
+	var count int
+	err := r.db.QueryRow(`
+		SELECT COUNT(*) FROM items
+		WHERE related_work_item_id = ? AND workspace_id = ?
+	`, relatedWorkItemID, personalWorkspaceID).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count related personal items: %w", err)
+	}
+	return count, nil
+}
+
 // ListRelatedPersonalItems returns items in personalWorkspaceID that are linked
 // via related_work_item_id to the given work item, hydrated with workspace,
 // item_type, status, priority, and assignee names used by the personal-tasks

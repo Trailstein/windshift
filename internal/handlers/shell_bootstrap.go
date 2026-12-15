@@ -18,6 +18,12 @@ type assetSetCapability interface {
 	ManagesAssetSets(int) (bool, error)
 }
 
+// assetSetCombinedCapability lets bootstrap resolve both asset flags from one
+// visible-set pass. Older test stubs can continue implementing the pair above.
+type assetSetCombinedCapability interface {
+	AssetSetCapabilities(int) (hasAccessible bool, manages bool, err error)
+}
+
 type boardManagementCapability interface {
 	OwnsBoardCollections(context.Context, int) (bool, error)
 }
@@ -105,17 +111,27 @@ func (h *ShellBootstrapHandler) Get(w http.ResponseWriter, r *http.Request) {
 		response.AI = h.ai.StatusSnapshot()
 	}
 	if h.assets != nil {
-		hasSets, err := h.assets.HasAccessibleAssetSets(user.ID)
-		if err != nil {
-			slog.Warn("shell bootstrap: asset availability unavailable", "user_id", user.ID, "error", err)
+		if combined, ok := h.assets.(assetSetCombinedCapability); ok {
+			hasSets, managesSets, err := combined.AssetSetCapabilities(user.ID)
+			if err != nil {
+				slog.Warn("shell bootstrap: asset capabilities unavailable", "user_id", user.ID, "error", err)
+			} else {
+				response.HasAssetSets = hasSets
+				response.ManagesAssetSets = managesSets
+			}
 		} else {
-			response.HasAssetSets = hasSets
-		}
-		managesSets, err := h.assets.ManagesAssetSets(user.ID)
-		if err != nil {
-			slog.Warn("shell bootstrap: asset management capability unavailable", "user_id", user.ID, "error", err)
-		} else {
-			response.ManagesAssetSets = managesSets
+			hasSets, err := h.assets.HasAccessibleAssetSets(user.ID)
+			if err != nil {
+				slog.Warn("shell bootstrap: asset availability unavailable", "user_id", user.ID, "error", err)
+			} else {
+				response.HasAssetSets = hasSets
+			}
+			managesSets, err := h.assets.ManagesAssetSets(user.ID)
+			if err != nil {
+				slog.Warn("shell bootstrap: asset management capability unavailable", "user_id", user.ID, "error", err)
+			} else {
+				response.ManagesAssetSets = managesSets
+			}
 		}
 	}
 	if h.hub != nil {

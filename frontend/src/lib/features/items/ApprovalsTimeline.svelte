@@ -1,5 +1,4 @@
 <script>
-  import { onMount } from 'svelte';
   import { approvals } from '../../api/approvals.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast, successToast } from '../../stores/toasts.svelte.js';
@@ -24,11 +23,16 @@
     itemId,
     canCancel = false,
     initialRequests = null,
+    refreshSource = null,
     ondecisionMade = null,
   } = $props();
 
   let requests = $state([]);
   let loading = $state(true);
+  let loadVersion = 0;
+  let loadedItemId = null;
+  let loadedRefreshSource = null;
+  let loadedRefreshStatus = null;
   let acting = $state(false);
   let commentsByRequest = $state({});
   let expandedRequests = $state(new Set());
@@ -51,23 +55,46 @@
     loading = false;
   });
 
-  onMount(() => {
-    if (initialRequests === null) void load();
-  });
-
   async function load() {
     if (!itemId) return;
+    const currentItemId = itemId;
+    const version = ++loadVersion;
     try {
       loading = true;
-      applyRequests((await approvals.forItem(itemId)) || []);
+      const loaded = (await approvals.forItem(currentItemId)) || [];
+      if (version !== loadVersion || itemId !== currentItemId) return;
+      applyRequests(loaded);
+      loadedItemId = currentItemId;
     } catch (err) {
+      if (version !== loadVersion || itemId !== currentItemId) return;
       console.error('load approvals', err);
       errorToast(err.message || JSON.stringify(err));
       requests = [];
     } finally {
-      loading = false;
+      if (version === loadVersion && itemId === currentItemId) loading = false;
     }
   }
+
+  $effect(() => {
+    const currentItemId = itemId;
+    const source = refreshSource;
+    const sourceStatus = source?.status_id;
+    if (!currentItemId) {
+      loadedItemId = null;
+      loadedRefreshSource = null;
+      loadedRefreshStatus = null;
+      return;
+    }
+    if (initialRequests !== null) return;
+    if (
+      loadedItemId === currentItemId &&
+      loadedRefreshSource === source &&
+      loadedRefreshStatus === sourceStatus
+    ) return;
+    loadedRefreshSource = source;
+    loadedRefreshStatus = sourceStatus;
+    void load();
+  });
 
   function toggleExpand(id) {
     const next = new Set(expandedRequests);

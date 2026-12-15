@@ -1146,14 +1146,14 @@ func (s *CommentService) GetFeedByItemIDs(itemIDs []int, includeAgentOwner bool,
 		return nil, fmt.Errorf("read comment feeds: %w", err)
 	}
 
+	options.Limit = limit
+	approvalByItem, err := s.approvalReader().GetDecisionCommentsForItems(ids, includeAgentOwner, options)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range ids {
 		page := pages[id]
-		options.Limit = limit
-		approvalRows, err := s.approvalReader().GetDecisionCommentsForItem(id, includeAgentOwner, options)
-		if err != nil {
-			return nil, err
-		}
-		merged := mergeCommentFeed(page.Comments, approvalRows, limit, false)
+		merged := mergeCommentFeed(page.Comments, approvalByItem[id], limit, false)
 		page.Comments = merged.Comments
 		page.HasMore = merged.HasMore
 	}

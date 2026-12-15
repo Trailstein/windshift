@@ -13,6 +13,7 @@ import (
 
 	"windshift/internal/cql"
 	"windshift/internal/database"
+	"windshift/internal/integrations"
 	"windshift/internal/models"
 )
 
@@ -28,16 +29,73 @@ func NewItemRepository(db database.Database) *ItemRepository {
 // context or agent runs to show. Keeping this query in the repository preserves
 // the handler boundary while allowing both flags to share one database round trip.
 func (r *ItemRepository) GetDetailPanelAvailability(workspaceID, itemID int) (scmAvailable, hasAgentRuns bool, err error) {
-	err = r.db.QueryRow(`
+	return r.GetDetailPanelAvailabilityContext(context.Background(), workspaceID, itemID)
+}
+
+// GetDetailPanelAvailabilityContext bounds the combined panel availability
+// probe to the request lifetime.
+func (r *ItemRepository) GetDetailPanelAvailabilityContext(ctx context.Context, workspaceID, itemID int) (scmAvailable, hasAgentRuns bool, err error) {
+	presence, err := r.GetDetailSummaryPresenceContext(ctx, workspaceID, itemID)
+	return presence.SCMAvailable, presence.HasAgentRuns, err
+}
+
+// DetailSummaryPresence holds the optional item-detail panel presence flags.
+type DetailSummaryPresence struct {
+	SCMAvailable        bool
+	HasAgentRuns        bool
+	HasApprovalHistory  bool
+	HasIntegrationLinks bool
+	HasZammadLinks      bool
+}
+
+// GetDetailSummaryPresenceContext resolves the optional item-detail panel
+// presence flags in one probe. It applies the same provider and workspace scope
+// as the generic item-link and Zammad ticket-link endpoints.
+func (r *ItemRepository) GetDetailSummaryPresenceContext(ctx context.Context, workspaceID, itemID int) (DetailSummaryPresence, error) {
+	var presence DetailSummaryPresence
+	genericTypes := integrations.GenericItemLinkProviderTypes()
+	genericFilter := "1 = 0"
+	args := []any{workspaceID, itemID, itemID, itemID}
+	if len(genericTypes) > 0 {
+		genericFilter = "ip.provider_type IN (" + placeholders(len(genericTypes)) + ")"
+		for _, providerType := range genericTypes {
+			args = append(args, string(providerType))
+		}
+	}
+	args = append(args, itemID)
+	err := r.db.QueryRowContext(ctx, `
 		SELECT
 			EXISTS(
 				SELECT 1 FROM workspace_repositories wr
 				JOIN workspace_scm_connections wsc ON wsc.id = wr.workspace_scm_connection_id
 				WHERE wsc.workspace_id = ? AND wr.is_active = true AND wsc.enabled = true
 			),
-			EXISTS(SELECT 1 FROM agent_runs WHERE item_id = ?)
-	`, workspaceID, itemID).Scan(&scmAvailable, &hasAgentRuns)
-	return scmAvailable, hasAgentRuns, err
+			EXISTS(SELECT 1 FROM agent_runs WHERE item_id = ?),
+			EXISTS(SELECT 1 FROM approval_requests WHERE item_id = ?),
+			EXISTS(
+				SELECT 1 FROM item_integration_links iil
+				JOIN integration_providers ip ON ip.id = iil.integration_provider_id
+				WHERE iil.item_id = ? AND `+genericFilter+`
+			),
+			EXISTS(
+				SELECT 1 FROM zammad_ticket_links ztl
+				JOIN zammad_connections zc ON zc.provider_id = ztl.provider_id
+				JOIN items i ON i.id = ztl.item_id
+				WHERE ztl.item_id = ? AND (
+					EXISTS (
+						SELECT 1 FROM action_credentials ac
+						WHERE ac.id = zc.credential_id AND ac.applies_to_all_workspaces = true
+					) OR EXISTS (
+						SELECT 1 FROM action_credential_workspaces acw
+						WHERE acw.credential_id = zc.credential_id AND acw.workspace_id = i.workspace_id
+					)
+				)
+			)
+	`, args...).Scan(
+		&presence.SCMAvailable, &presence.HasAgentRuns, &presence.HasApprovalHistory,
+		&presence.HasIntegrationLinks, &presence.HasZammadLinks,
+	)
+	return presence, err
 }
 
 const itemBaseColumns = `id, workspace_id, workspace_item_number, item_type_id, title, description, status_id,

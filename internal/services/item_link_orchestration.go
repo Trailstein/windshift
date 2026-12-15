@@ -443,6 +443,23 @@ func linkedItemIDs(links []CreateItemLinkParams) []int {
 	return itemIDs
 }
 
+// ListLinksForAuthorizedItem lists an item's links when the caller has already
+// verified view access and the item workspace, avoiding a duplicate workspace
+// lookup.
+func (s *ItemLinkService) ListLinksForAuthorizedItem(userID, itemID int) (outgoing, incoming []models.ItemLink, err error) {
+	outgoing, err = s.getLinksWhere("source_type = ? AND source_id = ? AND il.custom_field_id IS NULL", "item", itemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	incoming, err = s.getLinksWhere("target_type = ? AND target_id = ?", "item", itemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	outgoing = s.FilterLinksForUser(userID, outgoing)
+	incoming = s.filterLinksForUser(userID, incoming, true)
+	return outgoing, incoming, nil
+}
+
 func (s *ItemLinkService) ListLinksForEntityWithChecks(userID int, entityType string, entityID int) (outgoing, incoming []models.ItemLink, err error) {
 	if entityType != "item" && entityType != "test_case" && entityType != "page" && entityType != "asset" {
 		return nil, nil, ErrLinkInvalidEntityType

@@ -20146,6 +20146,22 @@
                 "description": "The has agent runs value.",
                 "type": "boolean"
               },
+              "has_approval_history": {
+                "description": "The has approval history value.",
+                "type": "boolean"
+              },
+              "has_integration_links": {
+                "description": "The has integration links value.",
+                "type": "boolean"
+              },
+              "has_personal_tasks": {
+                "description": "The has personal tasks value.",
+                "type": "boolean"
+              },
+              "has_zammad_links": {
+                "description": "The has zammad links value.",
+                "type": "boolean"
+              },
               "item": {
                 "additionalProperties": false,
                 "description": "The item value.",
@@ -22429,6 +22445,10 @@
               "available_sub_issue_types",
               "children",
               "has_agent_runs",
+              "has_approval_history",
+              "has_integration_links",
+              "has_personal_tasks",
+              "has_zammad_links",
               "link_types",
               "links",
               "manual_actions",
@@ -53196,6 +53216,22 @@
                 "description": "The has agent runs value.",
                 "type": "boolean"
               },
+              "has_approval_history": {
+                "description": "The has approval history value.",
+                "type": "boolean"
+              },
+              "has_integration_links": {
+                "description": "The has integration links value.",
+                "type": "boolean"
+              },
+              "has_personal_tasks": {
+                "description": "The has personal tasks value.",
+                "type": "boolean"
+              },
+              "has_zammad_links": {
+                "description": "The has zammad links value.",
+                "type": "boolean"
+              },
               "item": {
                 "additionalProperties": false,
                 "description": "The item value.",
@@ -55479,6 +55515,10 @@
               "available_sub_issue_types",
               "children",
               "has_agent_runs",
+              "has_approval_history",
+              "has_integration_links",
+              "has_personal_tasks",
+              "has_zammad_links",
               "link_types",
               "links",
               "manual_actions",

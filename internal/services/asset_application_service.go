@@ -114,48 +114,74 @@ func (s *AssetApplicationService) ListSets(userID int) ([]models.AssetManagement
 	if err != nil {
 		return nil, err
 	}
-	for i := range sets {
-		if isAdmin {
+	if isAdmin {
+		for i := range sets {
 			sets[i].UserPermission = "Administrator"
-			continue
 		}
-		role, roleErr := s.assetPermissions.GetUserSetRole(userID, sets[i].ID)
-		if roleErr == nil && role != nil {
+		return sets, nil
+	}
+	setIDs := make([]int, len(sets))
+	for i := range sets {
+		setIDs[i] = sets[i].ID
+	}
+	roles, err := s.repo.GetUserSetRoles(userID, setIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sets {
+		if role := roles[sets[i].ID]; role != nil {
 			sets[i].UserPermission = role.Name
 		}
 	}
 	return sets, nil
 }
 
+// AssetSetCapabilities resolves shell bootstrap asset visibility and
+// management flags from one visible-set pass.
+func (s *AssetApplicationService) AssetSetCapabilities(userID int) (hasAccessible, manages bool, err error) {
+	isAdmin, err := s.permissions.HasGlobalPermission(userID, "system.admin")
+	if err != nil {
+		return false, false, err
+	}
+	hasManagePermission, err := s.permissions.HasGlobalPermission(userID, "asset.manage")
+	if err != nil {
+		return false, false, err
+	}
+	sets, err := s.repo.ListSetsForUser(userID, isAdmin)
+	if err != nil {
+		return false, false, err
+	}
+	hasAccessible = len(sets) > 0
+	if isAdmin || hasManagePermission {
+		return hasAccessible, true, nil
+	}
+	setIDs := make([]int, len(sets))
+	for i := range sets {
+		setIDs[i] = sets[i].ID
+	}
+	roles, err := s.repo.GetUserSetRoles(userID, setIDs)
+	if err != nil {
+		return false, false, err
+	}
+	for _, set := range sets {
+		if role := roles[set.ID]; role != nil && role.Name == "Administrator" {
+			manages = true
+			break
+		}
+	}
+	return hasAccessible, manages, nil
+}
+
 func (s *AssetApplicationService) HasAccessibleAssetSets(userID int) (bool, error) {
-	sets, err := s.ListSets(userID)
-	return len(sets) > 0, err
+	hasAccessible, _, err := s.AssetSetCapabilities(userID)
+	return hasAccessible, err
 }
 
 // ManagesAssetSets reports whether the user can manage at least one asset set:
 // a system admin, a global asset.manage holder, or a set-level Administrator.
 func (s *AssetApplicationService) ManagesAssetSets(userID int) (bool, error) {
-	admin, err := s.permissions.HasGlobalPermission(userID, "system.admin")
-	if err != nil {
-		return false, err
-	}
-	manage, err := s.permissions.HasGlobalPermission(userID, "asset.manage")
-	if err != nil {
-		return false, err
-	}
-	if admin || manage {
-		return true, nil
-	}
-	sets, err := s.ListSets(userID)
-	if err != nil {
-		return false, err
-	}
-	for i := range sets {
-		if sets[i].UserPermission == "Administrator" {
-			return true, nil
-		}
-	}
-	return false, nil
+	_, manages, err := s.AssetSetCapabilities(userID)
+	return manages, err
 }
 
 func (s *AssetApplicationService) GetSet(userID, id int) (*models.AssetManagementSet, error) {

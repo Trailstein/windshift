@@ -39,7 +39,7 @@
     isCurrentZammadTimelineRequest,
   } from './zammadPanelContext.js';
 
-  let { itemId, workspaceId, canEdit = false } = $props();
+  let { itemId, workspaceId, canEdit = false, hasExistingLinks = false } = $props();
 
   let connections = $state([]);
   let links = $state([]);
@@ -353,14 +353,18 @@
     // resetContext sets loading for a new item. Refreshes keep the panel in place.
     error = '';
     try {
-      const [loadedConnections, loadedLinks] = await Promise.all([
-        zammadConnections.forWorkspace(currentWorkspaceId),
-        zammadTickets.forItem(currentItemId),
-      ]);
+      const loadedConnections = await zammadConnections.forWorkspace(currentWorkspaceId);
       if (currentVersion !== loadVersion || !isCurrentContext(version, currentItemId, currentWorkspaceId)) {
         return loadOutcomes.superseded;
       }
       connections = loadedConnections;
+      let loadedLinks = [];
+      if (loadedConnections.length > 0 || hasExistingLinks !== false) {
+        loadedLinks = await zammadTickets.forItem(currentItemId);
+        if (currentVersion !== loadVersion || !isCurrentContext(version, currentItemId, currentWorkspaceId)) {
+          return loadOutcomes.superseded;
+        }
+      }
       links = loadedLinks;
       invalidateTimeline();
       return loadOutcomes.loaded;

@@ -83,26 +83,41 @@ func commentsBatch(deps Deps) jsonOperation[commentBatchRequest, []commentBatchE
 		// Same visibility contract as the single-item feed: workspace item view
 		// or the approval-approver fallback. Unreadable items are omitted
 		// without revealing whether they are missing or unauthorized.
+		workspaceIDs := make(map[int]int, len(itemIDs))
+		if reader, ok := deps.Items.(itemWorkspaceIDsReader); ok {
+			workspaceIDs, err = reader.GetWorkspaceIDsContext(r.Context(), itemIDs)
+			if err != nil {
+				return nil, commentError(err)
+			}
+		} else {
+			for _, itemID := range itemIDs {
+				item, findErr := deps.Items.FindByID(itemID)
+				if findErr != nil {
+					if errors.Is(findErr, repository.ErrNotFound) {
+						continue
+					}
+					return nil, commentError(findErr)
+				}
+				workspaceIDs[itemID] = item.WorkspaceID
+			}
+		}
 		visible := make([]int, 0, len(itemIDs))
 		workspaceAllowed := make(map[int]bool)
 		for _, itemID := range itemIDs {
-			item, err := deps.Items.FindByID(itemID)
-			if err != nil {
-				if errors.Is(err, repository.ErrNotFound) {
-					continue
-				}
-				return nil, commentError(err)
+			workspaceID, exists := workspaceIDs[itemID]
+			if !exists {
+				continue
 			}
-			allowed, ok := workspaceAllowed[item.WorkspaceID]
+			allowed, ok := workspaceAllowed[workspaceID]
 			if !ok {
-				allowed, err = deps.CommentAccess.HasWorkspacePermission(user.ID, item.WorkspaceID, models.PermissionItemView)
+				allowed, err = deps.CommentAccess.HasWorkspacePermission(user.ID, workspaceID, models.PermissionItemView)
 				if err != nil {
 					return nil, internalError(err)
 				}
-				workspaceAllowed[item.WorkspaceID] = allowed
+				workspaceAllowed[workspaceID] = allowed
 			}
 			if !allowed {
-				allowed, err = deps.Comments.UserCanReadItemAsApprover(r.Context(), user.ID, item.ID)
+				allowed, err = deps.Comments.UserCanReadItemAsApprover(r.Context(), user.ID, itemID)
 				if err != nil {
 					return nil, internalError(err)
 				}

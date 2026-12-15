@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 -- At most one open request per item.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_requests_one_open_per_item
     ON approval_requests(item_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_approval_requests_item_created
+    ON approval_requests(item_id, created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS approval_step_instances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

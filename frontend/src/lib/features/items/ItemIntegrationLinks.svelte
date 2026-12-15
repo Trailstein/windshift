@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import Spinner from '../../components/Spinner.svelte';
   import { itemIntegrationLinks, userIntegrations } from '../../api/integrations.js';
   import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -16,7 +16,7 @@
   import { safeHref } from '../../utils/sanitize';
   import { toExternal } from '../../runtime/contextPath.js';
 
-  let { itemId, canEdit = false, onaddlink } = $props();
+  let { itemId, canEdit = false, hasExistingLinks = false, onaddlink } = $props();
 
   const LINKABLE_PROVIDER_TYPES = new Set(['notion']);
 
@@ -28,55 +28,86 @@
   let hasProviders = $state(false);
   let hasConnection = $state(false);
   let checkingStatus = $state(true);
-  const loadController = new AbortController();
+  let loadController = null;
 
-  onMount(async () => {
-    await checkStatus(loadController.signal);
-    if (!loadController.signal.aborted) {
-      await loadLinks(loadController.signal);
+  $effect(() => {
+    const currentItemId = itemId;
+    if (!currentItemId) {
+      loading = false;
+      checkingStatus = false;
+      return;
     }
+    const controller = new AbortController();
+    loadController = controller;
+    loading = true;
+    checkingStatus = true;
+    links = [];
+    error = null;
+    hasProviders = false;
+    hasConnection = false;
+    void initialize(currentItemId, controller.signal);
+    return () => controller.abort();
   });
 
-  onDestroy(() => loadController.abort());
+  onDestroy(() => loadController?.abort());
 
-  async function checkStatus(signal) {
+  async function initialize(currentItemId, signal) {
+    const canLink = await checkStatus(currentItemId, signal);
+    if (signal.aborted || itemId !== currentItemId) return;
+    if (canLink || hasExistingLinks !== false) {
+      await loadLinksFor(currentItemId, signal);
+    } else {
+      loading = false;
+    }
+  }
+
+  async function checkStatus(currentItemId, signal) {
     try {
       const available = await userIntegrations.getAvailableProviders({ signal }) || [];
+      if (signal.aborted || itemId !== currentItemId) return false;
       const linkableProviders = available.filter((provider) =>
         LINKABLE_PROVIDER_TYPES.has(provider.provider_type?.toLowerCase())
       );
       hasProviders = linkableProviders.length > 0;
-      if (hasProviders) {
-        const connections = await userIntegrations.getConnections({ signal }) || [];
-        const connectedProviderIds = new Set(
-          connections.map((connection) => connection.integration_provider_id)
-        );
-        hasConnection = linkableProviders.some((provider) =>
-          connectedProviderIds.has(provider.id)
-        );
-      }
+      if (!hasProviders) return false;
+      const connections = await userIntegrations.getConnections({ signal }) || [];
+      if (signal.aborted || itemId !== currentItemId) return false;
+      const connectedProviderIds = new Set(
+        connections.map((connection) => connection.integration_provider_id)
+      );
+      hasConnection = linkableProviders.some((provider) =>
+        connectedProviderIds.has(provider.id)
+      );
+      return true;
     } catch (err) {
-      if (err?.name === 'AbortError') return;
+      if (signal?.aborted || err?.name === 'AbortError') return false;
       console.error('Failed to check integration status:', err);
+      return true;
     } finally {
-      checkingStatus = false;
+      if (!signal.aborted && itemId === currentItemId) checkingStatus = false;
     }
   }
 
   export async function loadLinks(signal) {
     if (!itemId) return;
+    await loadLinksFor(itemId, signal ?? loadController?.signal);
+  }
+
+  async function loadLinksFor(currentItemId, signal) {
     loading = true;
     error = null;
 
     try {
-      links = await itemIntegrationLinks.get(itemId, signal ? { signal } : undefined) || [];
+      const loaded = await itemIntegrationLinks.get(currentItemId, signal ? { signal } : undefined) || [];
+      if (signal?.aborted || itemId !== currentItemId) return;
+      links = loaded;
     } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError' || err?.status === 404) return;
+      if (signal?.aborted || itemId !== currentItemId || err?.name === 'AbortError' || err?.status === 404) return;
       console.error('Failed to load integration links:', err);
       error = t('integrations.failedToLoadLinks');
       links = [];
     } finally {
-      loading = false;
+      if (itemId === currentItemId) loading = false;
     }
   }
 
@@ -155,24 +186,12 @@
         <div class="flex items-center justify-center py-3">
           <Spinner size="sm" />
         </div>
-      {:else if !hasConnection && hasProviders}
-        <div class="py-3 px-3 rounded-md" style="background-color: var(--ds-background-neutral);">
-          <div class="flex items-center gap-2 mb-2">
-            <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
-            <Text size="sm" weight="medium">{t('integrations.connectAccount')}</Text>
-          </div>
-          <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
-            {t('integrations.connectToLink')}
-          </p>
-          <Button size="sm" variant="primary" onclick={connectIntegration}>
-            {t('integrations.connect')}
-          </Button>
-        </div>
       {:else if error}
         <p class="text-xs py-2" style="color: var(--ds-text-danger);">{error}</p>
-      {:else if links.length === 0}
-        <p class="text-xs py-2" style="color: var(--ds-text-subtle);">{t('integrations.noLinksYet')}</p>
-      {:else}
+      {:else if links.length > 0}
+        {#if !hasConnection && hasProviders}
+          {@render connectPrompt()}
+        {/if}
         {#each links as link}
           <div
             class="group flex items-center gap-2 py-1.5 px-2 rounded-md transition-colors hover:bg-[var(--ds-background-neutral)]"
@@ -231,9 +250,27 @@
             </div>
             {/if}
           </div>
-        {/each}
+        {/each}      {:else if !hasConnection && hasProviders}
+        {@render connectPrompt()}
+      {:else}
+        <p class="text-xs py-2" style="color: var(--ds-text-subtle);">{t('integrations.noLinksYet')}</p>
       {/if}
     </div>
   {/if}
 </div>
 {/if}
+
+{#snippet connectPrompt()}
+  <div class="py-3 px-3 rounded-md mb-2" style="background-color: var(--ds-background-neutral);">
+    <div class="flex items-center gap-2 mb-2">
+      <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
+      <Text size="sm" weight="medium">{t('integrations.connectAccount')}</Text>
+    </div>
+    <p class="text-xs mb-3" style="color: var(--ds-text-subtle);">
+      {t('integrations.connectToLink')}
+    </p>
+    <Button size="sm" variant="primary" onclick={connectIntegration}>
+      {t('integrations.connect')}
+    </Button>
+  </div>
+{/snippet}

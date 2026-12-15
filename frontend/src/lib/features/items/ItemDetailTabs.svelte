@@ -56,6 +56,7 @@
     timeWorklogs = [],
     activeTimer = null,
     statusOptions = [],
+    hasAgentRuns = null,
     onswitchtab = undefined,
     onstarttimer = undefined,
     onlogtime = undefined,
@@ -81,6 +82,11 @@
       probedItemId = id;
       agentRunProbe = 'unknown';
     }
+    if (hasAgentRuns !== null) {
+      if (hasAgentRuns) agentRunProbe = 'yes';
+      else if (agentRunProbe === 'unknown') agentRunProbe = 'no';
+      return;
+    }
     agentRuns.listForItem(id, { limit: 1 })
       .then((runs) => {
         if (id !== probedItemId) return;
@@ -92,7 +98,7 @@
       });
   });
 
-  const hasAgentRuns = $derived(
+  const showAgentRuns = $derived(
     agentRunProbe === 'yes' || (agentRunProbe === 'unknown' && tab === 'agent-log')
   );
 
@@ -103,7 +109,7 @@
       : []),
     { id: 'details', label: t('items.details'), icon: Info, testid: 'item-detail-details-tab' },
     { id: 'history', label: t('items.history'), icon: History, testid: 'item-detail-history-tab' },
-    ...(hasAgentRuns
+    ...(showAgentRuns
       ? [{ id: 'agent-log', label: t('items.agentLog'), icon: Bot, testid: 'item-detail-agent-log-tab' }]
       : []),
   ]);
@@ -285,7 +291,6 @@
   }
 
   function switchTab(newTab) {
-    if (newTab === 'agent-log') agentRunProbe = 'yes';
     onswitchtab?.({ tab: newTab });
   }
   
@@ -376,7 +381,11 @@
       {#if effectiveTab === 'comments'}
         <Comments itemId={item.id} workspaceId={item.workspace_id} isPersonalWorkspace={workspace?.is_personal} isPortalRequest={!!item.request_type_id} isExternalRequest={isExternalRequest(item)} enableInternalComments={workspace?.internal_comments_enabled} onCommentsLoaded={handleCommentsLoaded}>
           {#snippet headerLeft()}
-            <ItemAgentRunIndicator itemId={item.id} onOpenLog={() => switchTab('agent-log')} />
+            <ItemAgentRunIndicator
+              itemId={item.id}
+              onRunsFound={() => agentRunProbe = 'yes'}
+              onOpenLog={() => switchTab('agent-log')}
+            />
           {/snippet}
         </Comments>
       {:else if effectiveTab === 'details'}
