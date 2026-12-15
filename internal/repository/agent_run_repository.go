@@ -105,7 +105,7 @@ func (r *AgentRunRepository) Insert(ctx context.Context, run *models.AgentRun) (
 }
 
 func marshalTrigger(t *models.RunTrigger) (any, error) {
-	if t == nil || (t.Kind == "" && t.Instruction == "" && t.CommentID == 0 && t.AuthorID == 0) {
+	if t == nil || *t == (models.RunTrigger{}) {
 		return nil, nil
 	}
 	if len(t.Instruction) > maxTriggerInstructionBytes {
@@ -1015,23 +1015,22 @@ func (r *AgentRunRepository) AppendEvent(ctx context.Context, runID int, eventTy
 	return nil
 }
 
+const MaxAgentRunPageSize = 200
+
 // ListForWorkspace returns non-ephemeral history in descending ID order.
 func (r *AgentRunRepository) ListForWorkspace(ctx context.Context, workspaceID, limit, beforeID int) ([]*models.AgentRun, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
 	return r.listRuns(ctx, "workspace_id", workspaceID, limit, beforeID)
 }
 
 // ListForItem uses the same history order and cursor as ListForWorkspace.
 func (r *AgentRunRepository) ListForItem(ctx context.Context, itemID, limit, beforeID int) ([]*models.AgentRun, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
 	return r.listRuns(ctx, "item_id", itemID, limit, beforeID)
 }
 
 func (r *AgentRunRepository) listRuns(ctx context.Context, scopeColumn string, scopeID, limit, beforeID int) ([]*models.AgentRun, error) {
+	if limit <= 0 || limit > MaxAgentRunPageSize+1 {
+		limit = 50
+	}
 	query := `
 		SELECT id, workspace_id, item_id, binding_id, status, queued_at, started_at, ended_at,
 		       container_id, error, triggered_by_user_id, job_kind, is_ephemeral, acting_user_id,

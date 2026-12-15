@@ -163,7 +163,7 @@ func cancelAgentRun(runs agentRunApplication) actionOperation[services.AgentRunC
 }
 
 func agentRunCursor(r *http.Request) (limit, beforeID int, err error) {
-	limit, err = parsePositiveInt(r, "page_size", 50, 200)
+	limit, err = parsePositiveInt(r, "page_size", 50, repository.MaxAgentRunPageSize)
 	if err != nil {
 		return 0, 0, err
 	}
