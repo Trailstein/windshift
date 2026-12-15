@@ -461,7 +461,7 @@ func (s *ItemLinkService) ListLinksForEntityWithChecks(userID int, entityType st
 	}
 
 	outgoing = s.FilterLinksForUser(userID, outgoing)
-	incoming = s.FilterLinksForUser(userID, incoming)
+	incoming = s.filterLinksForUser(userID, incoming, entityType == "item")
 	return outgoing, incoming, nil
 }
 
@@ -806,7 +806,10 @@ func (s *ItemLinkService) CheckEntityPermission(userID int, entityType string, e
 	if !found {
 		return &EntityNotAccessibleError{EntityType: entityType, EntityID: entityID}
 	}
+	return s.checkScopedPermission(userID, entityType, entityID, wsID, setID, workspacePerm, assetPermKey)
+}
 
+func (s *ItemLinkService) checkScopedPermission(userID int, entityType string, entityID, wsID, setID int, workspacePerm, assetPermKey string) error {
 	switch entityType {
 	case "item":
 		if s.perm == nil {
@@ -961,9 +964,36 @@ func (s *ItemLinkService) FilterLinksByAccess(links []models.ItemLink, accessibl
 }
 
 func (s *ItemLinkService) FilterLinksForUser(userID int, links []models.ItemLink) []models.ItemLink {
+	return s.filterLinksForUser(userID, links, false)
+}
+
+func (s *ItemLinkService) filterLinksForUser(userID int, links []models.ItemLink, incomingItemLinks bool) []models.ItemLink {
 	access := s.authorizeReferencedLinkScopes(userID, links)
 	visible := s.filterLinksByAccessWithScopes(links, access.workspaceKeys, access.workspaceIDs, access.testWorkspaceIDs, access.assetSetIDs, access.scopes)
-	return s.FilterPageLinksByACL(userID, visible)
+	visible = s.FilterPageLinksByACL(userID, visible)
+	if !incomingItemLinks {
+		return visible
+	}
+	editable := make(map[scopeKey]bool)
+	for i := range visible {
+		link := &visible[i]
+		scope, ok := access.scopes[scopeKey{link.SourceType, link.SourceID}]
+		if !ok {
+			continue
+		}
+		key := scopeKey{link.SourceType, link.SourceID}
+		switch link.SourceType {
+		case "test_case":
+			key.id = scope.wsID
+		case "asset":
+			key.id = scope.setID
+		}
+		if _, checked := editable[key]; !checked {
+			editable[key] = s.checkScopedPermission(userID, link.SourceType, link.SourceID, scope.wsID, scope.setID, models.PermissionItemEdit, AssetPermissionKeyEdit) == nil
+		}
+		link.CanEditSource = editable[key]
+	}
+	return visible
 }
 
 func (s *ItemLinkService) filterLinksByAccessWithScopes(links []models.ItemLink, accessibleKeys map[string]bool, accessibleWs, accessibleTestWs, accessibleSets map[int]bool, scopes map[scopeKey]endpointScope) []models.ItemLink {

@@ -3,13 +3,12 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
   import { collectionStore } from '../../stores/collectionContext.svelte.js';
-  import { authStore } from '../../stores/auth.svelte.js';
+  import { canConfigureBoard } from './boardPermissions.js';
   import SquareKanban from '@lucide/svelte/icons/square-kanban';
   import Inbox from '@lucide/svelte/icons/inbox';
   import Settings from '@lucide/svelte/icons/settings';
   import Globe from '@lucide/svelte/icons/globe';
   import ButtonGroup from '../../components/ButtonGroup.svelte';
-  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { isSystemAdmin } from '../../stores/permissions.svelte.js';
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
@@ -37,17 +36,7 @@
   const boardEnabled = $derived(viewSettingsStore.enabledViewIds(workspaceId, collectionId).includes('board'));
   const backlogEnabled = $derived(viewSettingsStore.enabledViewIds(workspaceId, collectionId).includes('backlog'));
 
-  // Views follow collection-editing rights: the workspace-default context is
-  // workspace-admin territory, while a collection's views belong to whoever
-  // can edit the collection (its creator) — mirroring the backend gates.
-  const isCollectionCreator = $derived(Boolean(
-    collectionStore.boardCollection &&
-      authStore.currentUser?.id != null &&
-      String(collectionStore.boardCollection.created_by) === String(authStore.currentUser.id)
-  ));
-  let canConfigure = $derived(
-    collectionId ? isCollectionCreator : workspacePermissions.canAdminWorkspace(workspaceId)
-  );
+  const canConfigure = $derived(canConfigureBoard(workspaceId, collectionId, collectionStore.boardCollection));
 
   // Navigation functions
   function goToBoard() {
@@ -116,7 +105,7 @@
       </button>
     {/if}
 
-    {#if collectionId && (isCollectionCreator || $isSystemAdmin)}
+    {#if collectionId && (canConfigure || $isSystemAdmin)}
       <button type="button" class={segment} data-testid="board-share" onclick={() => showSharing = true}><Globe class="w-4 h-4" />Share board</button>
     {/if}
     {#if visibleSlug}

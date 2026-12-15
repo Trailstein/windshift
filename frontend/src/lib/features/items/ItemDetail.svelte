@@ -95,6 +95,9 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
   // Bind to store values using $derived
   let item = $derived(itemDetailStore.item);
+  const itemWorkspaceId = $derived(item?.workspace_id ?? workspaceId);
+  const canEdit = $derived(workspacePermissions.canEdit(itemWorkspaceId));
+  const canCreate = $derived(workspacePermissions.canCreate(itemWorkspaceId));
   let workspace = $derived(itemDetailStore.workspace);
 
   // Show "KEY-123 Title - <site title>" in the browser tab while the item is open;
@@ -291,7 +294,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     if (isTypingInField(e)) return;
 
     // F - Focus status field
-    if (matchesShortcut(e, getShortcut('itemDetail', 'focusStatus'))) {
+    if (canEdit && matchesShortcut(e, getShortcut('itemDetail', 'focusStatus'))) {
       e.preventDefault();
       handleFocusStatus();
       return;
@@ -305,7 +308,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     }
 
     // Shift+W - Create child work item
-    if (matchesShortcut(e, getShortcut('itemDetail', 'createChild'))) {
+    if (canCreate && matchesShortcut(e, getShortcut('itemDetail', 'createChild'))) {
       e.preventDefault();
       if (availableSubIssueTypes?.length) handleHotkeyW();
       return;
@@ -505,6 +508,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   function handleShowLinkModal(data) {
+    if (!canEdit) return;
     itemDetailStore.openLinkModal(data?.preselectLinkTypeId ?? null);
   }
 
@@ -513,6 +517,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   async function handleLinkCreated({ link_type_id, target_id, target_type }) {
+    if (!canEdit) return;
 
     try {
       await itemDetailStore.createLink(link_type_id, target_id, target_type);
@@ -731,6 +736,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   async function handleCopyItem() {
+    if (!canEdit) return;
     try {
       const copiedItem = await itemDetailStore.copyItem();
 
@@ -914,13 +920,13 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
     /** @type {any[]} */
     const items = [
-      {
+      ...(canEdit ? [{
         id: 'copy',
         type: 'regular',
         icon: Copy,
         title: t('items.copyWorkItem'),
         onClick: handleCopyItem
-      },
+      }] : []),
       {
         id: 'watch',
         testid: 'item-watch-toggle',
@@ -930,9 +936,6 @@ import NativeSelect from '../../components/NativeSelect.svelte';
         onClick: toggleWatch
       }
     ];
-
-    // Use untrack to prevent creating reactive dependency that could cause infinite loops
-    const canEdit = untrack(() => workspacePermissions.canEdit(workspaceId));
 
     if (!recurrenceRule && canEdit) {
       items.push({
@@ -974,10 +977,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       );
     }
 
-    // Only show delete option if user has permission
-    // Use untrack to prevent creating reactive dependency that could cause infinite loops
-    const canDelete = untrack(() => workspacePermissions.canDelete(workspaceId));
-    if (canDelete) {
+    if (canEdit && workspacePermissions.canDelete(itemWorkspaceId)) {
       items.push(
         {
           id: 'divider-1',
@@ -1082,7 +1082,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   async function handleCreateSubTasks(selectedTasks) {
-    if (!selectedTasks.length || !item) return;
+    if (!canCreate || !selectedTasks.length || !item) return;
     aiCreating = true;
     try {
       const childTypeId = availableSubIssueTypes[0]?.id;
@@ -1130,35 +1130,32 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
   onMount(async () => {
     await loadData();
-
-    // Register context-sensitive commands for this item
-    // Pass current timer status to avoid creating reactive dependency
-    registerItemContextCommands(!!timerStore.getCurrent());
   });
   
-  // Register context commands for this work item
-  // Pass hasActiveTimer as a parameter to avoid reactive dependency on $activeTimer
-  function registerItemContextCommands(hasActiveTimer = false) {
-    if (!item) return;
+  $effect(() => {
+    if (!item) {
+      unregisterContextCommands('item-detail');
+      return;
+    }
 
     const itemKey = (() => { const k = item.workspace_key || workspace?.key; return k ? `${k}-${item.workspace_item_number}` : `ITEM-${item.workspace_item_number}`; })();
     const commands = [];
 
     // Add Link command
-    commands.push(createContextCommand({
-      id: 'add-link-to-item',
-      label: `Add Link to ${itemKey}`,
-      description: 'Link this work item to another item',
-      keywords: ['link', 'connect', 'relate', 'add', 'reference'],
-      action: () => {
-        itemDetailStore.showLinkModal = true;
-      },
-      priority: COMMAND_PRIORITIES.HIGH,
-      category: 'action'
-    }));
+    if (canEdit) {
+      commands.push(createContextCommand({
+        id: 'add-link-to-item',
+        label: `Add Link to ${itemKey}`,
+        description: 'Link this work item to another item',
+        keywords: ['link', 'connect', 'relate', 'add', 'reference'],
+        action: () => handleShowLinkModal(),
+        priority: COMMAND_PRIORITIES.HIGH,
+        category: 'action'
+      }));
+    }
 
     // Create Child Work Item command (only if sub-issue types are available)
-    if (availableSubIssueTypes && availableSubIssueTypes.length > 0) {
+    if (canCreate && availableSubIssueTypes?.length) {
       commands.push(createContextCommand({
         id: 'create-child-item',
         label: `Create Child Work Item for ${itemKey}`,
@@ -1192,8 +1189,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       }));
 
       // Start Timer command (only if no active timer)
-      // Use the passed parameter instead of reactive $activeTimer to avoid creating a dependency
-      if (!hasActiveTimer) {
+      if (!timerStore.activeTimer) {
         commands.push(createContextCommand({
           id: 'start-timer-for-item',
           label: `Start Timer for ${itemKey}`,
@@ -1224,31 +1220,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
       category: 'action'
     }));
 
-    registerContextCommands('item-detail', commands);
-  }
-  
-  // Re-register commands when item changes (for updated item key)
-  // Track previous item ID to avoid re-registering on every item property change
-  let previousCommandItemId = $state(null);
-  $effect(() => {
-    if (item && item.id !== previousCommandItemId) {
-      previousCommandItemId = item.id;
-      // Pass current timer status to avoid creating reactive dependency
-      registerItemContextCommands(!!timerStore.getCurrent());
-      populateDropdownItems();
-    }
-  });
-
-  // Re-register commands when active timer status changes
-  // This allows us to show/hide the "Start Timer" command based on timer status
-  let previousTimerStatus; // Plain variable, not reactive - prevents self-invalidation
-  $effect(() => {
-    const currentTimerStatus = !!timerStore.activeTimer;
-    if (item && previousTimerStatus !== undefined && previousTimerStatus !== currentTimerStatus) {
-      // Timer status changed, re-register commands with new status
-      registerItemContextCommands(currentTimerStatus);
-    }
-    previousTimerStatus = currentTimerStatus;
+    untrack(() => registerContextCommands('item-detail', commands));
   });
 
   // Rebuild dropdown when watch status changes
@@ -1354,6 +1326,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
   }
 
   function startCreateSubIssue() {
+    if (!canCreate) return;
     if (itemDetailStore.availableSubIssueTypes.length === 0) {
       showError(t('items.noSubIssueTypes'), t('items.cannotCreateChildItems'));
       return;
@@ -1447,8 +1420,8 @@ import NativeSelect from '../../components/NativeSelect.svelte';
     attachmentPagination={attachmentManager.pagination}
     diagrams={itemDetailStore.diagrams}
     manualActions={itemDetailStore.manualActions}
-    canCreate={untrack(() => workspacePermissions.canCreate(workspaceId))}
-    canEdit={untrack(() => workspacePermissions.canEdit(workspaceId))}
+    {canCreate}
+    {canEdit}
     onaiAction={handleAIAction}
     onnavigate={handleNavigate}
     ongoBack={handleGoBack}
@@ -1678,7 +1651,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 
 <!-- Link Item Modal -->
 <LinkItemModal
-  isOpen={itemDetailStore.showLinkModal}
+  isOpen={canEdit && itemDetailStore.showLinkModal}
   linkTypes={itemDetailStore.filteredLinkTypes}
   currentItemId={parseInt(itemId)}
   workspaceId={parseInt(workspaceId)}
@@ -1726,7 +1699,7 @@ import NativeSelect from '../../components/NativeSelect.svelte';
 {/if}
 
 <!-- Recurrence Editor Modal -->
-{#if showRecurrenceModal}
+{#if canEdit && showRecurrenceModal}
   <FormModal
     isOpen={true}
     title={t('recurrence.title')}

@@ -8,7 +8,7 @@
     prepareExcalidrawInitialData,
   } from './excalidrawSetup.js';
 
-  let { initialData = null, onChange = () => {}, theme = 'light' } = $props();
+  let { initialData = null, onChange = () => {}, theme = 'light', readOnly = false } = $props();
 
   let container;
   let excalidrawRef;
@@ -30,6 +30,7 @@
     const ExcalidrawComponent = (props) => {
       return React.createElement(Excalidraw, {
         theme: theme,
+        viewModeEnabled: readOnly || undefined,
         excalidrawAPI: (api) => {
           excalidrawRef = api;
         },

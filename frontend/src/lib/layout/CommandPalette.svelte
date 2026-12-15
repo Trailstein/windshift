@@ -18,6 +18,7 @@
   import { BUCKET, BUCKET_LABELS } from '../commands/buckets.js';
   import { rankCommands } from '../commands/rank.js';
   import { buildContext } from '../commands/context.js';
+  import { collectionStore } from '../stores/collectionContext.js';
   import { buildCommands } from '../commands/buildCommands.js';
   import { executeCommand as runCommand } from '../commands/executor.js';
   import {
@@ -150,6 +151,7 @@
 
   const commands = $derived(buildCommands(
     buildContext({
+      collection: collectionStore.boardCollection,
       route: $currentRoute,
       permissions: $permissionStore,
       isSystemAdmin: $isSystemAdmin,

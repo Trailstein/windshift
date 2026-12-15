@@ -77,10 +77,7 @@
     $permissionStore.userPermissionKeys?.has('milestone.create') || $isSystemAdmin
   );
   const canCreateWorkspace = $derived(
-    hasWorkspaceContext && (
-      workspacePermissions.canAdminWorkspace(workspaceId) ||
-      workspacePermissions.hasPermission(workspaceId, 'item.edit')
-    )
+    hasWorkspaceContext && workspacePermissions.hasPermission(workspaceId, 'item.edit')
   );
   const canCreate = $derived(
     allowCreate === false

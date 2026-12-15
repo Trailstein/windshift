@@ -350,10 +350,7 @@
   );
 
   // Permission-based editability
-  const canEdit = $derived.by(() => {
-    const wsId = workspace?.id || item?.workspace_id;
-    return wsId ? workspacePermissions.canEdit(wsId) : false;
-  });
+  const canEdit = $derived(!!detailWorkspaceId && workspacePermissions.canEdit(detailWorkspaceId));
 
   function getCustomFieldDefinition(fieldId) {
     return customFieldDefinitions.find(field => field.id === parseInt(fieldId));
@@ -1174,14 +1171,14 @@
     <!-- Recurrence Section -->
     {#if recurrenceRule}
     <div class="mb-1">
-      <div
+      <button
+        type="button"
+        disabled={!canEdit}
         data-testid="item-recurrence-summary"
-        class="hover-bg w-full min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 text-sm transition-colors rounded group"
-        role="button"
-        tabindex="0"
+        class="w-full min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 text-sm transition-colors rounded group"
+        class:hover-bg={canEdit}
         onclick={() => oneditRecurrence?.()}
-        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); oneditRecurrence?.(); } }}
-              >
+      >
         <div class="flex shrink-0 items-center gap-1.5">
           <Repeat class="w-3.5 h-3.5" style="color: var(--ds-icon-subtle);" />
           <Text variant="subtle" size="sm" class="whitespace-nowrap">{t('recurrence.title')}</Text>
@@ -1190,7 +1187,7 @@
             <Lozenge color={recurrenceRule.is_active ? 'green' : 'neutral'} text={recurrenceRule.is_active ? t('recurrence.active') : t('recurrence.inactive')} />
             <TruncatedFieldValue value={rruleToText(recurrenceRule.rrule)} />
         </div>
-      </div>
+      </button>
     </div>
     {/if}
 
@@ -1340,6 +1337,7 @@
     <!-- Development Links (SCM) - only show for non-personal workspaces -->
     {#if workspace && !workspace.is_personal && item?.id}
       <ItemSCMLinks
+        {canEdit}
         bind:this={scmLinksRef}
         itemId={item.id}
         onaddlink={() => showAddSCMLinkModal = true}
@@ -1380,6 +1378,7 @@
 
     {#if item?.id}
       <ItemIntegrationLinks
+        {canEdit}
         bind:this={integrationLinksRef}
         itemId={item.id}
         onaddlink={() => showAddIntegrationLinkModal = true}

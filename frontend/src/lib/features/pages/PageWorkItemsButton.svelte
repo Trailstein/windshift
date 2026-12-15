@@ -8,6 +8,7 @@
   import X from '@lucide/svelte/icons/x';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
   import { links } from '../../api/configuration.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import StatusBadge from '../../components/StatusBadge.svelte';
@@ -25,6 +26,7 @@
     workspaceId,
     pageId,
     pageLinks = [],
+    canEditPage = false,
     loading = false,
     pageLinkTypeId = null,
     onlinkCreated = () => {},
@@ -43,6 +45,16 @@
   });
 
   let count = $derived(pageLinks.length);
+  const canAdd = $derived(pageLinkTypeId != null && workspacePermissions.canEdit(workspaceId));
+  function canLinkItem(item) {
+    return canAdd && Number(item.workspace_id) === Number(workspaceId);
+  }
+
+  function canUnlink(link) {
+    if (link.source_type === 'item') return workspacePermissions.canEdit(link.source_workspace_id);
+    return link.source_type === 'page' && Number(link.source_id) === Number(pageId) && canEditPage;
+  }
+
   let mode = $state('list'); // 'list' or 'add'
   let searchQuery = $state('');
   let searchResults = $state([]);
@@ -94,7 +106,7 @@
     try {
       const results = await links.search(q, 'item', 10);
       if (version !== searchVersion) return;
-      searchResults = Array.isArray(results) ? results : [];
+      searchResults = Array.isArray(results) ? results.filter(canLinkItem) : [];
       highlightedIndex = searchResults.length > 0 ? 0 : -1;
     } catch (err) {
       if (version !== searchVersion) return;
@@ -106,7 +118,7 @@
   }
 
   async function linkItem(item) {
-    if (!pageLinkTypeId || submitting) return;
+    if (submitting || !canLinkItem(item)) return;
     submitting = true;
     try {
       const link = await links.create({
@@ -125,10 +137,11 @@
     }
   }
 
-  async function unlinkItem(linkId) {
+  async function unlinkItem(link) {
+    if (!canUnlink(link)) return;
     try {
-      await links.delete(linkId);
-      onlinkRemoved(linkId);
+      await links.delete(link.id);
+      onlinkRemoved(link.id);
     } catch (err) {
       errorToast(err?.message || t('pages.workItemsErrorUnlink'));
     }
@@ -173,7 +186,7 @@
   <div use:melt={$content} use:ownedPopup={{ close: () => { $open = false; } }} class="popover" data-testid="page-work-items-popover">
     <header class="popover-header">
       <span class="title">{t('pages.workItemsTitle')}</span>
-      {#if pageLinkTypeId != null && mode === 'list'}
+      {#if canAdd && mode === 'list'}
         <button
           type="button"
           class="add-btn"
@@ -248,7 +261,7 @@
       {:else if pageLinks.length > 0}
         <ul class="list">
           {#each pageLinks as link}
-            {@const isCurrentPage = link.target_type === 'page' && link.target_id === pageId}
+            {@const isCurrentPage = link.target_type === 'page' && Number(link.target_id) === Number(pageId)}
             {@const linkedItemId = isCurrentPage ? link.source_id : link.target_id}
             {@const linkedItemTitle = isCurrentPage ? link.source_title : link.target_title}
             {@const linkedItemWorkspaceKey = isCurrentPage ? link.source_workspace_key : link.target_workspace_key}
@@ -278,16 +291,18 @@
                   />
                 {/if}
               </a>
-              <button
-                type="button"
-                class="row-delete"
-                aria-label={t('pages.removeWorkItemLink')}
-                title={t('pages.removeWorkItemLink')}
-                onclick={() => unlinkItem(link.id)}
-                data-testid="page-work-items-unlink"
-              >
-                <Trash2 size={14} />
-              </button>
+              {#if canUnlink(link)}
+                <button
+                  type="button"
+                  class="row-delete"
+                  aria-label={t('pages.removeWorkItemLink')}
+                  title={t('pages.removeWorkItemLink')}
+                  onclick={() => unlinkItem(link)}
+                  data-testid="page-work-items-unlink"
+                >
+                  <Trash2 size={14} />
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>

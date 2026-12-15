@@ -11,6 +11,7 @@
   import { CARD_SELECTABLE_FIELDS } from '../stores/fieldConfig.js';
   import { confirm } from '../composables/useConfirm.js';
   import { registerReorderable } from '../composables/reorderableDrag.js';
+  import { canConfigureBoard } from '../features/collections/boardPermissions.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { collectionStore } from '../stores/collectionContext.svelte.js';
   import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
@@ -92,14 +93,8 @@
 
   const styles = useGradientStyles();
 
-  // The workspace-default board config (collectionId == null) writes a row
-  // that applies to every viewer of the workspace, so the backend requires
-  // `workspace.admin` on those mutations. Collection-specific configs are
-  // still gated by collection ownership on the backend — the frontend trusts
-  // the backend on that path.
-  let canConfigure = $derived(
-    collectionId != null || workspacePermissions.canAdminWorkspace(workspaceId)
-  );
+  let collection = $state(null);
+  const canConfigure = $derived(canConfigureBoard(workspaceId, collectionId, collection));
 
   // Custom-field administration is global and system-administrator-only. A
   // workspace administrator who is not a system administrator must not be
@@ -185,6 +180,7 @@
       itemTypes = data.itemTypes;
       customFieldDefinitions = data.customFieldDefinitions;
       currentCollectionName = data.collection?.name || 'Default';
+      collection = data.collection;
       isPublicCollection = data.collection?.is_public === true;
       publicSlug = isPublicCollection && data.collection?.public_slug
         ? data.collection.public_slug

@@ -12,8 +12,7 @@ export function milestoneWorkspaceId(milestone) {
 /**
  * Whether the user may edit, release, delete, and link pages to the
  * milestone. Mirrors the server rule: global milestones need the global
- * `milestone.create` permission; workspace milestones need `item.edit` (or
- * workspace admin) in the milestone's own workspace.
+ * `milestone.create` permission; local ones need `item.edit` in their workspace.
  *
  * @param {object | null} milestone milestone record
  * @param {{ isSystemAdmin?: boolean, hasGlobalPermission: (key: string) => boolean, hasWorkspacePermission: (workspaceId: number, key: string) => boolean }} access
@@ -24,10 +23,7 @@ export function canManageMilestone(milestone, access) {
   if (milestone.is_global) return access.hasGlobalPermission('milestone.create');
   const workspaceId = milestoneWorkspaceId(milestone);
   if (workspaceId == null) return false;
-  return (
-    access.hasWorkspacePermission(workspaceId, 'workspace.admin') ||
-    access.hasWorkspacePermission(workspaceId, 'item.edit')
-  );
+  return access.hasWorkspacePermission(workspaceId, 'item.edit');
 }
 
 /**

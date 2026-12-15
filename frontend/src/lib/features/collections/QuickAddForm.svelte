@@ -383,7 +383,7 @@
         class="!size-7 !p-0"
         dataTestid="quick-add-create"
         title={t('common.create')}
-        disabled={formState.loadingTypes || !formState.itemTypeId || (workspacesPending && !formState.workspaceId)}
+        disabled={formState.saving || formState.loadingTypes || !formState.itemTypeId || (workspacesPending && !formState.workspaceId)}
       />
     {:else}
       <Button
@@ -393,7 +393,7 @@
         onclick={() => onCreate(parentId)}
         class="!h-6 !px-1 !text-xs !gap-1"
         dataTestid="quick-add-create"
-        disabled={formState.loadingTypes || !formState.itemTypeId || (workspacesPending && !formState.workspaceId)}
+        disabled={formState.saving || formState.loadingTypes || !formState.itemTypeId || (workspacesPending && !formState.workspaceId)}
       >
         {t('common.create')}
       </Button>

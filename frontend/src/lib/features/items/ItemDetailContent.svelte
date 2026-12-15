@@ -348,6 +348,7 @@
         <div class="flex-1 w-0 min-w-0 pt-6 pb-6 overflow-y-auto overflow-x-hidden">
           <div class="{isModal ? '' : 'max-w-5xl mx-auto'} px-10">
           <ItemDetailBreadcrumbs
+            {canEdit}
             {workspace}
             {parentHierarchy}
             {currentItemType}
@@ -527,6 +528,7 @@
 <!-- Diagram Modal (lazy-loaded) -->
 {#if showDiagramModal && item && DiagramModal}
   <DiagramModal
+    readOnly={!canEdit}
     itemId={item.id}
     diagram={editingDiagram}
     onClose={handleCloseDiagramModal}

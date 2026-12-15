@@ -1,17 +1,15 @@
 import { untrack } from 'svelte';
 import { collections } from '../../api/collections.js';
-import { authStore } from '../../stores/auth.svelte.js';
 import { collectionStore } from '../../stores/collectionContext.js';
 import { t } from '../../stores/i18n.svelte.js';
 import { errorToast } from '../../stores/toasts.svelte.js';
 import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
-import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
 import {
   buildListColumnConfiguration,
   DEFAULT_LIST_COLUMNS,
   listColumnsFromConfig,
 } from '../../utils/workItemListColumns.js';
-import { canConfigureListColumns } from './collectionService.js';
+import { canConfigureBoard } from './boardPermissions.js';
 
 /**
  * Shared list-column configuration for list-shaped collection views (list,
@@ -25,16 +23,9 @@ export function useListColumnConfig(getScope) {
   let columns = $state([]);
   let loadToken = 0;
 
-  // Collection columns follow collection ownership; workspace defaults follow
-  // workspace administration. Mirrors the backend board-write authorization.
   const canConfigure = $derived.by(() => {
     const { workspaceId, collectionId } = getScope();
-    return canConfigureListColumns({
-      collectionId,
-      collectionOwnerId: collectionStore.boardCollection?.created_by ?? null,
-      currentUserId: authStore.currentUser?.id ?? null,
-      canAdminWorkspace: workspacePermissions.canAdminWorkspace(workspaceId),
-    });
+    return canConfigureBoard(workspaceId, collectionId, collectionStore.boardCollection);
   });
 
   // Board config depends only on the viewed collection/workspace, not on the
@@ -62,6 +53,7 @@ export function useListColumnConfig(getScope) {
   }
 
   async function save(newColumns) {
+    if (!canConfigure) return;
     const { workspaceId, collectionId } = getScope();
     try {
       const configData = buildListColumnConfiguration(boardConfig, newColumns);

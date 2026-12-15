@@ -3,7 +3,7 @@
   import { useEventListener } from 'runed';
   import { items } from '../../api/items.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { getCollection, checkItemVisibility } from '../collections/collectionService.js';
+  import { resolveCreatedItemMembership } from './collectionService.js';
   import {
     collectionStore,
     reloadCollection,
@@ -12,6 +12,7 @@
   import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
   import { collectionPreferences } from '../../stores/collectionPreferences.svelte.js';
   import { workspacesStore } from '../../stores/workspaces.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { capabilitiesStore } from '../../stores/capabilities.svelte.js';
   import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
   import { useGradientStyles, loadWorkspaceGradient } from '../../stores/workspaceGradient.svelte.js';
@@ -70,7 +71,9 @@
   let itemTypes = $derived(workspaceDataStore.itemTypes);
   let statuses = $derived(workspaceDataStore.statuses);
   let statusCategories = $derived(workspaceDataStore.statusCategories);
-  let workspaces = $derived($workspacesStore.regularWorkspaces || []);
+  const workspaces = $derived(
+    ($workspacesStore.regularWorkspaces || []).filter(w => workspacePermissions.canCreate(w.id))
+  );
   let directoryReady = $derived($workspacesStore.loaded);
   let currentParentId = $state(null); // null = root level, otherwise parent ID for current backbone
   let hierarchyBreadcrumbs = $state([]); // Navigation breadcrumbs for hierarchy levels
@@ -383,12 +386,8 @@
     });
   });
 
-  function registerMapItem(element, itemId) {
-    const cleanup = draggable({
-      element,
-      getInitialData: () => ({ itemId })
-    });
-    return { destroy: cleanup };
+  function canEditItem(item) {
+    return item && workspacePermissions.canEdit(item.workspace_id ?? workspaceId);
   }
 
   function registerMapDropZone(element, target) {
@@ -438,6 +437,7 @@
   }
 
   async function moveItemToParent(itemId, newParentId, laneKey = null) {
+    if (!canEditItem(hierarchy.allItems.find(item => item.id === itemId))) return;
     try {
 
       // Update the item's parent_id
@@ -505,7 +505,7 @@
   }
 
   function canAddChildren(parentId) {
-    return availableChildTypes(parentId).length > 0;
+    return workspaces.length > 0 && availableChildTypes(parentId).length > 0;
   }
 
   function quickAddKey(parentId, laneKey) {
@@ -516,30 +516,20 @@
     const stateKey = quickAddKey(parentId, laneKey);
     const availableTypes = availableChildTypes(parentId);
 
-    // No child types means there is nothing to offer; the add card is hidden
-    // in that case, so this is only a guard against a stale render.
-    if (availableTypes.length === 0) {
-      return;
-    }
+    if (!workspaces.length || !availableTypes.length) return;
 
-    // Preselect workspace: current workspace > single workspace > null
-    let preselectedWorkspaceId = null;
-    if (workspaceId) {
-      // Use current workspace if available
-      preselectedWorkspaceId = parseInt(workspaceId);
-    } else if (workspaces.length === 1) {
-      // Fall back to single workspace if only one exists
-      preselectedWorkspaceId = workspaces[0].id;
-    }
+    const preselectedWorkspaceId = workspaces.find(w => w.id === Number(workspaceId))?.id
+      ?? (workspaces.length === 1 ? workspaces[0].id : null);
 
     quickAddState[stateKey] = {
       show: true,
       parentId,
       laneKey,
       workspaceId: preselectedWorkspaceId,
-      itemTypeId: availableTypes.length > 0 ? availableTypes[0].id : null,
+      itemTypeId: availableTypes[0].id,
       availableTypes: availableTypes,
       title: '',
+      saving: false,
       error: null
     };
 
@@ -558,11 +548,11 @@
 
   async function createChildItem(stateKey) {
     const state = quickAddState[stateKey];
-    if (!state) return;
+    if (!state || state.saving) return;
     const parentId = state.parentId;
 
     // Validate
-    if (!state.workspaceId) {
+    if (!state.workspaceId || !workspacePermissions.canCreate(state.workspaceId)) {
       quickAddState[stateKey].error = 'Please select a workspace';
       return;
     }
@@ -575,40 +565,33 @@
       return;
     }
 
+    state.saving = true;
+    let newItem;
     try {
-      const newItem = await items.create({
+      const lane = swimlanes?.find(l => l.key === state.laneKey);
+      const { transitionToStatusId, ...fields } = lane
+        ? laneDropUpdate(lane, swimlaneDimension, statuses)
+        : {};
+      newItem = await items.create({
         workspace_id: state.workspaceId,
         item_type_id: state.itemTypeId,
         title: state.title.trim(),
         description: '',
-        parent_id: parentId
+        parent_id: parentId,
+        ...fields,
+        ...(transitionToStatusId != null ? { status_id: transitionToStatusId } : {})
       });
-
-      // Place the new card into the lane it was created from
-      const lane = swimlanes?.find((l) => l.key === state.laneKey);
-      if (lane) {
-        const laneUpdate = laneDropUpdate(lane, swimlaneDimension, statuses);
-        if (laneUpdate.transitionToStatusId != null) {
-          await items.transition(newItem.id, laneUpdate.transitionToStatusId);
-        }
-        const fields = { ...laneUpdate };
-        delete fields.transitionToStatusId;
-        if (Object.keys(fields).length > 0) {
-          await items.update(newItem.id, fields);
-        }
-      }
-
-      // Check if the created item will be visible in the current collection view
-      const filters = { workspace_id: workspaceId };
-
-      if (collectionId) {
-        const collection = await getCollection(collectionId);
-        if (collection?.ql_query) {
-          filters.ql = collection.ql_query;
-        }
-      }
-
-      const membership = await checkItemVisibility(newItem.id, filters);
+    } catch (error) {
+      console.error('Failed to create child item:', error);
+      state.saving = false;
+      state.error = 'Failed to create item: ' + (error.message || error);
+      return;
+    }
+    if (quickAddState[stateKey] === state) cancelQuickAdd(stateKey);
+    try {
+      const membership = await resolveCreatedItemMembership(newItem, {
+        workspaceId, collectionId, subFilterQL: collectionStore.effectiveSubFilterQL
+      });
 
       if (membership === 'unknown') {
         // Never guess membership after a failed verification; reconcile instead.
@@ -625,14 +608,11 @@
           onOpen: () => openItem(newItem),
         });
       }
-
-      // Reset state and reload
-      cancelQuickAdd(stateKey);
-      reloadCollection();
     } catch (error) {
-      console.error('Failed to create child item:', error);
-      quickAddState[stateKey].error = 'Failed to create item: ' + (error.message || error);
+      console.error('Failed to check created card visibility:', error);
+      scheduleCollectionReconciliation();
     }
+    reloadCollection();
   }
 
   function updateQuickAddField(stateKey, field, value) {
@@ -650,6 +630,7 @@
   }
 
   async function saveEditingItem(item, draft) {
+    if (!canEditItem(item)) return;
     const title = String(draft ?? '').trim();
     if (!title || title === item.title) return;
 
@@ -858,14 +839,16 @@
 
         {#snippet childCard(childItem)}
           {@const childItemType = getItemTypeInfo(childItem.item_type_id)}
+          {@const editable = canEditItem(childItem)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
-            use:registerMapItem={childItem.id}
-            class="item-card rounded border p-3 cursor-move"
+            {@attach editable ? element => draggable({ element, getInitialData: () => ({ itemId: childItem.id }) }) : undefined}
+            class="item-card rounded border p-3"
+            class:cursor-move={editable}
             style="box-shadow: var(--ds-shadow-raised); {styles.cardStyle(4)}"
             data-item-id={childItem.id}
             data-testid="draggable-item-{childItem.id}"
-            ondblclick={(e) => startEditingItem(childItem, e)}
+            ondblclick={editable ? (e) => startEditingItem(childItem, e) : undefined}
           >
             <!-- Title -->
             <EditableField
@@ -873,7 +856,7 @@
               headless
               multiline
               value={childItem.title}
-              editable={true}
+              {editable}
               oncommit={(draft) => saveEditingItem(childItem, draft)}
             >
               {#snippet display()}

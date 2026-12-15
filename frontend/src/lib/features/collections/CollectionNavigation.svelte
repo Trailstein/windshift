@@ -12,7 +12,7 @@
   import { t } from '../../stores/i18n.svelte.js';
   import { currentRoute } from '../../router.js';
   import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
-  import { authStore } from '../../stores/auth.svelte.js';
+  import { canConfigureBoard } from './boardPermissions.js';
   import Tooltip from '../../components/Tooltip.svelte';
   import Button from '../../components/Button.svelte';
   import { uiStore, WS_SIDEBAR_DEFAULT_WIDTH } from '../../stores/ui.svelte.js';
@@ -59,14 +59,7 @@
 
   // Collection views are creator-owned (backend gate), so only the creator
   // gets the navigation-config entry point.
-  let canConfigureNav = $derived(
-    Boolean(
-      collectionId &&
-        collectionStore.boardCollection &&
-        authStore.currentUser?.id != null &&
-        String(collectionStore.boardCollection.created_by) === String(authStore.currentUser.id)
-    )
-  );
+  const canConfigureNav = $derived(canConfigureBoard(null, collectionId, collectionStore.boardCollection));
   let navConfigUrl = $derived(`/collections/${collectionId}/nav-config`);
   let isNavConfigActive = $derived($currentRoute.view === 'collection-nav-config');
 

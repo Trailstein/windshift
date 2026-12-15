@@ -212,7 +212,7 @@
         >
           <EditableField
             value={item.story_points ?? null}
-            editable={!storyPointsSaving}
+            editable={!!onStoryPointsChange && !storyPointsSaving}
             oncommit={commitStoryPoints}
             stopPropagation
           >
@@ -220,8 +220,8 @@
               <span
                 class="inline-flex items-center gap-1 rounded px-2 py-1 text-xs tabular-nums transition-colors hover:bg-black/5 dark:hover:bg-white/10"
                 style="color: var(--ds-text-subtle);"
-                title={t('items.setField', { field: t('items.storyPoints') })}
-                aria-label={t('items.setField', { field: t('items.storyPoints') })}
+                title={onStoryPointsChange ? t('items.setField', { field: t('items.storyPoints') }) : t('items.storyPoints')}
+                aria-label={onStoryPointsChange ? t('items.setField', { field: t('items.storyPoints') }) : t('items.storyPoints')}
                 data-testid={`backlog-story-points-button-${item.id}`}
               >
                 <span style="color: var(--ds-text);">{item.story_points ?? t('items.notSet')}</span>

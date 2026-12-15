@@ -1,3 +1,4 @@
+import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
 import { BUCKET } from '../buckets.js';
 import { createCommand } from '../types.js';
 
@@ -18,6 +19,10 @@ function dispatchCreateModal(type, workspaceId) {
  */
 export function createProvider(ctx) {
   const { t, workspaceId } = ctx;
+  const allowed = (permission) =>
+    ctx.isSystemAdmin || ctx.permissions?.userPermissionKeys?.has(permission);
+  const canCreateMilestone =
+    (workspaceId && workspacePermissions.canEdit(workspaceId)) || allowed('milestone.create');
 
   const make = (id, createType, labelKey, descriptionKey, keywords) =>
     createCommand({
@@ -37,20 +42,22 @@ export function createProvider(ctx) {
       'commandPalette.commands.createWorkItem.description',
       ['create', 'new', 'work', 'item', 'task', 'issue']
     ),
-    make(
-      'create-workspace',
-      'workspace',
-      'commandPalette.commands.createWorkspace.label',
-      'commandPalette.commands.createWorkspace.description',
-      ['create', 'new', 'workspace', 'project', 'space']
-    ),
-    make(
-      'create-milestone',
-      'milestone',
-      'commandPalette.commands.createMilestone.label',
-      'commandPalette.commands.createMilestone.description',
-      ['create', 'new', 'milestone', 'target', 'deadline']
-    ),
+    allowed('workspace.create') &&
+      make(
+        'create-workspace',
+        'workspace',
+        'commandPalette.commands.createWorkspace.label',
+        'commandPalette.commands.createWorkspace.description',
+        ['create', 'new', 'workspace', 'project', 'space']
+      ),
+    canCreateMilestone &&
+      make(
+        'create-milestone',
+        'milestone',
+        'commandPalette.commands.createMilestone.label',
+        'commandPalette.commands.createMilestone.description',
+        ['create', 'new', 'milestone', 'target', 'deadline']
+      ),
     make(
       'create-collection',
       'collection',
@@ -58,5 +65,5 @@ export function createProvider(ctx) {
       'commandPalette.commands.createCollection.description',
       ['create', 'new', 'collection', 'group']
     ),
-  ];
+  ].filter(Boolean);
 }

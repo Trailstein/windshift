@@ -1,4 +1,5 @@
 <script>
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Play from '@lucide/svelte/icons/play';
@@ -58,7 +59,8 @@
     if (iteration.end_date) parts.push(formatDateOnly(iteration.end_date));
     return parts.length > 0 ? parts.join(' - ') : null;
   });
-  let canManage = $derived(iteration && !iteration.readOnly && !iteration.is_global);
+  let canManage = $derived(iteration && !iteration.readOnly && !iteration.is_global &&
+    workspacePermissions.canEdit(iteration.workspace_id ?? workspace?.id));
   let canStart = $derived(canManage && iteration.status === 'planned');
   let canComplete = $derived(canManage && iteration.status === 'active');
   let sectionId = $derived(iteration ? iteration.id : 'unassigned');

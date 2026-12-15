@@ -1,4 +1,5 @@
 <script>
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { items } from '../api/items.js';
   import { currentRoute, navigate } from '../router.js';
   import { useMobileDraft } from './useMobileDraft.svelte.js';
@@ -28,6 +29,7 @@
   let descriptionField = $state(null);
   let saving = $state(false);
   let error = $state('');
+  const canEdit = $derived(!!item && !loading && !loadErrored && workspacePermissions.canEdit(item.workspace_id));
 
   // Unsaved-input guard and draft persistence: edits ask for confirmation
   // before leaving and survive a reload or app kill until saved or discarded.
@@ -44,11 +46,11 @@
       if (typeof saved?.description === 'string') description = saved.description;
     },
     shouldWrite: () => isDirty,
-    canHydrate: () => !!item,
+    canHydrate: () => canEdit,
   });
 
   const pageTitle = $derived(formatItemKey(item) || t('mobile.item.edit'));
-  const canSave = $derived(title.trim() !== '' && !saving && isDirty);
+  const canSave = $derived(canEdit && title.trim() !== '' && !saving && isDirty);
 
   $effect(() => {
     const id = itemId;
@@ -145,6 +147,7 @@
            textarea: long titles wrap instead of scrolling out of view. -->
       <textarea
         class="hero-title"
+        readonly={!canEdit}
         bind:value={title}
         placeholder={t('createModal.issueTitle')}
         autocomplete="off"
@@ -156,6 +159,7 @@
       ></textarea>
       <textarea
         class="hero-desc"
+        readonly={!canEdit}
         bind:value={description}
         bind:this={descriptionField}
         rows={12}

@@ -48,16 +48,7 @@
     $permissionStore.userPermissionKeys?.has('iteration.manage') || $isSystemAdmin
   );
 
-  const canCreate = $derived.by(() => {
-    if ($isSystemAdmin) return true;
-    if (isGlobalView) {
-      return canManageGlobal;
-    } else {
-      // For local iterations, require workspace.admin or item.edit (which is what backend checks)
-      return workspacePermissions.canAdminWorkspace(workspaceId) || 
-             workspacePermissions.hasPermission(workspaceId, 'item.edit');
-    }
-  });
+  const canCreate = $derived(isGlobalView ? canManageGlobal : workspacePermissions.canEdit(workspaceId));
 
   // Filter iterations by active type when in global view
   let filteredIterations = $derived.by(() => {
@@ -180,8 +171,7 @@
   function buildIterationDropdownItems(iteration) {
     const canManage = iteration.is_global 
       ? canManageGlobal 
-      : (workspacePermissions.canAdminWorkspace(iteration.workspace_id || workspaceId) || 
-         workspacePermissions.hasPermission(iteration.workspace_id || workspaceId, 'item.edit'));
+      : workspacePermissions.canEdit(iteration.workspace_id || workspaceId);
 
     const items = [];
     if (canManage) {

@@ -52,6 +52,13 @@
   const TEST_LINK_TYPE_ID = 1;
 
   let currentItemId = $derived(parseInt(itemId));
+  const canAddLink = $derived(workspacePermissions.canEdit(item?.workspace_id ?? workspaceId));
+
+  function canRemoveLink(link) {
+    if (link.source_type !== 'item') return link.can_edit_source === true;
+    if (link.source_id === currentItemId) return canAddLink;
+    return workspacePermissions.canEdit(link.source_workspace_id);
+  }
 
   let workItemLinks = $derived(
     itemLinks.filter((l) => l.source_type !== 'page' && l.target_type !== 'page')
@@ -194,6 +201,7 @@
 
       const draggableCleanup = draggable({
         element,
+        canDrag: () => workspacePermissions.canEdit(childItem.workspace_id ?? workspaceId),
         getInitialData: () => ({
           item: childItem,
           type: 'child-item'
@@ -257,6 +265,7 @@
   }
 
   async function handleEdgeBasedDrop(draggedItem, targetItem, closestEdge) {
+    if (!workspacePermissions.canEdit(draggedItem.workspace_id ?? workspaceId)) return;
     const dropId = `${draggedItem.id}-edge-${targetItem.id}-${closestEdge}`;
 
     try {
@@ -345,6 +354,7 @@
           <Link2 class="w-4 h-4" style="color: var(--ds-text-subtle);" />
           <h3 class="ds-text-metadata font-medium uppercase tracking-wider" style="color: var(--ds-text-subtle);">{t('items.linkedItems')}</h3>
         </div>
+        {#if canAddLink}
         <button
           type="button"
           data-testid="add-link-button"
@@ -354,6 +364,7 @@
           <Plus class="w-3 h-3" />
           {t('common.add')}
         </button>
+        {/if}
       </div>
 
       {#if loadingLinks}
@@ -363,7 +374,7 @@
       {:else}
       <div class="space-y-2">
         {#each workItemLinks as link}
-          {@const isCurrentSource = link.source_id === currentItemId}
+          {@const isCurrentSource = link.source_type === 'item' && link.source_id === currentItemId}
           {@const linkedItemType = isCurrentSource ? link.target_type : link.source_type}
           {@const linkedItemId = isCurrentSource ? link.target_id : link.source_id}
           {@const linkedItemWorkspaceId = isCurrentSource ? link.target_workspace_id : link.source_workspace_id}
@@ -446,6 +457,7 @@
                   showDot={false}
                 />
               {/if}
+              {#if canRemoveLink(link)}
               <button
                 data-testid="linked-item-delete"
                 class="delete-button p-1 rounded hidden group-hover:flex cursor-pointer"
@@ -454,6 +466,7 @@
               >
                 <Trash2 class="w-4 h-4" />
               </button>
+              {/if}
             </div>
           </div>
         {/each}
@@ -472,7 +485,7 @@
           <GroupIcon class="w-4 h-4" style="color: var(--ds-text-subtle);" />
           <h3 class="ds-text-metadata font-semibold uppercase tracking-wider" style="color: var(--ds-text-subtle);">{group.title}</h3>
         </div>
-        {#if group.linkTypeId != null}
+        {#if canAddLink && group.linkTypeId != null}
           <button
             type="button"
             data-testid={group.id === 'requirements' ? 'add-requirement-link-button' : 'add-page-link-button'}
@@ -541,6 +554,7 @@
                   {pageLinkTypeLabel}
                 </span>
               {/if}
+              {#if canRemoveLink(link)}
               <button
                 data-testid="linked-page-delete"
                 class="delete-button p-1 rounded hidden group-hover:flex cursor-pointer"
@@ -549,6 +563,7 @@
               >
                 <Trash2 class="w-4 h-4" />
               </button>
+              {/if}
             </div>
           </div>
         {/each}
@@ -585,7 +600,7 @@
                 <DropIndicator edge={dragState.get(childItem.id)?.closestEdge} gap={childRowGap} />
               {/if}
               <div class="flex items-center gap-3 flex-1 min-w-0">
-                {#if isLowestLevel}
+                {#if isLowestLevel && workspacePermissions.canEdit(childItem.workspace_id ?? workspaceId)}
                   <div class="cursor-grab active:cursor-grabbing flex-shrink-0" style="color: var(--ds-text-subtle);">
                     <GripVertical class="w-4 h-4" />
                   </div>

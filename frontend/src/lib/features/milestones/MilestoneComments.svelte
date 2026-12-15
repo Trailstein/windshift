@@ -26,6 +26,8 @@
 	// item comment feed: the newest page first, then Load more follows
 	// next_cursor to older comments.
 	let { milestoneId, workspaceId = null } = $props();
+	const canComment = $derived(Boolean(authStore.currentUser) &&
+		(workspaceId == null || workspacePermissions.canComment(workspaceId)));
 
 	const submitShortcut = getShortcut('description', 'save');
 	const COMMENT_PAGE_SIZE = 25;
@@ -101,7 +103,7 @@
 	}
 
 	async function submitComment() {
-		if (!newCommentContent.trim() || !authStore.currentUser || isSubmitting) return;
+		if (!canComment || !newCommentContent.trim() || isSubmitting) return;
 		isSubmitting = true;
 		error = '';
 		try {
@@ -207,7 +209,7 @@
 	{#if loading}
 		<StateDisplay type="loading" />
 	{:else}
-		{#if authStore.currentUser}
+		{#if canComment}
 			<div class="mb-6 flex items-start space-x-3">
 				<div class="flex-shrink-0">
 					<Avatar

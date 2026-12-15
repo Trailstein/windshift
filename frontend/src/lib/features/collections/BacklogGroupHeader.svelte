@@ -18,6 +18,7 @@
     onToggleCollapse,
     sectionDndAction = () => {},
     groupDndAction = () => {},
+    canDrag = false,
     virtualRow = null,
     ...rowProps
   } = $props();
@@ -80,7 +81,7 @@
   data-testid={`backlog-group-${sectionId}-${group.groupId}`} data-backlog-group-header>
   <BacklogItemRow {.../** @type {any} */ (rowProps)} item={parent} {sectionId} deferred={false}
     dragKey={groupHeaderDragKey(sectionId, parent.id)}
-    readOnly={!isBacklogItem} showDragHandle growTitle={false}
+    readOnly={!isBacklogItem} showDragHandle={canDrag} growTitle={false}
     itemDndAction={groupDndAction}
     leadingExtra={chevron} trailingExtra={summary}
   />

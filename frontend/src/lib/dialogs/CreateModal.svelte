@@ -55,7 +55,7 @@
       { value: 'work-item', label: t('createModal.workItem'), icon: FileText }
     ];
 
-    if ($permissionStore.userPermissionKeys?.has('milestone.create') || $isSystemAdmin) {
+    if (localMilestoneWorkspaceId || $permissionStore.userPermissionKeys?.has('milestone.create') || $isSystemAdmin) {
       options.push({ value: 'milestone', label: t('createModal.milestone'), icon: Target });
     }
 
@@ -89,8 +89,12 @@
     oncreated = null
   } = $props();
 
+  const localMilestoneWorkspaceId = $derived(
+    initialWorkspaceId && workspacePermissions.canEdit(initialWorkspaceId) ? Number(initialWorkspaceId) : null
+  );
   // svelte-ignore state_referenced_locally
   let selectedType = $state(lockedType || initialType);
+  const typeAllowed = $derived(typeOptions.some(option => option.value === selectedType));
 
   // Set once item creation commits so a failed post-create step can be retried
   // without creating a duplicate.
@@ -261,6 +265,7 @@
 
   // Check if form is valid for submit button
   let isFormValid = $derived.by(() => {
+    if (!typeAllowed) return false;
     switch (selectedType) {
       case 'work-item':
         return workItemFormStore.formData.name.trim() !== '' && workItemFormStore.formData.workspace_id;
@@ -419,7 +424,7 @@
   }
 
   async function handleSubmit() {
-    if (submitting) return;
+    if (submitting || !typeAllowed) return;
     submitting = true;
     try {
       if (selectedType === 'work-item') {
@@ -478,25 +483,14 @@
         recoverableItemId = null;
         close();
       } else if (selectedType === 'milestone') {
-        // Scope the milestone to the opening context when the user may write
-        // there; otherwise fall back to a global milestone, which the
-        // milestone.create permission gating this option already authorizes.
-        const workspaceId = initialWorkspaceId
-          ? Number.parseInt(String(initialWorkspaceId), 10)
-          : null;
-        const canWriteWorkspace =
-          workspaceId != null &&
-          Number.isFinite(workspaceId) &&
-          (workspacePermissions.canAdminWorkspace(workspaceId) ||
-            workspacePermissions.hasPermission(workspaceId, 'item.edit'));
         await milestonesStore.add({
           name: milestoneFormData.name,
           description: milestoneFormData.description,
           target_date: milestoneFormData.target_date || null,
           status: milestoneFormData.status,
           category_id: null,
-          is_global: !canWriteWorkspace,
-          workspace_id: canWriteWorkspace ? workspaceId : null
+          is_global: !localMilestoneWorkspaceId,
+          workspace_id: localMilestoneWorkspaceId
         });
 
         navigate('/milestones');
@@ -629,17 +623,13 @@
     }
   });
 
-  // A locked type pins the modal to a single object type. The type switcher
-  // and parent picker stay hidden so the surface stays minimal.
   $effect(() => {
-    if (lockedType && selectedType !== lockedType) {
-      selectedType = lockedType;
-    }
+    if (isOpen && !typeAllowed) selectedType = 'work-item';
   });
 
   // Event handlers for global events
   function handleSetCreateType(event) {
-    if (event.detail?.type) {
+    if (!lockedType && typeOptions.some(option => option.value === event.detail?.type)) {
       selectedType = event.detail.type;
       if (event.detail.type === 'work-item' && $workspacesStore.regularWorkspaces.length === 0) {
         loadWorkspaces();

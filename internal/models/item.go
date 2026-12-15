@@ -376,6 +376,7 @@ type ItemLink struct {
 	CustomFieldID *int      `json:"custom_field_id,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	// Joined fields for API responses
+	CanEditSource        bool   `json:"can_edit_source,omitempty"` // Non-item sources on incoming item links.
 	LinkTypeName         string `json:"link_type_name,omitempty"`
 	LinkTypeColor        string `json:"link_type_color,omitempty"`
 	LinkTypeForwardLabel string `json:"link_type_forward_label,omitempty"`

@@ -1,4 +1,5 @@
 <script>
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import CheckSquare from '@lucide/svelte/icons/square-check';
   import Square from '@lucide/svelte/icons/square';
@@ -18,9 +19,10 @@
     visibleFields = [], onOpenItem, onMoveItemToBoundary, onAssignItemToIteration,
     storyPointsConfiguredForItem = null, storyPointsPendingItemIds = new Set(),
     onUpdateStoryPoints, itemDndAction = () => {}, deferred = true, virtualRow = null,
-    groupId = null, dragKey = undefined, readOnly = false, showDragHandle = !readOnly, growTitle = true, leadingExtra = null, trailingExtra = null,
+    groupId = null, dragKey = undefined, readOnly = false, showDragHandle = undefined, growTitle = true, leadingExtra = null, trailingExtra = null,
   } = $props();
   const backlogSelection = useBacklogSelection();
+  const canEdit = $derived(!readOnly && workspacePermissions.canEdit(item.workspace_id ?? workspace?.id));
   const selectionMode = $derived(!readOnly && (backlogSelection?.selectionMode ?? false));
   const selected = $derived(backlogSelection?.selectedIdSet.has(item.id) ?? false);
   const visibleFieldSet = $derived(new Set(visibleFields));
@@ -50,7 +52,7 @@
     showDueDate={visibleFieldSet.has('due_date')} showMilestones={visibleFieldSet.has('milestone')}
     showStoryPoints={!readOnly && visibleFieldSet.has('story_points') && (storyPointsConfiguredForItem?.(item) ?? false)}
     storyPointsSaving={storyPointsPendingItemIds.has(item.id)}
-    onStoryPointsChange={(value) => onUpdateStoryPoints?.(item, value)}
+    onStoryPointsChange={canEdit ? (value) => onUpdateStoryPoints?.(item, value) : null}
   >
     {#snippet leading()}
       {#if selectionMode}
@@ -78,7 +80,7 @@
             <Square class="h-4 w-4" />
           {/if}
         </button>
-      {:else if showDragHandle}
+      {:else if showDragHandle ?? canEdit}
         <div data-testid={`backlog-drag-${item.id}`} class="cursor-grab active:cursor-grabbing" style={styles.dragHandleStyle}>
           <GripVertical class="w-4 h-4" />
         </div>
@@ -87,7 +89,7 @@
     {/snippet}
     {#snippet trailing()}
       {#if trailingExtra}{@render trailingExtra()}{/if}
-      {#if !readOnly}
+      {#if canEdit}
         <BacklogItemActions {item} iterations={assignableIterations}
           disabled={pendingActionItemIds.has(item.id)}
           onMoveToBoundary={onMoveItemToBoundary} onAssignIteration={onAssignItemToIteration} />

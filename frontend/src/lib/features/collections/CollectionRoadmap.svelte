@@ -19,6 +19,7 @@
   import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
   import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { canConfigureBoard } from './boardPermissions.js';
   import ViewHeader from '../../layout/ViewHeader.svelte';
   import StaticViewBackground from '../../layout/StaticViewBackground.svelte';
   import SubFilterBar from './SubFilterBar.svelte';
@@ -66,13 +67,7 @@
   // Gradient
   const styles = useGradientStyles();
 
-  // The workspace-default roadmap config (collectionId == null) is gated to
-  // workspace admins on the backend — see board_configuration.go
-  // checkWorkspaceWriteAccess. Collection-specific roadmap config remains
-  // owner-gated server-side, so the frontend trusts that path.
-  let canConfigure = $derived(
-    collectionId != null || workspacePermissions.canAdminWorkspace(workspaceId)
-  );
+  const canConfigure = $derived(canConfigureBoard(workspaceId, collectionId, collectionStore.boardCollection));
 
   // State
   let loading = $state(true);
@@ -755,6 +750,7 @@
 
   // Save roadmap config
   async function saveConfig() {
+    if (!canConfigure) return;
     const payload = {
       columns: boardColumnsForSave(boardConfig?.columns),
       backlog_status_ids: boardConfig?.backlog_status_ids || [],

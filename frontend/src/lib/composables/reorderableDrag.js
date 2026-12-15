@@ -17,6 +17,7 @@ import {
  * @param {HTMLElement} options.element
  * @param {HTMLElement | null} [options.dragHandle]
  * @param {() => object} options.getDragData
+ * @param {() => boolean} [options.canDrag]
  * @param {(args: { source: any }) => boolean} options.canDrop
  * @param {Array<'top'|'bottom'|'left'|'right'>} [options.allowedEdges]
  * @param {() => object} [options.getDropData] - payload attached to the drop edge
@@ -33,6 +34,7 @@ export function registerReorderable({
   element,
   dragHandle = null,
   getDragData,
+  canDrag,
   canDrop,
   allowedEdges = ['top', 'bottom'],
   getDropData,
@@ -48,6 +50,7 @@ export function registerReorderable({
     element,
     dragHandle: dragHandle || element,
     getInitialData: getDragData,
+    canDrag,
     ...(onGenerateDragPreview ? { onGenerateDragPreview } : {}),
     onDragStart: () => {
       element.style.opacity = '0.5';

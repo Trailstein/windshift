@@ -98,6 +98,7 @@
     {/if}
     {#if page && !hideWorkItems}
       <PageWorkItemsButton
+        {canEditPage}
         workspaceId={page.workspace_id ?? workspaceId}
         pageId={page.id}
         {pageLinks}

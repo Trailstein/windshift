@@ -6,6 +6,7 @@
   import { mount, onDestroy, onMount, unmount, untrack } from 'svelte';
   import { items } from '../../api/items.js';
   import { iterations } from '../../api/planning.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import {
     collectionStore,
@@ -431,7 +432,17 @@
     dragState = new Map(dragState);
   }
 
+  function canEdit(item) {
+    return !!item && workspacePermissions.canEdit(item.workspace_id ?? workspaceId);
+  }
+
+  function canDragGroup(groupId, children) {
+    return !search.active && (canEdit(backlogItemsById.get(groupId)) ||
+      (children.length > 0 && children.every(canEdit)));
+  }
+
   async function reorderGroup(draggedId, targetId, edge) {
+    if (!canEdit(backlogItemsById.get(draggedId))) return;
     const neighbors = groupReorderNeighbors(rankedGroups, draggedId, targetId, edge);
     if (!neighbors || pendingActionItemIds.has(draggedId)) return;
     setItemActionPending(draggedId, true);
@@ -461,7 +472,9 @@
   function groupDropMode(data, targetKey, targetGroupId = null) {
     if (data?.type !== 'backlog-group' || search.active || isSectionClosed(targetKey)) return null;
     if (String(data.sectionId) !== String(targetKey)) {
-      const canMove = data.itemIds.length > 0 || data.headerInSourceSection;
+      const canMove = data.itemIds.length > 0
+        ? data.itemIds.every(id => canEdit(backlogItemsById.get(id)))
+        : data.headerInSourceSection && canEdit(backlogItemsById.get(data.groupId));
       return canMove ? 'move' : null;
     }
     return targetGroupId != null && targetGroupId !== data.groupId && data.reorderable ? 'reorder' : null;
@@ -472,6 +485,7 @@
     const headerKey = () => groupHeaderDragKey(sectionKey(), groupId);
     const cleanup = registerReorderable({
       element,
+      canDrag: () => canDragGroup(groupId, groupItemsIn(sectionKey(), groupId)),
       getDragData: () => {
         const sectionId = sectionKey();
         return {
@@ -480,7 +494,7 @@
           sectionId,
           itemIds: groupItemsIn(sectionId, groupId).map((item) => item.id),
           headerInSourceSection: sectionHasItem(sectionId, groupId),
-          reorderable: backlogItemsById.has(groupId),
+          reorderable: canEdit(backlogItemsById.get(groupId)),
         };
       },
       onGenerateDragPreview: ({ nativeSetDragImage }) => {
@@ -590,7 +604,7 @@
   }
 
   async function updateStoryPoints(item, value) {
-    if (pendingStoryPointsItemIds.has(item.id)) return;
+    if (!canEdit(item) || pendingStoryPointsItemIds.has(item.id)) return;
     setStoryPointsPending(item.id, true);
 
     try {
@@ -736,6 +750,7 @@
   }
 
   async function startIteration(iteration) {
+    if (!canEdit(iteration)) return;
     try {
       await iterations.update(iteration.id, {
         status: 'active',
@@ -751,6 +766,7 @@
   }
 
   function completeIteration(iteration) {
+    if (!canEdit(iteration)) return;
     // Compute incomplete items for this iteration
     const iterationItems = backlogItems.filter(i => i.iteration_id === iteration.id);
     const incomplete = getIncompleteIterationItems(iterationItems, statuses, statusCategories);
@@ -765,7 +781,7 @@
 
   async function handleCompleteIterationConfirm(moveTarget) {
     const iteration = iterationBeingCompleted;
-    if (!iteration) return;
+    if (!canEdit(iteration)) return;
 
     try {
       const targetIterationId = moveTarget.type === 'iteration' ? moveTarget.iterationId : null;
@@ -795,6 +811,7 @@
   }
 
   async function moveItemToBoundary(item, boundary) {
+    if (!canEdit(item)) return;
     if (pendingActionItemIds.has(item.id)) return;
     setItemActionPending(item.id, true);
 
@@ -825,6 +842,7 @@
   }
 
   async function assignItemToIteration(item, iteration) {
+    if (!canEdit(item)) return;
     if (pendingActionItemIds.has(item.id)) return;
     setItemActionPending(item.id, true);
 
@@ -909,7 +927,7 @@
    * @returns {'edge'|'section'|null}
    */
   function itemDropMode(data, targetItemId, targetKey) {
-    if (data?.type !== 'work-item' || !data.item || data.item.id === targetItemId || isSectionClosed(targetKey)) return null;
+    if (data?.type !== 'work-item' || !canEdit(data.item) || data.item.id === targetItemId || isSectionClosed(targetKey)) return null;
     if (groupOf(data.item.id) === groupOf(targetItemId)) return 'edge';
     return sectionHasItem(targetKey, data.item.id) ? null : 'section';
   }
@@ -932,6 +950,7 @@
 
     const cleanup = registerReorderable({
       element,
+      canDrag: () => canEdit(backlogItemsById.get(itemId)),
       getDragData: () => {
         const item = backlogItemsById.get(itemId);
         return { item, type: 'work-item', sectionId: sectionKey() };
@@ -1004,7 +1023,7 @@
         const data = /** @type {any} */ (source.data);
         if (!virtualDropAllowed(data) || isSectionClosed(key)) return false;
         if (data.type === 'backlog-group') return groupDropMode(data, key) === 'move';
-        return data.type === 'work-item' && Boolean(data.item);
+        return data.type === 'work-item' && canEdit(data.item);
       },
       getData: () => ({ type: 'section-drop', iterationId: key }),
       onDragEnter: () => setSectionHighlight(key, true),
@@ -1070,7 +1089,7 @@
    * @param {number|string} targetKey section id
    */
   async function moveItemsToSection(movingItems, targetKey) {
-    if (isSectionClosed(targetKey)) return;
+    if (isSectionClosed(targetKey) || !movingItems.every(canEdit)) return;
     const targetIds = new Set(getSectionItems(targetKey).map((item) => item.id));
     const ids = movingItems.map((item) => item.id).filter((id) => !targetIds.has(id));
     if (ids.length === 0) return;
@@ -1111,7 +1130,7 @@
 
   async function moveGroup(data, targetKey) {
     const parent = backlogItemsById.get(data.groupId);
-    const offerParent = Boolean(parent) && sectionHasItem(data.sectionId, data.groupId);
+    const offerParent = canEdit(parent) && sectionHasItem(data.sectionId, data.groupId);
     if (data.itemIds.length === 0) {
       if (data.headerInSourceSection && offerParent) await moveItemsToSection([parent], targetKey);
       return;
@@ -1278,6 +1297,7 @@
                 />
               {:else if entry.kind === 'group'}
                 <BacklogGroupHeader virtualRow={virtual}
+                  canDrag={canDragGroup(entry.group.parent.id, entry.group.items)}
                   group={entry.group} sectionId={entry.sectionId} collapseKey={entry.groupCollapseKey}
                   collapsed={collapsedSections.has(entry.groupCollapseKey)} partial={entry.partial}
                   isBacklogItem={backlogItemsById.has(entry.group.parent.id)}

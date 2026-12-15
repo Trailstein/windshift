@@ -16,7 +16,7 @@
   import { safeHref } from '../../utils/sanitize';
   import { toExternal } from '../../runtime/contextPath.js';
 
-  let { itemId, onaddlink } = $props();
+  let { itemId, canEdit = false, onaddlink } = $props();
 
   const LINKABLE_PROVIDER_TYPES = new Set(['notion']);
 
@@ -136,7 +136,7 @@
     ontoggle={() => (expanded = !expanded)}
   >
     {#snippet actions()}
-      {#if hasConnection}
+      {#if canEdit && hasConnection && onaddlink}
         <button
           class="p-1 rounded transition-colors opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
           class:invisible={!expanded}
@@ -207,6 +207,7 @@
               </div>
             </div>
 
+            {#if canEdit}
             <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
               <button
                 class="p-1 rounded hover:bg-[var(--ds-background-neutral-hovered)]"
@@ -228,6 +229,7 @@
                 <Trash2 class="w-3.5 h-3.5" style="color: var(--ds-text-danger);" />
               </button>
             </div>
+            {/if}
           </div>
         {/each}
       {/if}

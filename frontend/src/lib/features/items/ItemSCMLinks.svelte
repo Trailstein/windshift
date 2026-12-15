@@ -21,7 +21,7 @@
   import { confirm } from '../../composables/useConfirm.js';
   import { safeHref } from '../../utils/sanitize';
 
-  let { itemId, onaddlink, oncreatebranch, oncreatepr } = $props();
+  let { itemId, canEdit = false, onaddlink = null, oncreatebranch = null, oncreatepr = null } = $props();
 
   let loading = $state(true);
   let links = $state([]);
@@ -218,7 +218,7 @@
   }
 
   function canDeleteLink(link) {
-    return !link.detection_source || link.detection_source === 'manual';
+    return canEdit && (!link.detection_source || link.detection_source === 'manual');
   }
 
   function openCreatePRModal(link) {
@@ -240,7 +240,7 @@
     ontoggle={() => (expanded = !expanded)}
   >
     {#snippet actions()}
-      {#if connectionStatus?.connected}
+      {#if canEdit && connectionStatus?.connected && oncreatebranch}
         <button
           class="p-1 rounded transition-colors opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
           class:invisible={!expanded}
@@ -249,6 +249,8 @@
         >
           <GitBranchPlus class="w-4 h-4" style="color: var(--ds-text-subtle);" />
         </button>
+      {/if}
+      {#if canEdit && connectionStatus?.connected && onaddlink}
         <button
           class="p-1 rounded transition-colors opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
           class:invisible={!expanded}
@@ -407,7 +409,7 @@
 
     <!-- Actions -->
     <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
-      {#if link.link_type === 'branch'}
+      {#if canEdit && oncreatepr && link.link_type === 'branch'}
         <button
           class="p-1 rounded hover:bg-opacity-50"
           style="color: var(--ds-text-subtle);"

@@ -1,3 +1,4 @@
+import { canConfigureBoard } from '../../features/collections/boardPermissions.js';
 import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
 import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
 import { BUCKET } from '../buckets.js';
@@ -9,18 +10,12 @@ import { createCommand } from '../types.js';
  */
 export function workspaceActionsProvider(ctx) {
   const { t, workspaceId, workspace, collectionId, modules } = ctx;
-  if (!workspaceId) return [];
-
   const name = workspace?.name || 'Workspace';
   const out = [];
 
-  // Board configuration saves are gated server-side: workspace scope requires
-  // workspace.admin, collection scope requires the creator. Match the
-  // CollectionViewSwitcher entry point and gate both commands on
-  // canAdminWorkspace so non-admins don't reach a page they can't save.
-  const canConfigureBoard = workspacePermissions.canAdminWorkspace(workspaceId);
+  const canConfigure = canConfigureBoard(workspaceId, collectionId, ctx.collection);
 
-  if (collectionId && canConfigureBoard) {
+  if (collectionId && canConfigure) {
     out.push(
       createCommand({
         id: 'collection-configure-board',
@@ -28,10 +23,10 @@ export function workspaceActionsProvider(ctx) {
         description: 'Open board configuration for this collection',
         bucket: BUCKET.WORKSPACE_ACTIONS,
         keywords: ['configure', 'configuration', 'board', 'columns', 'collection'],
-        url: `/workspaces/${workspaceId}/collections/${collectionId}/board/configure`,
+        url: `${workspaceId ? `/workspaces/${workspaceId}` : ''}/collections/${collectionId}/board/configure`,
       })
     );
-  } else if (canConfigureBoard) {
+  } else if (canConfigure) {
     out.push(
       createCommand({
         id: 'workspace-configure-board',
@@ -51,6 +46,7 @@ export function workspaceActionsProvider(ctx) {
     );
   }
 
+  if (!workspaceId) return out;
   if (workspacePermissions.canAdminWorkspace(workspaceId)) {
     out.push(
       createCommand({

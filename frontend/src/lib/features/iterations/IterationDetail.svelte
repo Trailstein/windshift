@@ -81,8 +81,7 @@
     } else {
       const wsId = detail.entity.workspace_id || workspaceId;
       if (!wsId) return false;
-      return workspacePermissions.canAdminWorkspace(wsId) || 
-             workspacePermissions.hasPermission(wsId, 'item.edit');
+      return workspacePermissions.canEdit(wsId);
     }
   });
 

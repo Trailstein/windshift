@@ -40,7 +40,7 @@
 	let newCommentContent = $state('');
 	let isSubmitting = $state(false);
 	let error = $state('');
-	let editorRef;
+	let editorRef = $state(null);
 	let isInternalComment = $state(false);
 	let hasMore = $state(false);
 	let isLoadingMore = $state(false);
@@ -59,7 +59,7 @@
 	// requireCommentEdit in the v2 API).
 	const canEditOthersComments = $derived(workspacePermissions.canEditOthersComments(workspaceId));
 	// Reacting needs the comment permission (mirrors requireCommentPermission in the v2 API).
-	const canReact = $derived(Boolean(authStore.currentUser) && (!workspaceId || workspacePermissions.canComment(workspaceId)));
+	const canComment = $derived(Boolean(authStore.currentUser) && workspacePermissions.canComment(workspaceId));
 
 	function setReactions(commentId, reactions) {
 		comments = comments.map((c) => (c.id === commentId ? { ...c, reactions } : c));
@@ -380,7 +380,7 @@
 	}
 
 	async function submitComment() {
-		if (!newCommentContent.trim() || !authStore.currentUser) return;
+		if (!canComment || !newCommentContent.trim() || isSubmitting) return;
 
 		isSubmitting = true;
 		error = '';
@@ -665,7 +665,7 @@
 							{#if comment.source !== 'approval'}
 								<CommentReactions
 									{comment}
-									{canReact}
+									canReact={canComment}
 									onChange={(reactions) => setReactions(comment.id, reactions)}
 									onError={(message) => (error = message)}
 								/>
@@ -678,6 +678,7 @@
 	</div>
 
 	<!-- Comment Form -->
+	{#if canComment}
 	<div class="mt-6">
 		<div class="flex items-start space-x-3">
 			<div class="flex-shrink-0">
@@ -746,4 +747,5 @@
 			</div>
 		</div>
 	</div>
+	{/if}
 </div>

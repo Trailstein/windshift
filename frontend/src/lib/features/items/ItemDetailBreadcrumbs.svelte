@@ -27,6 +27,7 @@
   currentHierarchyLevel,
   item,
   workspaceId,
+  canEdit = false,
   itemTypes: providedItemTypes = [],
   onnavigate = null,
   onparentChanged = null,
@@ -57,7 +58,7 @@
   let parentHierarchyLevel = $derived(directParent?.itemType?.hierarchy_level ?? null);
   let currentItemIsGenericSubtask = $derived(isGenericSubtaskType(currentItemType));
   let canEditParent = $derived(
-    parentHierarchy.length > 0 || currentItemIsGenericSubtask || currentItemHierarchyLevel > 0
+    canEdit && (parentHierarchy.length > 0 || currentItemIsGenericSubtask || currentItemHierarchyLevel > 0)
   );
   let hasHierarchyMismatch = $derived(
     currentItemHierarchyLevel !== null &&
@@ -493,13 +494,13 @@
     iconSlotTestId="item-type-icon-slot"
     iconTriggerTestId="item-type-change-trigger"
     iconTestId="item-type-change-icon"
-    oniconclick={openItemTypeSelector}
+    oniconclick={canEdit && onitemtypechange ? openItemTypeSelector : null}
     class="flex-1"
     style="color: var(--ds-text);"
   >
     {#snippet iconOverlay()}
       {#if currentItemType}
-        {#if showItemTypeSelector}
+        {#if canEdit && showItemTypeSelector}
           <div
             data-testid="item-type-selector"
             class="absolute left-0 top-6 w-96 rounded shadow-lg border z-50"
@@ -610,6 +611,7 @@
         })}
       </p>
     </div>
+    {#if canEdit && onitemtypechange}
     <button
       type="button"
       data-testid="item-hierarchy-change-type"
@@ -619,5 +621,6 @@
     >
       {t('items.chooseCompatibleType')}
     </button>
+    {/if}
   </div>
 {/if}

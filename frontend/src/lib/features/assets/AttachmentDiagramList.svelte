@@ -193,8 +193,8 @@
           class="flex-1 text-sm truncate text-left hover:underline"
           style="color: var(--ds-text);"
           onclick={() => handleEditDiagram(diagram)}
-          title={t('assets.editDiagram')}
-          data-testid={`item-diagram-edit-${diagram.id}`}
+          title={canDelete ? t('assets.editDiagram') : t('assets.preview')}
+          data-testid={`item-diagram-${canDelete ? 'edit' : 'view'}-${diagram.id}`}
         >
           {diagram.name || t('assets.untitledDiagram')}
         </button>

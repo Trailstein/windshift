@@ -60,8 +60,13 @@ export function workspaceNavigationProvider(ctx) {
     for (const view of workspaceOnlyViews) {
       if (!enabledNav.has(view.id)) continue;
       if (
-        view.id === 'requirements' &&
+        (view.id === 'requirements' || view.id === 'pages') &&
         !workspacePermissions.hasPermission(workspaceId, 'page.view')
+      )
+        continue;
+      if (
+        view.id === 'actions' &&
+        !workspacePermissions.hasPermission(workspaceId, 'action.manage')
       )
         continue;
       if (view.id === 'agents' && !workspacePermissions.canAdminWorkspace(workspaceId)) continue;

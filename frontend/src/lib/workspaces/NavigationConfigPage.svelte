@@ -20,6 +20,7 @@
   import { currentWorkspace } from '../stores/workspaces.svelte.js';
   import { moduleSettings } from '../stores/moduleSettings.js';
   import { collections } from '../api/collections.js';
+  import { canConfigureBoard } from '../features/collections/boardPermissions.js';
   import { workspaces } from '../api/workspaces.js';
   import { t } from '../stores/i18n.svelte.js';
   import { errorToast } from '../stores/toasts.svelte.js';
@@ -38,6 +39,8 @@
   let inherited = $state(true);
   let saving = $state(false);
   let collectionName = $state('');
+  let collection = $state(null);
+  const canConfigure = $derived(canConfigureBoard(workspaceId, collectionId, collection));
   let defaultView = $state(null);
 
   const isCollectionScope = $derived(Boolean(collectionId));
@@ -110,6 +113,7 @@
       config = data;
       if (isCollectionScope) {
         collectionName = scope?.name || '';
+        collection = scope;
       } else {
         defaultView = scope?.default_view || null;
       }
@@ -159,6 +163,7 @@
   let writeChain = Promise.resolve();
 
   function toggleRow(row) {
+    if (!canConfigure) return;
     const generation = ++toggleGeneration;
     enabled = isEnabled(row.id) ? enabled.filter((x) => x !== row.id) : [...enabled, row.id];
     writeChain = writeChain.then(async () => {
@@ -207,6 +212,7 @@
   }
 
   async function resetToInherited() {
+    if (!canConfigure) return;
     const before = enabled.slice();
     enabled = [];
     writeChain = writeChain.then(async () => {
@@ -292,7 +298,7 @@
         variant="ghost"
         class="mt-6"
         dataTestid="nav-config-reset"
-        disabled={saving}
+        disabled={saving || !canConfigure}
         onclick={resetToInherited}
       >
         <Rotate size={15} />
@@ -338,7 +344,7 @@
         <Toggle
           size="small"
           checked={on}
-          disabled={moduleDisabled || (on && !canToggleOff(row))}
+          disabled={!canConfigure || moduleDisabled || (on && !canToggleOff(row))}
           ariaLabel={label}
           dataTestid={`nav-config-toggle-${row.id}`}
           onchange={() => toggleRow(row)}

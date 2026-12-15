@@ -1,4 +1,5 @@
 <script>
+  import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import Star from '@lucide/svelte/icons/star';
   import Play from '@lucide/svelte/icons/play';
   import Loader from '@lucide/svelte/icons/loader';
@@ -100,7 +101,8 @@
   const itemKey = $derived(formatItemKey(item) ?? '');
   const projectId = $derived(item?.time_project_id ?? item?.effective_project_id ?? null);
   const canStartTimer = $derived(!!item && !timerStore.hasActive && !!projectId);
-  const canCreateChild = $derived(availableSubIssueTypes.length > 0);
+  const canEdit = $derived(!!item && workspacePermissions.canEdit(item.workspace_id));
+  const canCreateChild = $derived(availableSubIssueTypes.length > 0 && workspacePermissions.canCreate(item?.workspace_id));
 
   // A personal task is one that lives in the user's personal (workflow-less)
   // workspace. workspacesStore loads the workspace list eagerly in MobileShell;
@@ -170,6 +172,7 @@
   }
 
   async function changeStatus(statusId) {
+    if (!canEdit) return;
     if (transitioning) return;
     const option = transitions.find((transition) => transition.id === statusId);
     if (option?.screen) {
@@ -190,6 +193,7 @@
   }
 
   async function performChangeStatus(statusId, fields) {
+    if (!canEdit) return;
     if (transitioning) return;
     transitioning = true;
     try {
@@ -220,7 +224,7 @@
   const personalIsDone = $derived(item?.status_id === PERSONAL_STATUS_DONE);
 
   async function togglePersonalDone() {
-    if (transitioning) return;
+    if (!canEdit || transitioning) return;
     const target = personalIsDone ? PERSONAL_STATUS_OPEN : PERSONAL_STATUS_DONE;
     transitioning = true;
     try {
@@ -234,6 +238,7 @@
   }
 
   async function updateAssignee(user) {
+    if (!canEdit) return;
     const assigneeId = user?.id ?? null;
     if (assigneeId === (item.assignee_id ?? null)) return;
     try {
@@ -458,6 +463,7 @@
 
     <div class="title-row">
       <h1 class="title" dir="auto" data-testid="detail-title">{item.title}</h1>
+      {#if canEdit}
       <button
         class="edit-btn"
         onclick={() => navigate(`/m/items/${item.id}/edit`)}
@@ -468,6 +474,7 @@
         <Pencil size={16} />
         <span>{t('common.edit')}</span>
       </button>
+      {/if}
     </div>
 
     <!-- Status + assignee rows open bottom sheets. Status options come from
@@ -483,7 +490,7 @@
         <button
           class="field"
           onclick={togglePersonalDone}
-          disabled={transitioning}
+          disabled={!canEdit || transitioning}
           data-testid="personal-done-toggle"
           aria-pressed={personalIsDone}
           type="button"
@@ -497,27 +504,29 @@
           </span>
         </button>
       {:else}
-      <button
-        class="field"
-        onclick={() => (statusSheetOpen = true)}
-        disabled={transitioning || transitions.length === 0}
-        data-testid="status-picker-trigger"
-        type="button"
-      >
-        <span class="field-label">{t('common.status')}</span>
-        <span class="field-value" data-testid="detail-status">
-          <StatusPill name={item.status_name} statusId={item.status_id} color={item.status_color} />
-          <ChevronDown size={16} class="chev" />
-        </span>
-      </button>
+        {#snippet statusField()}
+          <span class="field-label">{t('common.status')}</span>
+          <span class="field-value" data-testid="detail-status">
+            <StatusPill name={item.status_name} statusId={item.status_id} color={item.status_color} />
+            {#if canEdit}<ChevronDown size={16} class="chev" />{/if}
+          </span>
+        {/snippet}
+        {#if canEdit}
+          <button
+            class="field"
+            onclick={() => (statusSheetOpen = true)}
+            disabled={transitioning || transitions.length === 0}
+            data-testid="status-picker-trigger"
+            type="button"
+          >
+            {@render statusField()}
+          </button>
+        {:else}
+          <div class="field">{@render statusField()}</div>
+        {/if}
       {/if}
 
-      <button
-        class="field"
-        onclick={openAssigneeSheet}
-        data-testid="assignee-picker-trigger"
-        type="button"
-      >
+      {#snippet assigneeField()}
         <span class="field-label">{t('common.assignee')}</span>
         <span class="field-value">
           {#if item.assignee_id && item.assignee_name}
@@ -526,9 +535,16 @@
           {:else}
             <span class="muted">{t('common.unassigned')}</span>
           {/if}
-          <ChevronDown size={16} class="chev" />
+          {#if canEdit}<ChevronDown size={16} class="chev" />{/if}
         </span>
-      </button>
+      {/snippet}
+      {#if canEdit}
+        <button class="field" onclick={openAssigneeSheet} data-testid="assignee-picker-trigger" type="button">
+          {@render assigneeField()}
+        </button>
+      {:else}
+        <div class="field">{@render assigneeField()}</div>
+      {/if}
     </div>
 
     {#if item.description}
@@ -601,9 +617,7 @@
         </button>
         {#if scmOpen}
           <div class="panel-body" data-testid="scm-panel-body">
-            <!-- Read-only on mobile: SCM write actions stay on desktop, so the
-                 create handlers are no-ops (also satisfies required props). -->
-            <ItemSCMLinks itemId={item.id} onaddlink={() => {}} oncreatebranch={() => {}} oncreatepr={() => {}} />
+            <ItemSCMLinks itemId={item.id} {canEdit} />
           </div>
         {/if}
       </section>
@@ -798,11 +812,12 @@
   }
   .field {
     display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-    width: 100%; min-height: 48px; padding: 0.5rem 0.85rem; cursor: pointer;
+    width: 100%; min-height: 48px; padding: 0.5rem 0.85rem;
     border: none; background: transparent; color: inherit; font: inherit; text-align: left;
   }
   .field:not(:last-child) { border-bottom: 1px solid var(--ds-border); }
-  .field:active { background-color: var(--ds-background-neutral-hovered); }
+  button.field { cursor: pointer; }
+  button.field:active { background-color: var(--ds-background-neutral-hovered); }
   .field:disabled { opacity: 0.6; cursor: default; }
   .field-label { font-size: 0.8125rem; color: var(--ds-text-subtle); }
   .field-value { display: inline-flex; align-items: center; gap: 0.5rem; min-width: 0; color: var(--ds-text); font-size: 0.875rem; }

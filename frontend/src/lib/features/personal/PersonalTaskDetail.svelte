@@ -1,4 +1,5 @@
 <script>
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { items } from '../../api/items.js';
   import { attachments as attachmentsApi } from '../../api/misc.js';
   import { hierarchyLevels as hierarchyLevelsApi } from '../../api/configuration.js';
@@ -314,6 +315,7 @@
       <!-- Breadcrumbs for full-page mode using ItemDetailBreadcrumbs -->
       <div class="px-6 pt-6">
         <ItemDetailBreadcrumbs
+          canEdit={workspacePermissions.canEdit(item.workspace_id ?? workspaceId)}
           {workspace}
           {parentHierarchy}
           {currentItemType}

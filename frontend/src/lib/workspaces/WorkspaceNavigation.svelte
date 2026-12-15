@@ -15,7 +15,7 @@
   import { workspaceViewItems, workspaceOnlyViews, testNavigationItems, visibleWorkspaceSettingsItems, workspaceSettingsViews, workspaceSettingsRoute, collectionSwitchUrl } from '../navigation/workspaceNavigation.js';
   import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
   import { navigate, currentRoute } from '../router.js';
-  import { authStore } from '../stores/auth.svelte.js';
+  import { canConfigureBoard } from '../features/collections/boardPermissions.js';
   import { currentWorkspace } from '../stores/workspaces.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { moduleSettings } from '../stores/moduleSettings.js';
@@ -116,23 +116,14 @@
       return true;
     });
   });
-  // Entry points mirror the backend's write gates: the workspace-default
-  // navigation is workspace-admin territory, while a collection's views
-  // belong to whoever can edit the collection (its creator, with the
-  // collections:write the HTTP layer also requires).
   const canConfigureWorkspaceNav = $derived.by(() =>
     workspacePermissions.canAdminWorkspace(workspaceId)
   );
   const currentCollectionObject = $derived.by(() =>
     collections.find((c) => String(c.id) === String(currentCollectionId)) ?? null
   );
-  const canConfigureCollectionNav = $derived.by(() =>
-    Boolean(
-      currentCollectionObject &&
-        authStore.currentUser?.id != null &&
-        String(currentCollectionObject.created_by) === String(authStore.currentUser.id) &&
-        workspacePermissions.hasPermission(workspaceId, 'collections:write')
-    )
+  const canConfigureCollectionNav = $derived(
+    canConfigureBoard(null, currentCollectionId, currentCollectionObject)
   );
 
   // Gradient detection

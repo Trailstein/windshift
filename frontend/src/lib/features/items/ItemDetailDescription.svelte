@@ -226,7 +226,7 @@
         <span class="action-label">{t('common.link')}</span>
       </button>
     {/if}
-    {#if availableSubIssueTypes.length > 0}
+    {#if canCreate && availableSubIssueTypes.length > 0}
       <button
         data-testid="item-create-child"
         class="action-btn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs transition-all"
@@ -312,6 +312,7 @@
   <!-- Attachments & Diagrams list -->
   <div class="mt-4">
     <AttachmentDiagramList
+      canDelete={canEdit}
       {attachments}
       {diagrams}
       canToggleVisibility={canToggleAttachmentVisibility}

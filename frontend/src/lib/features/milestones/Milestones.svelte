@@ -80,16 +80,7 @@
     $permissionStore.userPermissionKeys?.has('milestone.create') || $isSystemAdmin
   );
 
-  const canCreate = $derived.by(() => {
-    if ($isSystemAdmin) return true;
-    if (isGlobalView) {
-      return canManageGlobal;
-    } else {
-      // For local milestones, require workspace.admin or item.edit (which is what backend checks)
-      return workspacePermissions.canAdminWorkspace(workspaceId) || 
-             workspacePermissions.hasPermission(workspaceId, 'item.edit');
-    }
-  });
+  const canCreate = $derived(isGlobalView ? canManageGlobal : workspacePermissions.canEdit(workspaceId));
 
   let showCreateForm = $state(false);
   let editingMilestone = $state(null);
@@ -330,8 +321,7 @@
   function buildMilestoneDropdownItems(milestone) {
     const canManage = milestone.is_global 
       ? canManageGlobal 
-      : (workspacePermissions.canAdminWorkspace(milestone.workspace_id || workspaceId) || 
-         workspacePermissions.hasPermission(milestone.workspace_id || workspaceId, 'item.edit'));
+      : workspacePermissions.canEdit(milestone.workspace_id || workspaceId);
 
     if (!canManage) return [];
 
@@ -495,11 +485,7 @@
   // milestones listed on the global page are reordered on their workspace
   // page, where their whole scope is shown together.
   const canReorderLocal = $derived(
-    !isGlobalView && (
-      $isSystemAdmin ||
-      workspacePermissions.canAdminWorkspace(workspaceId) ||
-      workspacePermissions.hasPermission(workspaceId, 'item.edit')
-    )
+    !isGlobalView && canCreate
   );
   const canReorderGlobal = $derived(canManageGlobal);
 

@@ -83,6 +83,7 @@
   import { collectionPreferences } from '../../stores/collectionPreferences.svelte.js';
   import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { canConfigureBoard } from './boardPermissions.js';
   import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
   import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
   import { canRunBackgroundSync, onBackgroundSyncAvailable } from '../../utils/backgroundSync.js';
@@ -181,6 +182,7 @@
   );
   let milestoneSwimlaneDialogOpen = $state(false);
   let savingMilestoneSwimlaneConfig = $state(false);
+  const canConfigure = $derived(canConfigureBoard(workspaceId, collectionId, collectionStore.boardCollection));
 
   let loading = $state(true);
   let currentCollectionName = $derived(collectionStore.boardCollection?.name ?? collectionStore.collectionName);
@@ -712,6 +714,7 @@
   }
 
   async function saveMilestoneSwimlaneConfig(next) {
+    if (!canConfigure) return;
     savingMilestoneSwimlaneConfig = true;
     try {
       const payload = buildBoardConfigurationPayload(boardConfig, next);
@@ -1302,14 +1305,13 @@
           boardGroupBy?.dimension === BOARD_GROUP_BY_ITEM_TYPE && boardGroupBy.itemTypeId === type.id,
         onClick: () => setBoardGroupBy({ dimension: BOARD_GROUP_BY_ITEM_TYPE, itemTypeId: type.id })
       })),
-      { id: 'group-config-divider', type: 'divider' },
-      {
+      ...(canConfigure ? [{ id: 'group-config-divider', type: 'divider' }, {
         id: 'group-milestone-config',
         testid: 'board-group-by-configure',
         title: t('boardControls.configureMilestones'),
         subtitle: t('boardControls.configureMilestonesDescription'),
         onClick: () => { milestoneSwimlaneDialogOpen = true; }
-      }
+      }] : [])
     ];
   });
 

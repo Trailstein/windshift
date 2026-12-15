@@ -12,7 +12,7 @@
   import { confirm } from '../composables/useConfirm.js';
   import { portal } from '../actions/portal.js';
 
-  let { itemId, diagram = null, onClose = () => {}, onSave = () => {} } = $props();
+  let { itemId, diagram = null, readOnly = false, onClose = () => {}, onSave = () => {} } = $props();
 
   let editorComponent = $state(null);
   let diagramName = $state('');
@@ -64,10 +64,12 @@
   }
 
   function handleEditorChange(sceneData) {
+    if (readOnly) return;
     hasChanges = true;
   }
 
   async function handleSave() {
+    if (readOnly) return;
     if (!diagramName.trim()) {
       errorToast(t('components.diagram.nameRequired'));
       return;
@@ -139,6 +141,7 @@
         <Input
           type="text"
           bind:value={diagramName}
+          disabled={readOnly}
           placeholder={t('components.diagram.namePlaceholder')}
           class="max-w-md"
           size="small"
@@ -149,11 +152,13 @@
       </div>
       <div class="flex items-center space-x-2 shrink-0">
         <Button variant="default" disabled={saving} onclick={handleClose}>
-          {t('common.cancel')}
+          {readOnly ? t('common.close') : t('common.cancel')}
         </Button>
+        {#if !readOnly}
         <Button variant="primary" disabled={saving || loadingSeed} loading={saving} onclick={handleSave}>
           {saving ? t('common.saving') : t('common.save')}
         </Button>
+        {/if}
       </div>
     </div>
 
@@ -165,6 +170,7 @@
         </div>
       {:else}
         <ExcalidrawEditor
+          {readOnly}
           bind:this={editorComponent}
           initialData={initialData}
           onChange={handleEditorChange}
