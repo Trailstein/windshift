@@ -351,11 +351,13 @@ func registerAssetTypeRoutes(builder *routeBuilder, app *services.AssetApplicati
 				seen[assetType.ID] = true
 				activeTypeIDs = append(activeTypeIDs, assetType.ID)
 			}
-			if fields, fieldErr := app.TypeFieldsForTypes(user.ID, setID, activeTypeIDs); fieldErr == nil {
-				for i := range pageItems {
-					if pageItems[i].IsActive {
-						pageItems[i].Fields = fields[pageItems[i].ID]
-					}
+			fields, fieldErr := app.TypeFieldsForTypes(user.ID, setID, activeTypeIDs)
+			if fieldErr != nil {
+				return nil, Pagination{}, 0, assetError(fieldErr)
+			}
+			for i := range pageItems {
+				if pageItems[i].IsActive {
+					pageItems[i].Fields = fields[pageItems[i].ID]
 				}
 			}
 		}

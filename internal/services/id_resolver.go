@@ -219,11 +219,15 @@ const (
 	maxHistoryDatabaseID     = 1<<31 - 1
 )
 
-func collectHistoryIDs(ids []int) []int {
+func (s *IDResolverService) collectHistoryIDs(ids []int) []int {
+	isPostgres := database.IsPostgresDriver(s.db.GetDriverName())
 	unique := make([]int, 0, len(ids))
 	seen := make(map[int]bool, len(ids))
 	for _, id := range ids {
-		if id < minHistoryDatabaseID || id > maxHistoryDatabaseID || seen[id] {
+		if isPostgres && (id < minHistoryDatabaseID || id > maxHistoryDatabaseID) {
+			continue
+		}
+		if seen[id] {
 			continue
 		}
 		seen[id] = true
@@ -265,7 +269,7 @@ func (s *IDResolverService) queryHistoryNames(selectClause string, batch []int) 
 
 func (s *IDResolverService) resolveHistoryNames(ids []int, selectClause string, fallback func(int) string) map[int]string {
 	names := make(map[int]string, len(ids))
-	unique := collectHistoryIDs(ids)
+	unique := s.collectHistoryIDs(ids)
 	for start := 0; start < len(unique); start += historyPrefetchBatchSize {
 		batch := unique[start:min(start+historyPrefetchBatchSize, len(unique))]
 		resolved, err := s.queryHistoryNames(selectClause, batch)

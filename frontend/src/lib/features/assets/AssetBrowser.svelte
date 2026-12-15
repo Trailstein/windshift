@@ -41,7 +41,7 @@
   import CustomFieldRenderer from '../items/CustomFieldRenderer.svelte';
   import AssetDetailContent from './AssetDetailContent.svelte';
   import { retainValuesForType } from './assetFormValues.js';
-  import { collectAssetTypeFields } from './assetTypeFields.js';
+  import { collectAssetTypeFields, loadAssetTypeFields } from './assetTypeFields.js';
   import { isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
   import { toHotkeyString } from '../../utils/keyboardShortcuts.js';
   import { formatDateSimple } from '../../utils/dateFormatter.js';
@@ -189,15 +189,34 @@
     const includeFields = !assetId;
     try {
       let types;
+      let fieldsExpanded = includeFields;
       try {
         types = await assetTypesApi.getAll(setId, includeFields ? { include_fields: true } : {});
       } catch (error) {
         if (!includeFields) throw error;
+        fieldsExpanded = false;
         types = await assetTypesApi.getAll(setId);
       }
       if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
       assetTypes = (types || []).filter(t => t.is_active);
-      if (!assetId) allCustomFields = collectAssetTypeFields(assetTypes);
+      if (!assetId) {
+        if (!fieldsExpanded) {
+          try {
+            allCustomFields = await loadAssetTypeFields(
+              assetTypes,
+              (typeId) => assetTypesApi.getFields(typeId),
+              { isStale: () => requestSeq !== assetTypesRequestSeq || selectedSetId !== setId }
+            );
+          } catch (error) {
+            if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
+            console.error('Failed to load asset type fields:', error);
+            allCustomFields = collectAssetTypeFields(assetTypes);
+          }
+          if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
+        } else {
+          allCustomFields = collectAssetTypeFields(assetTypes);
+        }
+      }
     } catch (error) {
       if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
       console.error('Failed to load asset types:', error);

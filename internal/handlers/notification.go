@@ -753,7 +753,7 @@ const notificationTrayRetention = 10 * 24 * time.Hour
 // queryNotifications loads one retained notification page from the database.
 func (nm *NotificationManager) queryNotifications(userID, limit, offset int) ([]models.Notification, error) {
 	query := `
-		SELECT id, user_id, title, message, type, timestamp, read, seen_at, avatar, action_url, metadata,
+		SELECT id, user_id, title, message, type, timestamp, read, seen_at, sent_at, avatar, action_url, metadata,
 		       authorization_scope, workspace_id, item_id, source_type, source_id,
 		       referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
 		       created_at, updated_at
@@ -778,7 +778,7 @@ func (nm *NotificationManager) queryNotifications(userID, limit, offset int) ([]
 
 		err := rows.Scan(
 			&n.ID, &n.UserID, &n.Title, &n.Message, &n.Type,
-			&n.Timestamp, &n.Read, &n.SeenAt, &avatar, &actionURL, &metadata,
+			&n.Timestamp, &n.Read, &n.SeenAt, &n.SentAt, &avatar, &actionURL, &metadata,
 			&n.AuthorizationScope, &workspaceID, &itemID, &sourceType, &sourceID,
 			&referencedEntityType, &n.ReferencedEntityID, &n.ReferencedWorkspaceID, &referencedPermission,
 			&n.CreatedAt, &n.UpdatedAt,
@@ -822,7 +822,7 @@ func (nm *NotificationManager) queryNotifications(userID, limit, offset int) ([]
 // before releasing the connection for authorization checks.
 const notificationCandidateBatchSize = 100
 
-const notificationSelectColumns = `id, user_id, title, message, type, timestamp, read, seen_at, avatar, action_url, metadata,
+const notificationSelectColumns = `id, user_id, title, message, type, timestamp, read, seen_at, sent_at, avatar, action_url, metadata,
 	authorization_scope, workspace_id, item_id, source_type, source_id,
 	referenced_entity_type, referenced_entity_id, referenced_workspace_id, referenced_workspace_permission,
 	created_at, updated_at`
@@ -836,7 +836,7 @@ func scanNotification(row notificationRowScanner) (models.Notification, error) {
 	var avatar, actionURL, metadata, sourceType, referencedEntityType, referencedPermission *string
 	if err := row.Scan(
 		&notification.ID, &notification.UserID, &notification.Title, &notification.Message, &notification.Type,
-		&notification.Timestamp, &notification.Read, &notification.SeenAt, &avatar, &actionURL, &metadata,
+		&notification.Timestamp, &notification.Read, &notification.SeenAt, &notification.SentAt, &avatar, &actionURL, &metadata,
 		&notification.AuthorizationScope, &notification.WorkspaceID, &notification.ItemID, &sourceType, &notification.SourceID,
 		&referencedEntityType, &notification.ReferencedEntityID, &notification.ReferencedWorkspaceID, &referencedPermission,
 		&notification.CreatedAt, &notification.UpdatedAt,
@@ -870,6 +870,20 @@ type notificationCursor struct {
 	set       bool
 }
 
+// notificationCursorTimestamp preserves SQLite's stored timestamp text for
+// rows written with the schema's CURRENT_TIMESTAMP default, which has no
+// offset. Other engines bind the time value directly.
+func (nm *NotificationManager) notificationCursorTimestamp(timestamp time.Time) any {
+	if nm.db.GetDriverName() != "sqlite" {
+		return timestamp
+	}
+	utc := timestamp.UTC()
+	if utc.Nanosecond() == 0 {
+		return utc.Format("2006-01-02 15:04:05")
+	}
+	return utc
+}
+
 // loadNotificationCandidates reads one bounded keyset batch and closes its
 // rows before returning so callers can run authorization lookups without
 // holding a read connection.
@@ -883,7 +897,7 @@ func (nm *NotificationManager) loadNotificationCandidates(ctx context.Context, u
 	}
 	if cursor.set {
 		query += " AND (timestamp, id) < (?, ?)"
-		args = append(args, cursor.timestamp, cursor.id)
+		args = append(args, nm.notificationCursorTimestamp(cursor.timestamp), cursor.id)
 	}
 	query += " ORDER BY timestamp DESC, id DESC LIMIT ?"
 	args = append(args, batchSize)
