@@ -49,11 +49,50 @@
     'collection': FolderOpen
   };
 
+  let {
+    isOpen = $bindable(false),
+    lockedType = null,
+    initialType = 'work-item',
+    initialWorkspaceId = null,
+    initialParentContext = null,
+    skipNavigate = false,
+    onclose = null,
+    oncreated = null
+  } = $props();
+
+  const localMilestoneWorkspaceId = $derived(
+    initialWorkspaceId && workspacePermissions.canEdit(initialWorkspaceId) ? Number(initialWorkspaceId) : null
+  );
+
+  const canCreateWorkItem = $derived.by(() => {
+    if (typeof workspacePermissions.canCreate !== 'function') return true;
+    if (workspacePermissions.loading) return true;
+    const personalId = $workspacesStore.personalWorkspace?.id;
+    if (
+      initialWorkspaceId != null &&
+      String(initialWorkspaceId) !== String(personalId ?? '') &&
+      workspacePermissions.canCreate(initialWorkspaceId)
+    ) {
+      return true;
+    }
+    if (typeof workspacePermissions.canCreateAnywhere === 'function') {
+      return workspacePermissions.canCreateAnywhere({
+        workspaces: $workspacesStore.regularWorkspaces,
+        excludeWorkspaceIds: [personalId],
+      });
+    }
+    if (!$workspacesStore.loaded) return !$workspacesStore.loadError;
+    return $workspacesStore.regularWorkspaces.some((workspace) =>
+      workspacePermissions.canCreate(workspace.id)
+    );
+  });
+
   // Type options - reactive for i18n
   const typeOptions = $derived.by(() => {
-    const options = [
-      { value: 'work-item', label: t('createModal.workItem'), icon: FileText }
-    ];
+    const options = [];
+    if (canCreateWorkItem) {
+      options.push({ value: 'work-item', label: t('createModal.workItem'), icon: FileText });
+    }
 
     if (localMilestoneWorkspaceId || $permissionStore.userPermissionKeys?.has('milestone.create') || $isSystemAdmin) {
       options.push({ value: 'milestone', label: t('createModal.milestone'), icon: Target });
@@ -78,22 +117,14 @@
 
   const submitShortcut = getShortcut('modal', 'submit');
 
-  let {
-    isOpen = $bindable(false),
-    lockedType = null,
-    initialType = 'work-item',
-    initialWorkspaceId = null,
-    initialParentContext = null,
-    skipNavigate = false,
-    onclose = null,
-    oncreated = null
-  } = $props();
+  function resolveAllowedType(candidate, options) {
+    return options.some((option) => option.value === candidate)
+      ? candidate
+      : (options[0]?.value ?? null);
+  }
 
-  const localMilestoneWorkspaceId = $derived(
-    initialWorkspaceId && workspacePermissions.canEdit(initialWorkspaceId) ? Number(initialWorkspaceId) : null
-  );
   // svelte-ignore state_referenced_locally
-  let selectedType = $state(lockedType || initialType);
+  let selectedType = $state(lockedType || resolveAllowedType(initialType, typeOptions));
   const typeAllowed = $derived(typeOptions.some(option => option.value === selectedType));
 
   // Set once item creation commits so a failed post-create step can be retried
@@ -286,7 +317,7 @@
 
   function close() {
     isOpen = false;
-    selectedType = lockedType || initialType;
+    selectedType = lockedType || resolveAllowedType(initialType, typeOptions);
     recoverableItemId = null;
     parentPickedHere = false;
     pickedParent = null;
@@ -596,10 +627,11 @@
     }
   });
 
-  // Sync selectedType when the opening type changes (e.g. before modal opens).
-  // A locked type always wins so the pinned surface cannot drift.
   $effect(() => {
-    selectedType = lockedType || initialType;
+    const requested = lockedType || initialType;
+    untrack(() => {
+      selectedType = lockedType ? lockedType : resolveAllowedType(requested, typeOptions);
+    });
   });
 
   // Apply opening context without overwriting later workspace selections.
@@ -624,7 +656,9 @@
   });
 
   $effect(() => {
-    if (isOpen && !typeAllowed) selectedType = 'work-item';
+    if (isOpen && !lockedType && !typeAllowed) {
+      selectedType = resolveAllowedType(selectedType, typeOptions);
+    }
   });
 
   // Event handlers for global events
@@ -710,7 +744,7 @@
         {/if}
 
         <!-- Workspace Selector (only for work-items) -->
-        {#if selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
+        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
           <WorkspacePicker
             value={workItemFormStore.formData.workspace_id}
             multiple={false}
@@ -765,7 +799,7 @@
           <ChevronRight size={14} style="color: var(--ds-text-subtle);" />
         {/if}
 
-        {#if selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && !lockedType}
+        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && !lockedType}
           <ChipPicker
             value={pickedParent?.id ?? null}
             items={parentItems}
@@ -815,17 +849,17 @@
       {/snippet}
 
       {#snippet body()}
-        {#if selectedType === 'work-item'}
+        {#if typeAllowed && selectedType === 'work-item'}
           <WorkItemForm
             bind:nameInputRef={nameInputRef}
           />
-        {:else if selectedType === 'milestone'}
+        {:else if typeAllowed && selectedType === 'milestone'}
           <MilestoneForm
             bind:this={milestoneFormRef}
             bind:formData={milestoneFormData}
             bind:nameInputRef={nameInputRef}
           />
-        {:else if selectedType === 'workspace'}
+        {:else if typeAllowed && selectedType === 'workspace'}
           <WorkspaceForm
             bind:formData={workspaceFormData}
             templates={workspaceTemplateOptions}
@@ -836,7 +870,7 @@
             packsError={workspacePacksError}
             bind:nameInputRef={nameInputRef}
           />
-        {:else if selectedType === 'collection'}
+        {:else if typeAllowed && selectedType === 'collection'}
           <CollectionForm
             bind:this={collectionFormRef}
             bind:formData={collectionFormData}

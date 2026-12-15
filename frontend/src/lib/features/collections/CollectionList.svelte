@@ -22,6 +22,7 @@
   } from '../../utils/workItemListColumns.js';
   import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
+  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { collectionFieldLinks } from '../../stores/collectionFieldLinks.svelte.js';
   import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
   import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
@@ -432,9 +433,17 @@
     );
   }
 
-  let canCreateItem = $derived(
-    !workspaceId || workspacePermissions.canCreate(workspaceId)
-  );
+  let canCreateItem = $derived.by(() => {
+    if (workspaceId) return workspacePermissions.canCreate(workspaceId);
+    const workspaces = $workspacesStore.regularWorkspaces;
+    if (typeof workspacePermissions.canCreateAnywhere === 'function') {
+      return workspacePermissions.canCreateAnywhere({
+        workspaces,
+        excludeWorkspaceIds: [$workspacesStore.personalWorkspace?.id],
+      });
+    }
+    return workspaces.some((workspace) => workspacePermissions.canCreate(workspace.id));
+  });
 
   const deleteItem = createDeleteItemHandler({
     confirmMessage: (item) => t('collections.confirmDeleteItem', { title: item.title }),

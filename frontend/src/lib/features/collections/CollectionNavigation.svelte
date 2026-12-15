@@ -59,7 +59,10 @@
 
   // Collection views are creator-owned (backend gate), so only the creator
   // gets the navigation-config entry point.
-  const canConfigureNav = $derived(canConfigureBoard(null, collectionId, collectionStore.boardCollection));
+  const canManageCollection = $derived(
+    canConfigureBoard(null, collectionId, collectionStore.boardCollection)
+  );
+  const canConfigureNav = $derived(canManageCollection);
   let navConfigUrl = $derived(`/collections/${collectionId}/nav-config`);
   let isNavConfigActive = $derived($currentRoute.view === 'collection-nav-config');
 
@@ -161,20 +164,21 @@
         </Tooltip>
       {/each}
 
-      <!-- Divider -->
-      <div class="w-8 border-t my-1" style="border-color: var(--ds-border);"></div>
+      {#if canManageCollection}
+        <div class="w-8 border-t my-1" style="border-color: var(--ds-border);"></div>
 
-      <!-- Edit Collection -->
-      <Tooltip content={t('collections.editCollection')} placement="right">
-        <a
-          href={`/collections/${collectionId}`}
-          aria-label={t('collections.editCollection')}
-          class="nav-link w-10 h-10 rounded flex items-center justify-center transition-colors no-underline"
-          class:active={$currentRoute.view === 'collections-edit'}
-        >
-          <Pencil size={20} />
-        </a>
-      </Tooltip>
+        <Tooltip content={t('collections.editCollection')} placement="right">
+          <a
+            href={`/collections/${collectionId}`}
+            data-testid="collection-nav-edit"
+            aria-label={t('collections.editCollection')}
+            class="nav-link w-10 h-10 rounded flex items-center justify-center transition-colors no-underline"
+            class:active={$currentRoute.view === 'collections-edit'}
+          >
+            <Pencil size={20} />
+          </a>
+        </Tooltip>
+      {/if}
 
       {#if canConfigureNav}
         <Tooltip content={t('navConfig.configureTitle')} placement="right">
@@ -219,38 +223,39 @@
         </Tooltip>
       {/each}
 
-      <!-- Divider + Collection section -->
-      <div class="mt-4 pt-4 border-t" style="border-color: var(--ds-border);">
-        <div class="text-xs font-medium uppercase tracking-wide mb-2" style="color: var(--ds-text-subtle);">
-          Collection
-        </div>
+      {#if canManageCollection}
+        <div class="mt-4 pt-4 border-t" style="border-color: var(--ds-border);">
+          <div class="text-xs font-medium uppercase tracking-wide mb-2" style="color: var(--ds-text-subtle);">
+            Collection
+          </div>
 
-        <!-- Edit Collection -->
-        <Tooltip content={t('collections.editCollection')} placement="right">
-          <a
-            href={`/collections/${collectionId}`}
-            aria-label={t('collections.editCollection')}
-            class="nav-link w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm flex items-center gap-2 workspace-nav-item mt-2 no-underline"
-          >
-            <Pencil class="w-4 h-4" />
-            {t('collections.editCollection')}
-          </a>
-        </Tooltip>
-
-        {#if canConfigureNav}
-          <Tooltip content={t('navConfig.configureTitle')} placement="right">
+          <Tooltip content={t('collections.editCollection')} placement="right">
             <a
-              href={navConfigUrl}
-              data-testid="collection-nav-config-link"
+              href={`/collections/${collectionId}`}
+              data-testid="collection-nav-edit"
+              aria-label={t('collections.editCollection')}
               class="nav-link w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm flex items-center gap-2 workspace-nav-item mt-2 no-underline"
-              class:active={isNavConfigActive}
             >
-              <Settings class="w-4 h-4" />
-              {t('navConfig.configureTitle')}
+              <Pencil class="w-4 h-4" />
+              {t('collections.editCollection')}
             </a>
           </Tooltip>
-        {/if}
-      </div>
+
+          {#if canConfigureNav}
+            <Tooltip content={t('navConfig.configureTitle')} placement="right">
+              <a
+                href={navConfigUrl}
+                data-testid="collection-nav-config-link"
+                class="nav-link w-full text-left cursor-pointer px-3 py-2 rounded-lg text-sm flex items-center gap-2 workspace-nav-item mt-2 no-underline"
+                class:active={isNavConfigActive}
+              >
+                <Settings class="w-4 h-4" />
+                {t('navConfig.configureTitle')}
+              </a>
+            </Tooltip>
+          {/if}
+        </div>
+      {/if}
     </nav>
   </ScrollableSidebar>
 {/if}

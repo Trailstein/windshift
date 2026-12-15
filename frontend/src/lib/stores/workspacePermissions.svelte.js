@@ -63,6 +63,25 @@ class WorkspacePermissionStore {
     return this.hasPermission(workspaceId, 'item.create');
   }
 
+  canCreateAnywhere({ workspaces = [], excludeWorkspaceIds = [] } = {}) {
+    if (this.isSystemAdmin) return true;
+    const excluded = new Set(
+      (excludeWorkspaceIds ?? []).filter((id) => id != null).map((id) => normalizeWorkspaceId(id))
+    );
+    for (const [workspaceId, keys] of this.permissions.entries()) {
+      if (!excluded.has(normalizeWorkspaceId(workspaceId)) && keys?.has('item.create')) {
+        return true;
+      }
+    }
+    return (workspaces ?? []).some(
+      (workspace) =>
+        workspace &&
+        !workspace.is_personal &&
+        !excluded.has(normalizeWorkspaceId(workspace.id)) &&
+        this.canCreate(workspace.id)
+    );
+  }
+
   canEdit(workspaceId) {
     return this.hasPermission(workspaceId, 'item.edit');
   }

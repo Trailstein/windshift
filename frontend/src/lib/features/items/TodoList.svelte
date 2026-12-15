@@ -15,6 +15,7 @@
   import ItemDetail from '../items/ItemDetail.svelte';
   import PersonalTaskDetail from '../personal/PersonalTaskDetail.svelte';
   import { authStore } from '../../stores/auth.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { surfaceError } from '../../stores/toasts.svelte.js';
   import Checkbox from '../../components/Checkbox.svelte';
@@ -625,19 +626,22 @@
                       onclick={() => openItem(item.id)}
                     >
                       {#snippet trailing()}
-                        <!-- svelte-ignore a11y_click_events_have_key_events -->
-                        <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div class="flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity" onclick={(e) => e.stopPropagation()}>
-                          <Tooltip content={t('items.deleteItem')}>
-                            <button
-                              onclick={() => deleteTodo(item, false)}
-                              aria-label={t('items.deleteItem')}
-                              class="p-1 text-ds-text-danger hover:opacity-80 rounded transition-colors delete-btn"
-                            >
-                              <Trash2 class="w-4 h-4" />
-                            </button>
-                          </Tooltip>
-                        </div>
+                        {#if workspacePermissions.canDelete(item.workspace_id)}
+                          <!-- svelte-ignore a11y_click_events_have_key_events -->
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <div class="flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity" onclick={(e) => e.stopPropagation()}>
+                            <Tooltip content={t('items.deleteItem')}>
+                              <button
+                                onclick={() => deleteTodo(item, false)}
+                                data-testid={`todo-assigned-delete-${item.id}`}
+                                aria-label={t('items.deleteItem')}
+                                class="p-1 text-ds-text-danger hover:opacity-80 rounded transition-colors delete-btn"
+                              >
+                                <Trash2 class="w-4 h-4" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                        {/if}
                       {/snippet}
                     </WorkItemRow>
                   {/each}

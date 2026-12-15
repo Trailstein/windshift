@@ -39,22 +39,61 @@
   import MobileSettingsView from './MobileSettingsView.svelte';
   import ToastContainer from '../features/notifications/ToastContainer.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import {
+    canOpenMobileRequirements,
+    mobileCreateFabVisible,
+    mobileRequirementWorkspaces,
+  } from './mobilePermissions.js';
 
   const view = $derived($currentRoute.view);
   const requirementRoute = $derived(view?.startsWith('mobile-requirement'));
-  const enabledWorkspaces = $derived($workspacesStore.regularWorkspaces.filter((ws) => viewSettingsStore.requirementsEnabled(ws.id)));
-  const canOpenRequirements = $derived(view === 'mobile-requirement-detail'
-    ? viewSettingsStore.requirementsEnabled($currentRoute.params.workspaceId)
-    : enabledWorkspaces.length > 0);
+  const requirementWorkspaces = $derived(
+    mobileRequirementWorkspaces(
+      $workspacesStore.regularWorkspaces,
+      viewSettingsStore,
+      workspacePermissions
+    )
+  );
+  const canOpenRequirements = $derived(
+    canOpenMobileRequirements(
+      view,
+      $currentRoute.params.workspaceId,
+      view === 'mobile-requirement-create'
+        ? [
+            ...($workspacesStore.personalWorkspace ? [$workspacesStore.personalWorkspace] : []),
+            ...$workspacesStore.regularWorkspaces,
+          ]
+        : $workspacesStore.regularWorkspaces,
+      viewSettingsStore,
+      workspacePermissions
+    )
+  );
   $effect(() => {
-    if (!$workspacesStore.loaded || !(requirementRoute || mobilePalette.isOpen || view === 'mobile-search')) return;
-    const ids = view === 'mobile-requirement-detail' && !mobilePalette.isOpen
-      ? [Number($currentRoute.params.workspaceId)]
-      : $workspacesStore.regularWorkspaces.map((ws) => ws.id);
+    if (!$workspacesStore.loaded || workspacePermissions.loading || !(requirementRoute || mobilePalette.isOpen || view === 'mobile-search')) return;
+    const includePersonal = view === 'mobile-requirement-create';
+    const regularWorkspaces = $workspacesStore.regularWorkspaces;
+    const personalWorkspace = $workspacesStore.personalWorkspace;
+    const detailId = view === 'mobile-requirement-detail' && !mobilePalette.isOpen
+      ? Number($currentRoute.params.workspaceId)
+      : null;
     let active = true;
-    void Promise.all(ids.map((id) => viewSettingsStore.load(id))).then(() => {
-      if (active && requirementRoute && !canOpenRequirements) navigate('/m/pages', { replace: true });
-    });
+    void (async () => {
+      let personal = personalWorkspace;
+      if (includePersonal && !personal) {
+        personal = await workspacesStore.loadPersonalWorkspace();
+        if (!active) return;
+      }
+      const ids = detailId != null
+        ? [detailId]
+        : [
+            ...(includePersonal && personal ? [personal.id] : []),
+            ...regularWorkspaces.map((ws) => ws.id),
+          ];
+      await Promise.all(ids.map((id) => viewSettingsStore.load(id)));
+      if (active && requirementRoute && !canOpenRequirements) {
+        navigate('/m/pages', { replace: true });
+      }
+    })();
     return () => { active = false; };
   });
   const TAB_VIEWS = ['mobile-my-work', 'mobile-personal', 'mobile-timer', 'mobile-notifications'];
@@ -74,7 +113,13 @@
       view !== 'mobile-settings',
   );
   const showFab = $derived(
-    isTabView && view !== 'mobile-pages' && view !== 'mobile-requirements'
+    mobileCreateFabVisible(
+      view,
+      isTabView,
+      $workspacesStore.regularWorkspaces,
+      workspacePermissions,
+      $workspacesStore.personalWorkspace?.id
+    )
   );
   function openCreate() {
     // Dedicated create page (/m/new), not a dialog — composition gets a real
@@ -95,6 +140,7 @@
     // the AI-chat availability gate, and the permission-gated create/detail
     // affordances.
     workspacesStore.load();
+    workspacesStore.loadPersonalWorkspace();
     aiStore.load();
     const userId = authStore.currentUser?.id;
     const stopPermissionRefresh = watchPermissionRefresh(userId);
@@ -125,7 +171,7 @@
         pageId={Number($currentRoute.params.pageId)}
       />
     {:else if view === 'mobile-requirements'}
-      <MobileRequirementsView workspaces={enabledWorkspaces} />
+      <MobileRequirementsView workspaces={requirementWorkspaces} />
     {:else if view === 'mobile-requirement-detail'}
       <MobileRequirementDetail
         workspaceId={Number($currentRoute.params.workspaceId)}
