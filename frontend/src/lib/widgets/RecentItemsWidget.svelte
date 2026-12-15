@@ -1,7 +1,6 @@
 <script>
   import Clock from '@lucide/svelte/icons/clock';
   import { items as itemsApi } from '../api/items.js';
-  import { homepageStore } from '../stores/homepageStore.svelte.js';
   import { formatRelativeCompact } from '../utils/dateFormatter.js';
   import WidgetState from './WidgetState.svelte';
   import ItemKey from '../components/ItemKey.svelte';
@@ -14,95 +13,36 @@
   let items = $state([]);
   let loading = $state(false);
   let error = $state(null);
-  let fetchVersion = $state(0);
-  let lastWorkspaceId = $state(undefined);
-  let lastCollectionFilter = $state(undefined);
+  let retry = $state(0);
 
   $effect(() => {
-    if (workspaceId !== lastWorkspaceId || collectionFilter !== lastCollectionFilter) {
-      lastWorkspaceId = workspaceId;
-      lastCollectionFilter = collectionFilter;
-      loadRecentActivity();
-    }
+    void retry;
+    const controller = new AbortController();
+    void loadRecentActivity(controller.signal);
+    return () => controller.abort();
   });
 
-  async function loadRecentActivity() {
-    const currentVersion = ++fetchVersion;
-    loading = true;
+  async function loadRecentActivity(signal) {
+    items = [];
     error = null;
+    loading = Boolean(workspaceId);
+    if (!workspaceId) return;
 
     try {
-      if (collectionFilter) {
-        const trimmedFilter = (collectionFilter || '').trim();
-        const parts = [];
-        if (trimmedFilter) parts.push(`(${trimmedFilter})`);
-        parts.push(`workspace_id = ${workspaceId}`);
-        const ql = parts.join(' AND ');
-
-        const response = await itemsApi.getAll({
-          ql,
-          limit: maxItems,
-          order_by: 'updated_at'
-        });
-        if (currentVersion !== fetchVersion) return;
-
-        const rawItems = response?.data ?? [];
-
-        items = rawItems
-          .filter(item => item && item.id)
-          .map(item => ({
-            item_id: item.id,
-            title: item.title,
-            workspace_id: item.workspace_id,
-            workspace_key: item.workspace_key,
-            workspace_item_number: item.workspace_item_number,
-            lastActivityDate: item.updated_at ? new Date(item.updated_at) : null
-          }))
-          .slice(0, maxItems);
-      } else {
-        const data = await homepageStore.getSnapshot();
-        if (currentVersion !== fetchVersion) return;
-
-        const sources = [
-          ...(data?.recently_viewed ?? []),
-          ...(data?.recently_edited ?? []),
-          ...(data?.recently_commented ?? [])
-        ];
-
-        const deduped = [];
-        const seen = new Set();
-
-        sources.forEach(activity => {
-          if (!activity?.item_id) return;
-          if (workspaceId && activity.workspace_id !== Number(workspaceId)) return;
-
-          const key = activity.item_id;
-          if (seen.has(key)) return;
-          seen.add(key);
-
-          deduped.push({
-            ...activity,
-            lastActivityDate: activity.last_activity ? new Date(activity.last_activity) : null
-          });
-        });
-
-        deduped.sort((a, b) => {
-          const left = a.lastActivityDate?.getTime() ?? 0;
-          const right = b.lastActivityDate?.getTime() ?? 0;
-          return right - left;
-        });
-
-        items = deduped.slice(0, maxItems);
-      }
+      const response = await itemsApi.getAll({
+        workspace_id: workspaceId,
+        ql: collectionFilter?.trim(),
+        sort: '-updated_at',
+        limit: maxItems,
+        fields: 'summary',
+      }, { signal });
+      if (!signal.aborted) items = response.data ?? [];
     } catch (err) {
-      if (currentVersion !== fetchVersion) return;
+      if (signal.aborted) return;
       console.error('Failed to load recent items widget:', err);
       error = t('widgets.recentItems.loadError');
-      items = [];
     } finally {
-      if (currentVersion === fetchVersion) {
-        loading = false;
-      }
+      if (!signal.aborted) loading = false;
     }
   }
 </script>
@@ -114,18 +54,19 @@
   loadingText={t('widgets.recentItems.loadingText')}
   emptyIcon={Clock}
   emptyTitle={t('widgets.recentItems.emptyTitle')}
-  emptySubtitle={t('widgets.recentItems.emptySubtitle')}
-  onRetry={loadRecentActivity}
+  emptySubtitle={t('workspaceDashboard.widgets.recentItems.description')}
+  onRetry={() => retry++}
 >
   {#snippet children()}
     <div class="flex flex-col rounded-xl border recent-items-list" style="border-color: var(--ds-border);" data-testid="recent-items-widget">
-      {#each items as item (item.item_id)}
+      {#each items as item (item.id)}
         <Link
+          data-testid="recent-items-row"
           class="flex items-center gap-3 px-4 py-3 transition recent-item-row"
-          href={`/workspaces/${item.workspace_id}/items/${item.item_id}`}
+          href={`/workspaces/${item.workspace_id}/items/${item.id}`}
           onClick={(event) => {
             event.preventDefault();
-            itemModalStore.open(item.item_id, item.workspace_id);
+            itemModalStore.open(item.id, item.workspace_id);
           }}
         >
           <div class="flex-shrink-0">
@@ -140,7 +81,7 @@
             </p>
           </div>
           <div class="text-xs" style="color: var(--ds-text-subtlest);">
-            {formatRelativeCompact(item.lastActivityDate)}
+            {formatRelativeCompact(item.updated_at)}
           </div>
         </Link>
       {/each}
