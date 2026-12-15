@@ -523,12 +523,17 @@ class ItemDetailStore {
       this.#applyLinks(summary.links);
       this.availableStatusTransitions = summary.transitions?.available_transitions || [];
       this.pendingApproval = summary.transitions?.pending_approval || null;
-      this.hasApprovalHistory = summary.has_approval_history === true;
+      const presenceUnavailable = (summary.section_errors || []).some(
+        (entry) => entry?.section === 'panel availability'
+      );
+      this.hasApprovalHistory = presenceUnavailable ? null : summary.has_approval_history === true;
       this.hasPersonalTasks = summary.has_personal_tasks === true;
-      this.hasIntegrationLinks = summary.has_integration_links === true;
-      this.hasZammadLinks = summary.has_zammad_links === true;
-      this.scmAvailable = summary.scm_available === true;
-      this.hasAgentRuns = summary.has_agent_runs === true;
+      this.hasIntegrationLinks = presenceUnavailable
+        ? null
+        : summary.has_integration_links === true;
+      this.hasZammadLinks = presenceUnavailable ? null : summary.has_zammad_links === true;
+      this.scmAvailable = presenceUnavailable ? null : summary.scm_available === true;
+      this.hasAgentRuns = presenceUnavailable ? null : summary.has_agent_runs === true;
       this.isWatching = summary.watching || false;
       this.watcherCount = summary.watcher_count || 0;
       this.watchers = null;

@@ -23,6 +23,7 @@
     itemId,
     canCancel = false,
     initialRequests = null,
+    refreshSource = null,
     ondecisionMade = null,
   } = $props();
 
@@ -30,6 +31,8 @@
   let loading = $state(true);
   let loadVersion = 0;
   let loadedItemId = null;
+  let loadedRefreshSource = null;
+  let loadedRefreshStatus = null;
   let acting = $state(false);
   let commentsByRequest = $state({});
   let expandedRequests = $state(new Set());
@@ -74,9 +77,22 @@
 
   $effect(() => {
     const currentItemId = itemId;
-    if (!currentItemId) return;
-    if (loadedItemId === currentItemId) return;
+    const source = refreshSource;
+    const sourceStatus = source?.status_id;
+    if (!currentItemId) {
+      loadedItemId = null;
+      loadedRefreshSource = null;
+      loadedRefreshStatus = null;
+      return;
+    }
     if (initialRequests !== null) return;
+    if (
+      loadedItemId === currentItemId &&
+      loadedRefreshSource === source &&
+      loadedRefreshStatus === sourceStatus
+    ) return;
+    loadedRefreshSource = source;
+    loadedRefreshStatus = sourceStatus;
     void load();
   });
 

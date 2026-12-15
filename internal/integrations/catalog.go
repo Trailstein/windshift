@@ -1,6 +1,10 @@
 package integrations
 
-import "windshift/internal/models"
+import (
+	"sort"
+
+	"windshift/internal/models"
+)
 
 // CredentialOwner describes who owns the authorization established for an
 // integration provider. User-owned credentials are stored per user, while
@@ -82,6 +86,20 @@ func SupportsUserOAuth(providerType models.IntegrationProviderType) bool {
 func SupportsGenericItemLinks(providerType models.IntegrationProviderType) bool {
 	capabilities, ok := Capabilities(providerType)
 	return ok && capabilities.GenericItemLinks
+}
+
+// GenericItemLinkProviderTypes returns the provider types whose item links are
+// exposed through the generic item-link endpoints, sorted for deterministic
+// query construction.
+func GenericItemLinkProviderTypes() []models.IntegrationProviderType {
+	types := make([]models.IntegrationProviderType, 0, len(providerCatalog))
+	for providerType, capabilities := range providerCatalog {
+		if capabilities.GenericItemLinks {
+			types = append(types, providerType)
+		}
+	}
+	sort.Slice(types, func(i, j int) bool { return types[i] < types[j] })
+	return types
 }
 
 // SupportsGenericItemRefresh reports whether the generic refresh endpoint has

@@ -85,7 +85,11 @@
   async function initialize(currentItemId, presence, version, signal) {
     await checkConnectionStatus(currentItemId, version, signal);
     if (signal?.aborted || itemId !== currentItemId || version !== loadVersion) return;
-    if (presence === true || connectionStatus?.connected) {
+    if (
+      presence === true ||
+      connectionStatus?.connected ||
+      connectionStatus?.has_repositories
+    ) {
       await loadLinksFor(currentItemId, version, signal);
     } else {
       loading = false;

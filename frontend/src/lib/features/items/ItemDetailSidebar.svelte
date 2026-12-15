@@ -119,8 +119,8 @@
     pendingApproval = null,
     hasApprovalHistory = null,
     hasPersonalTasks = null,
-    hasIntegrationLinks = null,
-    hasZammadLinks = null,
+    hasIntegrationLinks = false,
+    hasZammadLinks = false,
     scmAvailable = null,
     onapprovalsChanged = null,
     editingStatus = false,
@@ -268,12 +268,14 @@
   $effect(() => {
     const id = item?.id;
     void item?.status_id;
+    void item;
+    const hasHistory = hasApprovalHistory;
     approvalLoadVersion += 1;
     if (!id) {
       approvalRequests = null;
       return;
     }
-    if (hasApprovalHistory !== null) {
+    if (hasHistory !== null) {
       approvalRequests = null;
       return;
     }
@@ -721,11 +723,12 @@
         </button>
         {#if approvalsExpanded}
           <div class="mt-2 px-1">
-            {#key item}
+            {#key item.id}
               <ApprovalsTimeline
                 itemId={item.id}
                 canCancel={canEdit}
                 initialRequests={approvalRequests}
+                refreshSource={item}
                 ondecisionMade={(requests) => {
                   approvalRequests = requests;
                   onapprovalsChanged?.();

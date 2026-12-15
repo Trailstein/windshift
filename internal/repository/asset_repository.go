@@ -769,19 +769,18 @@ func (r *AssetRepository) GetUserSetRole(userID, setID int) (*models.AssetRole, 
 	return &role, nil
 }
 
-// GetUserSetRoles resolves the effective role for each requested set in one
-// query, preserving direct > group > everyone precedence and the highest
-// display_order among active groups.
+// GetUserSetRoles resolves the effective role for each requested set,
+// preserving direct > group > everyone precedence and the highest display_order
+// among active groups. The query scopes candidates by user instead of binding
+// every requested set id, so unpaginated set lists stay under bind limits.
 func (r *AssetRepository) GetUserSetRoles(userID int, setIDs []int) (map[int]*models.AssetRole, error) {
 	roles := make(map[int]*models.AssetRole, len(setIDs))
 	if len(setIDs) == 0 {
 		return roles, nil
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(setIDs)), ",")
-	args := make([]any, 0, len(setIDs)+2)
-	args = append(args, userID, userID)
+	requested := make(map[int]struct{}, len(setIDs))
 	for _, id := range setIDs {
-		args = append(args, id)
+		requested[id] = struct{}{}
 	}
 	rows, err := r.db.Query(`
 		SELECT set_id, role_id, name, description, is_system, display_order
@@ -807,10 +806,9 @@ func (r *AssetRepository) GetUserSetRoles(userID int, setIDs []int) (map[int]*mo
 				WHERE ser.role_id IS NOT NULL
 			) candidates
 			JOIN asset_roles ar ON ar.id = candidates.role_id
-			WHERE candidates.set_id IN (`+placeholders+`)
 		) ranked
 		WHERE rn = 1
-	`, args...)
+	`, userID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user asset roles: %w", err)
 	}
@@ -818,9 +816,14 @@ func (r *AssetRepository) GetUserSetRoles(userID int, setIDs []int) (map[int]*mo
 	for rows.Next() {
 		var setID int
 		var role models.AssetRole
-		if err := rows.Scan(&setID, &role.ID, &role.Name, &role.Description, &role.IsSystem, &role.DisplayOrder); err != nil {
+		var description sql.NullString
+		if err := rows.Scan(&setID, &role.ID, &role.Name, &description, &role.IsSystem, &role.DisplayOrder); err != nil {
 			return nil, fmt.Errorf("failed to scan user asset role: %w", err)
 		}
+		if _, ok := requested[setID]; !ok {
+			continue
+		}
+		role.Description = description.String
 		roleCopy := role
 		roles[setID] = &roleCopy
 	}

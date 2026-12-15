@@ -139,18 +139,30 @@ func (r *ApprovalRepository) findFullRequestByID(ctx context.Context, requestID 
 	return req, nil
 }
 
-// populateStepApprovers attaches approvers to every step instance in one
-// query so no cursor is held across another acquisition.
+// approvalQueryChunkSize bounds IN-list hydration below both PostgreSQL's and
+// modern SQLite's bind-parameter limits.
+const approvalQueryChunkSize = 1000
+
+// populateStepApprovers attaches approvers to every step instance in bounded
+// queries so no cursor is held across another acquisition.
 func (r *ApprovalRepository) populateStepApprovers(ctx context.Context, steps []models.ApprovalStepInstance) error {
-	if len(steps) == 0 {
-		return nil
+	for start := 0; start < len(steps); start += approvalQueryChunkSize {
+		end := min(start+approvalQueryChunkSize, len(steps))
+		chunk := steps[start:end]
+		ids := make([]int, len(chunk))
+		byID := make(map[int]int, len(chunk))
+		for i := range chunk {
+			ids[i] = chunk[i].ID
+			byID[chunk[i].ID] = start + i
+		}
+		if err := r.populateStepApproversChunk(ctx, ids, byID, steps); err != nil {
+			return err
+		}
 	}
-	ids := make([]int, len(steps))
-	byID := make(map[int]int, len(steps))
-	for i := range steps {
-		ids[i] = steps[i].ID
-		byID[steps[i].ID] = i
-	}
+	return nil
+}
+
+func (r *ApprovalRepository) populateStepApproversChunk(ctx context.Context, ids []int, byID map[int]int, steps []models.ApprovalStepInstance) error {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, approval_step_instance_id, user_id, portal_customer_id, source_role_id, source_group_id,
 		       substituted_for_user_id, is_active, created_at
@@ -192,6 +204,25 @@ func (r *ApprovalRepository) FindFullRequestsByIDsInChannel(ctx context.Context,
 }
 
 func (r *ApprovalRepository) findFullRequestsByIDs(ctx context.Context, ids []int, channelID *int) ([]*models.ApprovalRequest, error) {
+	if len(ids) == 0 {
+		return []*models.ApprovalRequest{}, nil
+	}
+	if len(ids) <= approvalQueryChunkSize {
+		return r.findFullRequestsByIDsChunk(ctx, ids, channelID)
+	}
+	requests := make([]*models.ApprovalRequest, 0, len(ids))
+	for start := 0; start < len(ids); start += approvalQueryChunkSize {
+		end := min(start+approvalQueryChunkSize, len(ids))
+		chunk, err := r.findFullRequestsByIDsChunk(ctx, ids[start:end], channelID)
+		if err != nil {
+			return nil, err
+		}
+		requests = append(requests, chunk...)
+	}
+	return requests, nil
+}
+
+func (r *ApprovalRepository) findFullRequestsByIDsChunk(ctx context.Context, ids []int, channelID *int) ([]*models.ApprovalRequest, error) {
 	if len(ids) == 0 {
 		return []*models.ApprovalRequest{}, nil
 	}

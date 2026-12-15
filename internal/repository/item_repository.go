@@ -13,6 +13,7 @@ import (
 
 	"windshift/internal/cql"
 	"windshift/internal/database"
+	"windshift/internal/integrations"
 	"windshift/internal/models"
 )
 
@@ -48,9 +49,20 @@ type DetailSummaryPresence struct {
 }
 
 // GetDetailSummaryPresenceContext resolves the optional item-detail panel
-// presence flags in one probe.
+// presence flags in one probe. It applies the same provider and workspace scope
+// as the generic item-link and Zammad ticket-link endpoints.
 func (r *ItemRepository) GetDetailSummaryPresenceContext(ctx context.Context, workspaceID, itemID int) (DetailSummaryPresence, error) {
 	var presence DetailSummaryPresence
+	genericTypes := integrations.GenericItemLinkProviderTypes()
+	genericFilter := "1 = 0"
+	args := []any{workspaceID, itemID, itemID, itemID}
+	if len(genericTypes) > 0 {
+		genericFilter = "ip.provider_type IN (" + placeholders(len(genericTypes)) + ")"
+		for _, providerType := range genericTypes {
+			args = append(args, string(providerType))
+		}
+	}
+	args = append(args, itemID)
 	err := r.db.QueryRowContext(ctx, `
 		SELECT
 			EXISTS(
@@ -60,9 +72,26 @@ func (r *ItemRepository) GetDetailSummaryPresenceContext(ctx context.Context, wo
 			),
 			EXISTS(SELECT 1 FROM agent_runs WHERE item_id = ?),
 			EXISTS(SELECT 1 FROM approval_requests WHERE item_id = ?),
-			EXISTS(SELECT 1 FROM item_integration_links WHERE item_id = ?),
-			EXISTS(SELECT 1 FROM zammad_ticket_links WHERE item_id = ?)
-	`, workspaceID, itemID, itemID, itemID, itemID).Scan(
+			EXISTS(
+				SELECT 1 FROM item_integration_links iil
+				JOIN integration_providers ip ON ip.id = iil.integration_provider_id
+				WHERE iil.item_id = ? AND `+genericFilter+`
+			),
+			EXISTS(
+				SELECT 1 FROM zammad_ticket_links ztl
+				JOIN zammad_connections zc ON zc.provider_id = ztl.provider_id
+				JOIN items i ON i.id = ztl.item_id
+				WHERE ztl.item_id = ? AND (
+					EXISTS (
+						SELECT 1 FROM action_credentials ac
+						WHERE ac.id = zc.credential_id AND ac.applies_to_all_workspaces = true
+					) OR EXISTS (
+						SELECT 1 FROM action_credential_workspaces acw
+						WHERE acw.credential_id = zc.credential_id AND acw.workspace_id = i.workspace_id
+					)
+				)
+			)
+	`, args...).Scan(
 		&presence.SCMAvailable, &presence.HasAgentRuns, &presence.HasApprovalHistory,
 		&presence.HasIntegrationLinks, &presence.HasZammadLinks,
 	)
