@@ -19,6 +19,8 @@ type historyResolution struct {
 	userID          int
 	allowedProjects map[int]struct{}
 	names           map[string]string
+	userNames       map[int]string
+	milestoneNames  map[int]string
 	customFields    map[int]*models.CustomFieldDefinition
 	virtualFields   map[string]*historyVirtualField
 }

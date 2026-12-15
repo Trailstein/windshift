@@ -57,3 +57,25 @@ export function assetCustomFieldIdentifier(field) {
     ? `cfid_${field.custom_field_id}`
     : `cf_${field.field_name || field.name}`;
 }
+
+/**
+ * Collect unique custom fields from already-expanded asset types. Type order
+ * and each type's field order are preserved; the first occurrence of a
+ * `custom_field_id` wins across all type pages.
+ *
+ * @param {Array<{ fields?: any[] }>} types
+ * @returns {any[]}
+ */
+export function collectAssetTypeFields(types) {
+  const fields = [];
+  const seenFieldIds = new Set();
+  for (const type of types || []) {
+    for (const field of type?.fields || []) {
+      if (!seenFieldIds.has(field.custom_field_id)) {
+        seenFieldIds.add(field.custom_field_id);
+        fields.push(field);
+      }
+    }
+  }
+  return fields;
+}

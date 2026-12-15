@@ -4872,30 +4872,6 @@ END $$;
 		Postgres:      issueCommentOutboxMigration,
 	},
 	{
-		Version: "20261216_performance_audit_indexes",
-		Name:    "Add covering indexes for approval timelines, notification tray and worklog ranges",
-		CheckSQLite: `SELECT CASE WHEN (` + sqliteIndexCheck("idx_approval_requests_item_created") + `) > 0
-			AND (` + sqliteIndexCheck("idx_notifications_user_tray") + `) > 0
-			AND (` + sqliteIndexCheck("idx_time_worklogs_user_start") + `) > 0
-			AND (` + sqliteIndexCheck("idx_time_worklogs_project_start") + `) > 0 THEN 1 ELSE 0 END`,
-		CheckPostgres: `SELECT CASE WHEN (` + pgIndexCheck("idx_approval_requests_item_created") + `) > 0
-			AND (` + pgIndexCheck("idx_notifications_user_tray") + `) > 0
-			AND (` + pgIndexCheck("idx_time_worklogs_user_start") + `) > 0
-			AND (` + pgIndexCheck("idx_time_worklogs_project_start") + `) > 0 THEN 1 ELSE 0 END`,
-		SQLite: `
-			CREATE INDEX IF NOT EXISTS idx_approval_requests_item_created ON approval_requests(item_id, created_at DESC, id DESC);
-			CREATE INDEX IF NOT EXISTS idx_notifications_user_tray ON notifications(user_id, timestamp DESC, id DESC);
-			CREATE INDEX IF NOT EXISTS idx_time_worklogs_user_start ON time_worklogs(user_id, start_time DESC, id DESC);
-			CREATE INDEX IF NOT EXISTS idx_time_worklogs_project_start ON time_worklogs(project_id, start_time DESC, id DESC);
-		`,
-		Postgres: `
-			CREATE INDEX IF NOT EXISTS idx_approval_requests_item_created ON approval_requests(item_id, created_at DESC, id DESC);
-			CREATE INDEX IF NOT EXISTS idx_notifications_user_tray ON notifications(user_id, timestamp DESC, id DESC);
-			CREATE INDEX IF NOT EXISTS idx_time_worklogs_user_start ON time_worklogs(user_id, start_time DESC, id DESC);
-			CREATE INDEX IF NOT EXISTS idx_time_worklogs_project_start ON time_worklogs(project_id, start_time DESC, id DESC);
-		`,
-	},
-	{
 		Version:       "20261215_workspace_tests_navigation",
 		Name:          "Keep Tests visible in existing workspace navigation overrides",
 		CheckSQLite:   `SELECT NOT EXISTS (SELECT 1 FROM board_configurations WHERE ` + sqliteMissingTestsSection + `)`,
@@ -4906,6 +4882,39 @@ END $$;
 		Postgres: `UPDATE board_configurations
 			SET view_settings = jsonb_set(view_settings, '{enabled_views}', (view_settings->'enabled_views') || '["tests"]'::jsonb)
 			WHERE ` + pgMissingTestsSection,
+	},
+	{
+		Version:       "20261215_notification_inbox_utc_timeline_index",
+		Name:          "Index the notification inbox keyset timeline",
+		CheckSQLite:   `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_notifications_user_timestamp_id' AND sql LIKE '%replace(timestamp,%'`,
+		CheckPostgres: pgIndexCheck("idx_notifications_user_timestamp_id"),
+		SQLite: `DROP INDEX IF EXISTS idx_notifications_user_timestamp_id;
+			CREATE INDEX idx_notifications_user_timestamp_id
+				ON notifications(user_id, replace(timestamp, '+00:00', '') DESC, id DESC);`,
+		Postgres: `
+			CREATE INDEX IF NOT EXISTS idx_notifications_user_timestamp_id
+				ON notifications(user_id, timestamp DESC, id DESC);
+		`,
+	},
+	{
+		Version: "20261216_performance_audit_indexes",
+		Name:    "Add covering indexes for approval timelines and worklog ranges",
+		CheckSQLite: `SELECT CASE WHEN (` + sqliteIndexCheck("idx_approval_requests_item_created") + `) > 0
+			AND (` + sqliteIndexCheck("idx_time_worklogs_user_start") + `) > 0
+			AND (` + sqliteIndexCheck("idx_time_worklogs_project_start") + `) > 0 THEN 1 ELSE 0 END`,
+		CheckPostgres: `SELECT CASE WHEN (` + pgIndexCheck("idx_approval_requests_item_created") + `) > 0
+			AND (` + pgIndexCheck("idx_time_worklogs_user_start") + `) > 0
+			AND (` + pgIndexCheck("idx_time_worklogs_project_start") + `) > 0 THEN 1 ELSE 0 END`,
+		SQLite: `
+			CREATE INDEX IF NOT EXISTS idx_approval_requests_item_created ON approval_requests(item_id, created_at DESC, id DESC);
+			CREATE INDEX IF NOT EXISTS idx_time_worklogs_user_start ON time_worklogs(user_id, start_time DESC, id DESC);
+			CREATE INDEX IF NOT EXISTS idx_time_worklogs_project_start ON time_worklogs(project_id, start_time DESC, id DESC);
+		`,
+		Postgres: `
+			CREATE INDEX IF NOT EXISTS idx_approval_requests_item_created ON approval_requests(item_id, created_at DESC, id DESC);
+			CREATE INDEX IF NOT EXISTS idx_time_worklogs_user_start ON time_worklogs(user_id, start_time DESC, id DESC);
+			CREATE INDEX IF NOT EXISTS idx_time_worklogs_project_start ON time_worklogs(project_id, start_time DESC, id DESC);
+		`,
 	},
 }
 

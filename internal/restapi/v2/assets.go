@@ -337,7 +337,31 @@ func registerAssetTypeRoutes(builder *routeBuilder, app *services.AssetApplicati
 			return nil, Pagination{}, 0, err
 		}
 		items, err := app.ListTypes(user.ID, setID)
-		return pageValues(items, page), page, len(items), assetError(err)
+		if err != nil {
+			return nil, Pagination{}, 0, assetError(err)
+		}
+		pageItems := pageValues(items, page)
+		if r.URL.Query().Get("include_fields") == "true" {
+			activeTypeIDs := make([]int, 0, len(pageItems))
+			seen := make(map[int]bool, len(pageItems))
+			for _, assetType := range pageItems {
+				if !assetType.IsActive || seen[assetType.ID] {
+					continue
+				}
+				seen[assetType.ID] = true
+				activeTypeIDs = append(activeTypeIDs, assetType.ID)
+			}
+			fields, fieldErr := app.TypeFieldsForTypes(user.ID, setID, activeTypeIDs)
+			if fieldErr != nil {
+				return nil, Pagination{}, 0, assetError(fieldErr)
+			}
+			for i := range pageItems {
+				if pageItems[i].IsActive {
+					pageItems[i].Fields = fields[pageItems[i].ID]
+				}
+			}
+		}
+		return pageItems, page, len(items), nil
 	})
 	builder.SessionJSON(http.MethodPost, collection, http.StatusCreated, false, func(r *http.Request, input assetTypeCreate) (*models.AssetType, error) {
 		user, setID, err := assetTarget(r, "asset_set_id")

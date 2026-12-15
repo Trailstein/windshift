@@ -57,9 +57,7 @@ func (s *PagePermissionService) Can(userID, workspaceID, pageID int, op string) 
 		return false, nil
 	}
 
-	// Load the page first so the archived check can run before any admin
-	// short-circuit. Cross-workspace and not-found are both 404-equivalent.
-	page, err := s.pages.GetByID(pageID)
+	page, err := s.pages.GetMetaByID(pageID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return false, nil
@@ -147,12 +145,36 @@ func (s *PagePermissionService) ListVisiblePageIDs(userID, workspaceID int, page
 		return out, nil
 	}
 
-	access, err := s.loadPageVisibilityAccess(userID, workspaceID)
+	pages, err := s.pages.GetMetaByIDs(pageIDs)
 	if err != nil {
 		return nil, err
 	}
+	return s.visiblePageIDsForPages(userID, workspaceID, pageIDs, pages)
+}
 
-	pages, err := s.pages.GetByIDs(pageIDs)
+// ListVisiblePageIDsForPages evaluates view permission using metadata rows
+// already loaded by the caller. pageIDs bounds the returned map, so requested
+// ids missing from pages remain false.
+func (s *PagePermissionService) ListVisiblePageIDsForPages(userID, workspaceID int, pageIDs []int, pages []models.Page) (map[int]bool, error) {
+	out := make(map[int]bool, len(pageIDs))
+	if len(pageIDs) == 0 {
+		return out, nil
+	}
+	for _, id := range pageIDs {
+		out[id] = false
+	}
+	if userID == 0 {
+		return out, nil
+	}
+	return s.visiblePageIDsForPages(userID, workspaceID, pageIDs, pages)
+}
+
+func (s *PagePermissionService) visiblePageIDsForPages(userID, workspaceID int, pageIDs []int, pages []models.Page) (map[int]bool, error) {
+	out := make(map[int]bool, len(pageIDs))
+	for _, id := range pageIDs {
+		out[id] = false
+	}
+	access, err := s.loadPageVisibilityAccess(userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}

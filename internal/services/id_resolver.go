@@ -213,6 +213,101 @@ func (s *IDResolverService) ResolveUserNames(ids map[int]struct{}) map[int]strin
 	return names
 }
 
+const (
+	historyPrefetchBatchSize = 400
+	minHistoryDatabaseID     = -(1 << 31)
+	maxHistoryDatabaseID     = 1<<31 - 1
+)
+
+func (s *IDResolverService) collectHistoryIDs(ids []int) []int {
+	isPostgres := database.IsPostgresDriver(s.db.GetDriverName())
+	unique := make([]int, 0, len(ids))
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if isPostgres && (id < minHistoryDatabaseID || id > maxHistoryDatabaseID) {
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	return unique
+}
+
+func (s *IDResolverService) queryHistoryNames(selectClause string, batch []int) (map[int]string, error) {
+	placeholders := make([]string, len(batch))
+	args := make([]any, len(batch))
+	for i, id := range batch {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.Query(
+		selectClause+" WHERE id IN ("+strings.Join(placeholders, ",")+")",
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	names := make(map[int]string, len(batch))
+	for rows.Next() {
+		var id int
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+func (s *IDResolverService) resolveHistoryNames(ids []int, selectClause string, fallback func(int) string) map[int]string {
+	names := make(map[int]string, len(ids))
+	unique := s.collectHistoryIDs(ids)
+	for start := 0; start < len(unique); start += historyPrefetchBatchSize {
+		batch := unique[start:min(start+historyPrefetchBatchSize, len(unique))]
+		resolved, err := s.queryHistoryNames(selectClause, batch)
+		if err != nil {
+			for _, id := range batch {
+				if name := fallback(id); name != "" {
+					names[id] = name
+				}
+			}
+			continue
+		}
+		for id, name := range resolved {
+			names[id] = name
+		}
+	}
+	return names
+}
+
+// ResolveUserNamesExact maps user IDs using the same SQL expression as
+// ResolveUserName: no trimming and no email fallback. Missing or malformed ids
+// stay absent from the map.
+func (s *IDResolverService) ResolveUserNamesExact(ids []int) map[int]string {
+	return s.resolveHistoryNames(
+		ids,
+		`SELECT id, COALESCE(first_name || ' ' || last_name, username) FROM users`,
+		s.ResolveUserName,
+	)
+}
+
+// ResolveMilestoneNames maps milestone IDs to their names in bounded batches.
+func (s *IDResolverService) ResolveMilestoneNames(ids []int) map[int]string {
+	return s.resolveHistoryNames(
+		ids,
+		`SELECT id, name FROM milestones`,
+		s.ResolveMilestoneName,
+	)
+}
+
 // ResolvePriorityIDByName returns the priority ID whose name matches
 // case-insensitively, or nil when there is no match.
 func (s *IDResolverService) ResolvePriorityIDByName(name string) (*int, error) {

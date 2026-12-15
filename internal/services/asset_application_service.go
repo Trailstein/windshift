@@ -552,6 +552,15 @@ func (s *AssetApplicationService) ListTypes(userID, setID int) ([]models.AssetTy
 	return s.repo.FindAssetTypesForSet(setID)
 }
 
+// TypeFieldsForTypes loads field metadata for several types in one query
+// after confirming the caller can view the set.
+func (s *AssetApplicationService) TypeFieldsForTypes(userID, setID int, typeIDs []int) (map[int][]models.AssetTypeField, error) {
+	if err := s.require(userID, setID, AssetPermissionKeyView); err != nil {
+		return nil, err
+	}
+	return s.repo.FindAssetTypeFieldsForTypes(typeIDs)
+}
+
 func (s *AssetApplicationService) GetType(userID, id int) (*models.AssetType, error) {
 	setID, err := s.repo.GetAssetTypeSetID(id)
 	if err != nil {

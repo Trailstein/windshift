@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(user_id);
-CREATE INDEX IF NOT EXISTS idx_notifications_user_tray ON notifications(user_id, timestamp DESC, id DESC);
+-- Supports the notification inbox keyset scan ordered by newest first.
+CREATE INDEX IF NOT EXISTS idx_notifications_user_timestamp_id
+    ON notifications(user_id, timestamp DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_timestamp ON notifications(timestamp);
 CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(read);
 CREATE INDEX IF NOT EXISTS idx_notifications_sent_at ON notifications(sent_at);
