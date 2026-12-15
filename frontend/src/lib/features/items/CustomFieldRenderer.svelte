@@ -19,6 +19,7 @@
   import Banknote from '@lucide/svelte/icons/banknote';
   import ColorDot from '../../components/ColorDot.svelte';
   import Checkbox from '../../components/Checkbox.svelte';
+  import FormField from '../../components/FormField.svelte';
   import Input from '../../components/Input.svelte';
   import Select from '../../components/Select.svelte';
   import Textarea from '../../components/Textarea.svelte';
@@ -30,7 +31,7 @@
   import { fieldOptionsObject, parseFieldOptions, resolveOptionLabel, resolveOptionLabels } from '../../utils/optionUtils.js';
   import { safeHref } from '../../utils/sanitize';
   import { customFieldLinkHref } from '../../utils/customFieldLinks.js';
-  import { booleanCustomFieldChecked, customFieldPlaceholder, isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
+  import { booleanCustomFieldChecked, customFieldMaxLength, customFieldPlaceholder, exceedsTextLength, isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
   import { DEFAULT_CURRENCY, currencyOptions, formatMoney } from '../../utils/money.js';
   import { brandStore } from '../../stores/brand.svelte.js';
   import LazyMilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
@@ -568,7 +569,9 @@
   // self-editing or an external onStartEdit/readonly swap, so its picker opens
   // right away. Forms mount every field in editor mode up front and stay closed.
   const pickerAutoOpen = $derived(editorOpen || (onStartEdit !== null && !readonly));
-  const editorValue = $derived(draftValue !== null ? draftValue : value);
+  let editorValue = $derived(draftValue !== null ? draftValue : value);
+  const maxLength = $derived(customFieldMaxLength(field));
+  const lengthHint = $derived(maxLength ? t('validation.maxLength', { max: maxLength }) : '');
 
   function enterEdit() {
     // The blur-commit that exits the editor re-renders the display under the
@@ -641,6 +644,7 @@
   }
 
   function commitFromInput(rawValue) {
+    if (exceedsTextLength(rawValue, maxLength)) return;
     if (isSelfEditing) {
       // Blur fires even when nothing changed — only commit real edits. Both
       // sides stringify first: inputs hand back strings while stored number
@@ -694,6 +698,7 @@
   // mode and keep the live onChange behavior everywhere else.
   function handleEditorInput(newValue) {
     if (!isSelfEditing) {
+      if (maxLength) editorValue = newValue;
       onChange(newValue);
       return;
     }
@@ -899,6 +904,15 @@
 
 {#snippet freeTextEditor({ type = 'text', multiline = false, step = undefined, numeric = false } = {})}
   <div use:clickOutside onclickOutside={handleEditorCancel}>
+    {#if maxLength}
+      <FormField class="mb-0" helper={lengthHint} error={exceedsTextLength(editorValue, maxLength) ? lengthHint : ''}>
+        {@render control()}
+      </FormField>
+    {:else}
+      {@render control()}
+    {/if}
+  </div>
+  {#snippet control()}
     <!-- svelte-ignore a11y_autofocus -->
     {#if multiline}
       <Textarea
@@ -942,7 +956,7 @@
         autofocus
       />
     {/if}
-  </div>
+  {/snippet}
 {/snippet}
 
 {#snippet moneyEditor()}

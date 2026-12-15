@@ -35,7 +35,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import DescriptionText from '../components/DescriptionText.svelte';
   import { customFieldFormData, customFieldUpdatePayload, linkingFieldOptions, loadCustomFieldsOverview } from './customFieldsData.js';
-  import { CUSTOM_FIELD_DESCRIPTION_MAX_LENGTH, canonicalCustomFieldType, isBooleanCustomFieldType } from '../utils/customFieldTypes.js';
+  import { CUSTOM_FIELD_DESCRIPTION_MAX_LENGTH, canonicalCustomFieldType, isBooleanCustomFieldType, supportsTextLength } from '../utils/customFieldTypes.js';
   import { CUSTOM_FIELD_TYPES } from '../utils/fieldTypeMeta.js';
   import { currencyOptions } from '../utils/money.js';
 	import TextField from '../components/TextField.svelte';
@@ -339,17 +339,6 @@
       }
 
       config.selectOptions = { next_id: nextOptionId, items: validItems };
-    } else if (formData.field_type === 'text' || formData.field_type === 'textarea') {
-      // Handle text field configuration
-      if (formData.field_config.max_length) {
-        config.max_length = parseInt(formData.field_config.max_length);
-      }
-    } else if (formData.field_type === 'milestone' || formData.field_type === 'multi_milestone') {
-      // Milestone fields don't need special configuration
-      // They reference existing milestones from the system
-    } else if (formData.field_type === 'date') {
-      // Date fields don't need special configuration
-      // They store dates in YYYY-MM-DD format
     } else if (formData.field_type === 'asset') {
       // Asset fields require asset_set_id and optional ql_query
       if (!assetSetId) {
@@ -485,7 +474,7 @@
   const showIndexingSection = $derived(editingField && isIndexableType(formData.field_type));
 
   const needsOptions = $derived(formData.field_type === 'select' || formData.field_type === 'multiselect');
-  const needsMaxLength = $derived(formData.field_type === 'text' || formData.field_type === 'textarea');
+  const needsMaxLength = $derived(supportsTextLength(formData.field_type));
   const isMilestoneField = $derived(formData.field_type === 'milestone' || formData.field_type === 'multi_milestone');
   const isDateField = $derived(formData.field_type === 'date');
   const isAssetField = $derived(formData.field_type === 'asset');
@@ -626,6 +615,9 @@
         if (field.options) {
           try {
             const options = fieldOptionsObject(field.options);
+            if (supportsTextLength(field.field_type) && options?.max_length) {
+              return t('validation.maxLength', { max: options.max_length });
+            }
             if (options && options.items && Array.isArray(options.items)) {
               return `${options.items.length} options`;
             } else if (Array.isArray(options)) {

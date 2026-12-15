@@ -5,12 +5,13 @@
   // neighbouring sections never end the edit, and the draft is never pushed
   // back into the editor while the user types.
   import Button from '../../components/Button.svelte';
+  import FormField from '../../components/FormField.svelte';
   import Input from '../../components/Input.svelte';
   import Textarea from '../../components/Textarea.svelte';
   import MilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { getDisplayString, getShortcut, matchesShortcut } from '../../utils/keyboardShortcuts.js';
-  import { customFieldPlaceholder, isRichTextCustomFieldType } from '../../utils/customFieldTypes.js';
+  import { customFieldMaxLength, customFieldPlaceholder, exceedsTextLength, isRichTextCustomFieldType } from '../../utils/customFieldTypes.js';
 
   let {
     field,
@@ -38,6 +39,9 @@
 
   const isRichText = $derived(isRichTextCustomFieldType(field.field_type));
   const isSingleLine = $derived(field.field_type === 'text');
+  const maxLength = $derived(customFieldMaxLength(field));
+  const lengthHint = $derived(maxLength ? t('validation.maxLength', { max: maxLength }) : '');
+  const tooLong = $derived(exceedsTextLength(draft, maxLength));
   // The screen's hint, else "Enter <field>".
   const placeholder = $derived(
     customFieldPlaceholder(field, hint, t('items.enterField', { field: field.name.toLowerCase() }))
@@ -46,7 +50,7 @@
   async function save() {
     // Same lock as the Save button, so the keyboard shortcut cannot submit
     // while another field's save is pending or this one is in flight.
-    if (saving || submitting) return;
+    if (saving || submitting || tooLong) return;
     // Milkdown's change listener is debounced; read the live document so the
     // last keystroke is never lost.
     const value = isRichText ? (richtextEditor?.getMarkdown?.() ?? draft) : draft;
@@ -91,28 +95,32 @@
         {workspaceId}
         testId={`item-main-custom-field-input-${field.id}`}
       />
-    {:else if isSingleLine}
-      <Input
-        bind:value={draft}
-        {placeholder}
-        autofocus
-        dataTestid={`item-main-custom-field-input-${field.id}`}
-      />
     {:else}
-      <Textarea
-        bind:value={draft}
-        {placeholder}
-        rows={6}
-        autofocus
-        data-testid={`item-main-custom-field-input-${field.id}`}
-      />
+      <FormField class="mb-0" helper={lengthHint} error={tooLong ? lengthHint : ''}>
+        {#if isSingleLine}
+          <Input
+            bind:value={draft}
+            {placeholder}
+            autofocus
+            dataTestid={`item-main-custom-field-input-${field.id}`}
+          />
+        {:else}
+          <Textarea
+            bind:value={draft}
+            {placeholder}
+            rows={6}
+            autofocus
+            data-testid={`item-main-custom-field-input-${field.id}`}
+          />
+        {/if}
+      </FormField>
     {/if}
   </div>
   <div class="flex items-center gap-2">
     <Button
       variant="primary"
       onclick={save}
-      disabled={saving || submitting}
+      disabled={saving || submitting || tooLong}
       keyboardHint={getDisplayString(saveShortcut)}
       dataTestid={`item-main-custom-field-save-${field.id}`}
     >

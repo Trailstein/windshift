@@ -337,12 +337,8 @@ func validateCustomFieldsSchemaCore(fields []models.AssetTypeField, values map[s
 		}
 		switch f.FieldType {
 		case "text", "textarea", "richtext":
-			if s, ok := v.(string); ok {
-				if f.FieldType == "textarea" || f.FieldType == "richtext" {
-					values[k] = sanitize.RichText.Sanitize(s)
-				} else {
-					values[k] = sanitize.PlainTextField.Sanitize(s)
-				}
+			if err := normalizeAssetTextValue(f, values, k); err != nil {
+				return err
 			}
 		case "money":
 			normalized, err := validation.NormalizeMoneyValue(k, f.Options, v)
@@ -484,13 +480,8 @@ func toInterfaceSlice(v any) ([]any, bool) {
 	return out, true
 }
 
-// SanitizeCustomFieldTextValues runs only the text/textarea sanitize
-// pass of ValidateCustomFieldsSchema over a values map, mutating it in
-// place. For write paths (automation actions) that merge values into
-// stored custom_field_values without the full schema validation —
-// unknown keys and non-string values are left untouched so existing
-// behavior for those callers is preserved; only string values on
-// text/textarea fields get the rendering-matched policies applied.
+// SanitizeCustomFieldTextValues applies text limits and sanitization to imports
+// without requiring full schema validation.
 func (s *AssetService) SanitizeCustomFieldTextValues(assetTypeID int, values map[string]any) error {
 	if len(values) == 0 {
 		return nil
@@ -504,7 +495,7 @@ func (s *AssetService) SanitizeCustomFieldTextValues(assetTypeID int, values map
 		byKey[fmt.Sprintf("%d", f.CustomFieldID)] = f
 		byKey[strings.ToLower(f.FieldName)] = f
 	}
-	for k, v := range values {
+	for k := range values {
 		f, ok := byKey[k]
 		if !ok {
 			if f, ok = byKey[strings.ToLower(k)]; !ok {
@@ -513,15 +504,20 @@ func (s *AssetService) SanitizeCustomFieldTextValues(assetTypeID int, values map
 		}
 		switch f.FieldType {
 		case "text", "textarea", "richtext":
-			if s, ok := v.(string); ok {
-				if f.FieldType == "textarea" || f.FieldType == "richtext" {
-					values[k] = sanitize.RichText.Sanitize(s)
-				} else {
-					values[k] = sanitize.PlainTextField.Sanitize(s)
-				}
+			if err := normalizeAssetTextValue(f, values, k); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+func normalizeAssetTextValue(f models.AssetTypeField, values map[string]any, key string) error {
+	normalized, err := validation.NormalizeTextValue(f.FieldType, f.Options, values[key])
+	if err != nil {
+		return &AssetValidationError{Msg: fmt.Sprintf("custom_field_values[%q]: %s", key, err.Error())}
+	}
+	values[key] = normalized
 	return nil
 }
 

@@ -1,3 +1,5 @@
+import { fieldOptionsObject } from './optionUtils.js';
+
 export const BOOLEAN_CUSTOM_FIELD_TYPE = 'boolean';
 export const CHECKBOX_CUSTOM_FIELD_ALIAS = 'checkbox';
 
@@ -7,6 +9,26 @@ export function isBooleanCustomFieldType(fieldType) {
 
 export function canonicalCustomFieldType(fieldType) {
   return isBooleanCustomFieldType(fieldType) ? BOOLEAN_CUSTOM_FIELD_TYPE : fieldType;
+}
+
+export function supportsTextLength(fieldType) {
+  return fieldType === 'text' || fieldType === 'textarea';
+}
+
+export function customFieldMaxLength(field) {
+  if (!supportsTextLength(field?.field_type)) return undefined;
+  try {
+    const limit = fieldOptionsObject(field.options)?.max_length;
+    return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function exceedsTextLength(value, limit) {
+  return (
+    limit != null && typeof value === 'string' && value.length > limit && [...value].length > limit
+  );
 }
 
 // Field descriptions are short admin notes.

@@ -15,6 +15,7 @@ import (
 	"windshift/internal/money"
 	"windshift/internal/repository"
 	"windshift/internal/sanitize"
+	"windshift/internal/validation"
 )
 
 // CustomFieldProvisioningHooks injects the CFVCleanupScheduler job enqueuers,
@@ -447,6 +448,12 @@ func (s *CustomFieldProvisioningService) validateAndNormalize(cf *models.CustomF
 
 	if cf.FieldType == "asset" {
 		if err := validateAssetFieldOptions(cf.Options); err != nil {
+			return nil, nil, NewServiceError(400, err.Error())
+		}
+	}
+
+	if cf.FieldType == "text" || cf.FieldType == "textarea" {
+		if _, err := validation.TextFieldMaxLength(cf.Options); err != nil {
 			return nil, nil, NewServiceError(400, err.Error())
 		}
 	}

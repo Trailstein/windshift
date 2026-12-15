@@ -1,5 +1,10 @@
 import { customFields, screens } from '../api/configuration.js';
-import { canonicalCustomFieldType } from '../utils/customFieldTypes.js';
+import {
+  canonicalCustomFieldType,
+  customFieldMaxLength,
+  supportsTextLength,
+} from '../utils/customFieldTypes.js';
+import { fieldOptionsObject } from '../utils/optionUtils.js';
 
 const defaultIndexCounts = {
   items: { current: 0, max: 20 },
@@ -10,7 +15,7 @@ export function customFieldFormData(field = null) {
   return {
     field_name: field?.name || '',
     field_type: canonicalCustomFieldType(field?.field_type || 'text'),
-    field_config: { max_length: '' },
+    field_config: { max_length: customFieldMaxLength(field) ?? '' },
     description: field?.description || '',
     required: field?.required || false,
     applies_to_portal_customers: field?.applies_to_portal_customers || false,
@@ -98,6 +103,20 @@ export function customFieldUpdatePayload(formData, editingField = null) {
   };
   if (editingField) {
     payload.display_order = editingField.display_order || 0;
+  }
+  if (supportsTextLength(formData.field_type)) {
+    const options = { ...fieldOptionsObject(editingField?.options) };
+    const input = formData.field_config?.max_length;
+    if (input == null || input === '') {
+      delete options.max_length;
+    } else {
+      const limit = Number(input);
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        throw new Error('Maximum length must be a positive integer');
+      }
+      options.max_length = limit;
+    }
+    payload.options = options;
   }
   return payload;
 }

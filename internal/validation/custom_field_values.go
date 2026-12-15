@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"windshift/internal/database"
 	"windshift/internal/models"
@@ -55,7 +56,11 @@ func ValidateAndNormalizeCustomFieldValues(db database.Database, cfv map[string]
 				}
 			}
 		case "text", "textarea", "richtext":
-			cfv[fieldKey] = sanitizeTextValue(def.FieldType, raw)
+			normalized, err := NormalizeTextValue(def.FieldType, def.Options, raw)
+			if err != nil {
+				return &ValidationError{Field: "custom_field_values." + fieldKey, Message: err.Error()}
+			}
+			cfv[fieldKey] = normalized
 		case "number":
 			normalized, err := normalizeNumberValue(fieldKey, raw)
 			if err != nil {
@@ -400,6 +405,49 @@ func CustomFieldTypes(db database.Database, cfv map[string]any) (map[string]stri
 		types[key] = def.FieldType
 	}
 	return types, nil
+}
+
+// TextFieldMaxLength returns the configured character limit or zero if unset.
+func TextFieldMaxLength(optionsJSON string) (int, error) {
+	switch strings.TrimSpace(optionsJSON) {
+	case "", "[]":
+		return 0, nil
+	}
+	var options struct {
+		MaxLength *int `json:"max_length"`
+	}
+	if err := json.Unmarshal([]byte(optionsJSON), &options); err != nil || (options.MaxLength != nil && *options.MaxLength < 1) {
+		return 0, fmt.Errorf("max_length must be a positive integer")
+	}
+	if options.MaxLength == nil {
+		return 0, nil
+	}
+	return *options.MaxLength, nil
+}
+
+// NormalizeTextValue checks both input and stored length because sanitization
+// can truncate long strings or expand markup such as line breaks.
+func NormalizeTextValue(fieldType, optionsJSON string, raw any) (any, error) {
+	clean := sanitizeTextValue(fieldType, raw)
+	if raw == nil || fieldType == "richtext" || optionsJSON == "" {
+		return clean, nil
+	}
+	limit, err := TextFieldMaxLength(optionsJSON)
+	if err != nil {
+		return nil, err
+	}
+	if limit == 0 {
+		return clean, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return nil, fmt.Errorf("text value must be a string or empty")
+	}
+	stored, _ := clean.(string)
+	if utf8.RuneCountInString(text) > limit || (stored != text && utf8.RuneCountInString(stored) > limit) {
+		return nil, fmt.Errorf("text must be no more than %d characters", limit)
+	}
+	return clean, nil
 }
 
 // sanitizeTextValue applies the matching text policy; non-strings pass through.
