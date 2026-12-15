@@ -3,7 +3,7 @@
   import EmptyState from '../components/EmptyState.svelte';
   import PieChartSegments from '../components/PieChartSegments.svelte';
   import { t } from '../stores/i18n.svelte.js';
-  import { formatDateShort } from '../utils/dateFormatter.js';
+  import { formatDateOnly } from '../utils/dateFormatter.js';
   import { buildPieSegments } from '../utils/pieChart.js';
   import { objectDisplayName } from '../utils/systemLabels.js';
 
@@ -18,13 +18,6 @@
     }
     return 0;
   };
-
-  function formatDate(value) {
-    if (!value) return null;
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return value;
-    return formatDateShort(parsed);
-  }
 
   function normalizeBreakdown(breakdown = []) {
     if (!Array.isArray(breakdown)) return [];
@@ -73,7 +66,7 @@
               <div class="flex min-w-0 flex-col gap-1">
                 <p class="text-sm leading-snug font-medium wrap-anywhere text-ds-text">{milestone.milestone_name}</p>
                 {#if milestone.target_date}
-                  <p class="text-xs text-ds-text-subtle">{t('widgets.milestoneProgress.due')} {formatDate(milestone.target_date)}</p>
+                  <p class="text-xs text-ds-text-subtle">{t('widgets.milestoneProgress.due')} {formatDateOnly(milestone.target_date)}</p>
                 {/if}
               </div>
             </div>

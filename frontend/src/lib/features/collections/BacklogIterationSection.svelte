@@ -5,7 +5,7 @@
   import CheckCircle from '@lucide/svelte/icons/check-circle';
   import X from '@lucide/svelte/icons/x';
   import { t } from '../../stores/i18n.svelte.js';
-  import { formatDateShort } from '../../utils/dateFormatter.js';
+  import { formatDateOnly } from '../../utils/dateFormatter.js';
   import Lozenge from '../../components/Lozenge.svelte';
   import BacklogItemRow from './BacklogItemRow.svelte';
 
@@ -54,8 +54,8 @@
   let dateRange = $derived.by(() => {
     if (!iteration) return null;
     const parts = [];
-    if (iteration.start_date) parts.push(formatDateShort(iteration.start_date));
-    if (iteration.end_date) parts.push(formatDateShort(iteration.end_date));
+    if (iteration.start_date) parts.push(formatDateOnly(iteration.start_date));
+    if (iteration.end_date) parts.push(formatDateOnly(iteration.end_date));
     return parts.length > 0 ? parts.join(' - ') : null;
   });
   let canManage = $derived(iteration && !iteration.readOnly && !iteration.is_global);

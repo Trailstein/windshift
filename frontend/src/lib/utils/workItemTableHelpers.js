@@ -90,11 +90,15 @@ export function createItemActionsBuilder({
  * and size events both re-execute the search; the setters let the caller
  * keep its local $state in sync.
  */
-export function createSearchPaginationHandlers(store, { setPage, setItemsPerPage }) {
+export function createSearchPaginationHandlers(
+  store,
+  { setPage, setItemsPerPage, onPaginate = null }
+) {
   async function handle(event) {
     const { page, itemsPerPage } = event.detail;
     setPage(page);
     setItemsPerPage(itemsPerPage);
+    onPaginate?.(page, itemsPerPage);
     await store.executeSearch({ page, limit: itemsPerPage });
   }
   return { handlePageChange: handle, handlePageSizeChange: handle };

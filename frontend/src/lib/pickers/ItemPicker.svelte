@@ -5,7 +5,7 @@
   import X from '@lucide/svelte/icons/x';
   import { BasePicker } from '.';
   import { getVisibleColor } from '../utils/colorUtils.js';
-  import { formatDateShort } from '../utils/dateFormatter.js';
+  import { formatDateOnly } from '../utils/dateFormatter.js';
   import { t } from '../stores/i18n.svelte.js';
   import { objectDisplayName } from '../utils/systemLabels.js';
 
@@ -212,7 +212,7 @@
         {#if startDate || endDate}
           <div class="flex items-center gap-2 text-xs" style="color: var(--ds-text-subtle);">
             {#if meta.icon}{@const MetaIcon = meta.icon}<MetaIcon size={12} />{/if}
-            <span>{formatDateShort(startDate)} → {formatDateShort(endDate)}</span>
+            <span>{formatDateOnly(startDate)} → {formatDateOnly(endDate)}</span>
           </div>
         {/if}
       {:else if meta.type === 'badge'}

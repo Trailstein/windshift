@@ -2,7 +2,7 @@
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { iterations as iterationsApi } from '../api/planning.js';
-  import { formatDateShort } from '../utils/dateFormatter.js';
+  import { formatDateOnly, getDaysOverdue } from '../utils/dateFormatter.js';
   import WidgetState from './WidgetState.svelte';
   import { t } from '../stores/i18n.svelte.js';
 
@@ -25,8 +25,7 @@
     if (isActiveIteration(iteration)) return true;
     // Exclude completed iterations with end_date in the past
     if (iteration.status === 'completed' || iteration.status === 'done') {
-      const endDate = iteration.end_date ? new Date(iteration.end_date) : null;
-      if (endDate && endDate.getTime() < Date.now()) return false;
+      if (getDaysOverdue(iteration.end_date) > 0) return false;
     }
     return true;
   }
@@ -179,9 +178,9 @@
 
             {#if iteration.start_date || iteration.end_date}
               <p class="text-xs mb-2" style="color: var(--ds-text-subtle);">
-                {iteration.start_date ? formatDateShort(iteration.start_date) : '?'}
+                {iteration.start_date ? formatDateOnly(iteration.start_date) : '?'}
                 {' \u2014 '}
-                {iteration.end_date ? formatDateShort(iteration.end_date) : '?'}
+                {iteration.end_date ? formatDateOnly(iteration.end_date) : '?'}
               </p>
             {/if}
 

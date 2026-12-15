@@ -6,6 +6,7 @@
   import PageHeader from '../layout/PageHeader.svelte';
   import Card from '../components/Card.svelte';
   import DataTable from '../components/DataTable.svelte';
+  import StatusPill from '../components/StatusPill.svelte';
   import Pagination from '../components/Pagination.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Button from '../components/Button.svelte';
@@ -13,6 +14,7 @@
   import WorkItemFilterPanel from '../features/items/WorkItemFilterPanel.svelte';
   import { createWorkItemSearchStore } from '../stores/searchStore.svelte.js';
   import { itemUrl } from '../utils/urls.js';
+  import { objectDisplayName } from '../utils/systemLabels.js';
   import { navigate } from '../router.js';
   import { createWorkItemSearchHandlers } from '../composables/useWorkItemSearch.svelte.js';
   import { buildWorkItemColumns, updatedAtColumn } from '../utils/workItemColumns.js';
@@ -26,12 +28,11 @@
   const store = createWorkItemSearchStore();
   /** @type {Record<string, any>} */
   let storeState = $state({});
-  store.subscribe((value) => (storeState = value));
+  const unsubscribe = store.subscribe((value) => (storeState = value));
 
   let workspaces = $derived(storeState.workspaces ?? []);
   let allStatuses = $derived(storeState.allStatuses ?? []);
   let allPriorities = $derived(storeState.allPriorities ?? []);
-  let statusCategories = $derived(storeState.statusCategories ?? []);
   let selectedWorkspaces = $derived(storeState.selectedWorkspaces ?? []);
   let selectedStatuses = $derived(storeState.selectedStatuses ?? []);
   let selectedPriorities = $derived(storeState.selectedPriorities ?? []);
@@ -45,15 +46,26 @@
   let itemsPagination = $derived(storeState.pagination ?? null);
   let hasFilters = $derived(storeState.hasFilters ?? false);
 
+  const pageSizeOptions = [10, 25, 50, 100];
+  const defaultPageSize = 50;
+  const maxItems = 10000;
   let currentPage = $state(1);
-  let itemsPerPage = $state(/** @type {number} */ (50));
+  let itemsPerPage = $state(defaultPageSize);
   let explicitSearchVersion = 0;
 
   onMount(() => {
-    async function restoreAndSearch() {
-      currentPage = 1;
+    async function restoreAndSearch(startup = false) {
+      const version = ++explicitSearchVersion;
+      const params = new URLSearchParams(window.location.search);
+      const page = Number(params.get('page'));
+      const size = Number(params.get('page_size'));
+      itemsPerPage = pageSizeOptions.includes(size) ? size : defaultPageSize;
+      currentPage = Number.isInteger(page) && page > 0 && page <= maxItems / itemsPerPage ? page : 1;
       await store.restoreFromURL();
-      await store.executeSearch({ page: 1, limit: itemsPerPage });
+      if (version !== explicitSearchVersion) return;
+      if (startup) await store.loadReferenceData();
+      if (version !== explicitSearchVersion) return;
+      await store.executeSearch({ page: currentPage, limit: itemsPerPage });
     }
 
     function handleHistoryNavigation() {
@@ -61,22 +73,13 @@
     }
 
     window.addEventListener('popstate', handleHistoryNavigation);
-    // Hydrate URL state before reference-data requests. restoreFromURL sets
-    // the non-filter fields synchronously, then refreshes dynamic filters
-    // against the current catalog before the first search runs.
-    const startupSearchVersion = explicitSearchVersion;
-    void store
-      .restoreFromURL()
-      .then(() => {
-        if (explicitSearchVersion !== startupSearchVersion) return;
-        return store.loadReferenceData();
-      })
-      .then(() => {
-        if (explicitSearchVersion !== startupSearchVersion) return;
-        return store.executeSearch({ page: 1, limit: itemsPerPage });
-      });
+    void restoreAndSearch(true);
 
-    return () => window.removeEventListener('popstate', handleHistoryNavigation);
+    return () => {
+      explicitSearchVersion += 1;
+      unsubscribe();
+      window.removeEventListener('popstate', handleHistoryNavigation);
+    };
   });
 
   function retrySearch() {
@@ -116,8 +119,6 @@
     buildWorkItemColumns({
       itemUrl: (item) => itemUrl({ workspaceId: item.workspace_id, itemId: item.id }),
       lastColumn: updatedAtColumn(t('common.updated')),
-      allStatuses,
-      statusCategories,
     })
   );
 
@@ -141,6 +142,10 @@
   const { handlePageChange, handlePageSizeChange } = createSearchPaginationHandlers(store, {
     setPage: (page) => (currentPage = page),
     setItemsPerPage: (size) => (itemsPerPage = size),
+    onPaginate: (page, size) => {
+      explicitSearchVersion += 1;
+      store.syncToURL({ page: page > 1 ? page : null, page_size: size === defaultPageSize ? null : size });
+    },
   });
 </script>
 
@@ -239,7 +244,25 @@
           emptyIcon={Search}
           actionItems={buildItemActions}
           onRowClick={viewItem}
-        />
+        >
+          {#snippet status(item)}
+            {#if item.status_name}
+              <StatusPill
+                name={item.status_name}
+                statusId={item.status_id}
+                builtinKey={item.status_builtin_key}
+                color={item.status_color}
+              />
+            {:else}
+              —
+            {/if}
+          {/snippet}
+          {#snippet priority(item)}
+            <span class="text-sm capitalize whitespace-nowrap" style:color={item.priority_color || 'var(--ds-text-subtle)'}>
+              {objectDisplayName({ id: item.priority_id, name: item.priority_name, builtin_key: item.priority_builtin_key }, 'priority') || '—'}
+            </span>
+          {/snippet}
+        </DataTable>
       </div>
 
       {#if itemsPagination && itemsPagination.total_items > 0}
@@ -248,7 +271,8 @@
             currentPage={itemsPagination.page}
             totalItems={itemsPagination.total_items}
             itemsPerPage={itemsPagination.page_size}
-            maxItems={10000}
+            {pageSizeOptions}
+            {maxItems}
             onpageChange={handlePageChange}
             onpageSizeChange={handlePageSizeChange}
           />

@@ -114,6 +114,12 @@
     onSelect(user);
   }
 
+  function clearSelection(event) {
+    event.stopPropagation();
+    value = null;
+    onSelect(null);
+  }
+
   function handleCancel() {
     onCancel();
   }
@@ -128,7 +134,7 @@
   {showUnassigned}
   unassignedLabel={resolvedUnassignedLabel}
   {disabled}
-  allowClear={true}
+  {allowClear}
   {autoOpen}
   {positioning}
   {showSelectedInTrigger}
@@ -170,7 +176,7 @@
         </div>
         <div class="flex items-center gap-1 flex-shrink-0">
           {#if allowClear && value != null && !disabled && showSelectedInTrigger}
-            <button type="button" onclick={(e) => { e.stopPropagation(); onSelect(null); }} class="p-0.5 rounded hover:bg-opacity-10" style="color: var(--ds-text-subtle);" aria-label={t('pickers.clearSelection')}>
+            <button type="button" onclick={clearSelection} data-testid="user-picker-clear" class="p-0.5 rounded hover:bg-opacity-10" style="color: var(--ds-text-subtle);" aria-label={t('pickers.clearSelection')}>
               <X size={14} />
             </button>
           {/if}

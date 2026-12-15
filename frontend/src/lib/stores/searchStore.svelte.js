@@ -354,7 +354,16 @@ export function createWorkItemSearchStore({ allowEmptyQuery = false } = {}) {
   // ===== URL round-trip =====
   function syncToURL(extraParams = {}) {
     const url = new URL(window.location.href);
-    const keys = ['raw', 'ql', 'workspaces', 'statuses', 'priorities', 'search', 'dynamicFilters'];
+    const keys = [
+      'raw',
+      'ql',
+      'workspaces',
+      'statuses',
+      'priorities',
+      'search',
+      'dynamicFilters',
+      'page',
+    ];
     keys.forEach((k) => url.searchParams.delete(k));
 
     if (get(rawMode)) {

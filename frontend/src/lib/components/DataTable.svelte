@@ -166,9 +166,9 @@
   }
   
   function handleRowClick(item, event) {
-    if (onRowClick && !isMenuTriggerEvent(event)) {
-      onRowClick(item);
-    }
+    if (!onRowClick || event.defaultPrevented || isMenuTriggerEvent(event)) return;
+    if (event.target instanceof Element && event.target.closest('a[href]')) return;
+    onRowClick(item);
   }
 
   function getActionLabel(item) {

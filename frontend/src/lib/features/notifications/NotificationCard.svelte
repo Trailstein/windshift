@@ -11,6 +11,7 @@
   import { itemIdFromActionUrl } from '../../utils/actionUrl.js';
 
   let { notification, onclose = undefined } = $props();
+  const cardId = $props.id();
 
   function getNotificationIcon(type) {
     const iconMap = {
@@ -58,8 +59,7 @@
     }
   }
 
-  function handleDismiss(e) {
-    e.stopPropagation(); // Prevent triggering the click handler
+  function handleDismiss() {
     notificationActions.dismiss(notification.id);
   }
 </script>
@@ -70,11 +70,15 @@
   class="notification-card p-4 cursor-pointer transition-colors relative group"
   class:unread={!notification.read}
   style="border-bottom: 1px solid var(--ds-border);"
-  onclick={handleClick}
-  role="button"
-  tabindex="0"
-  onkeydown={(e) => e.key === 'Enter' && handleClick()}
 >
+  <button
+    type="button"
+    data-testid="notification-open"
+    class="absolute inset-0 ds-focus-ring cursor-pointer"
+    aria-labelledby="{cardId}-title"
+    aria-describedby="{cardId}-message"
+    onclick={handleClick}
+  ></button>
   <div class="flex items-start gap-3">
     <!-- Avatar or Icon -->
     <div class="flex-shrink-0">
@@ -94,10 +98,10 @@
     <div class="flex-1 min-w-0">
       <div class="flex items-start justify-between gap-2">
         <div class="flex-1 min-w-0">
-          <h4 class="text-sm mb-1 line-clamp-1" style="color: var(--ds-text);">
+          <h4 id="{cardId}-title" class="text-sm mb-1 line-clamp-1" style="color: var(--ds-text);">
             {notification.title}
           </h4>
-          <p class="text-sm line-clamp-2 leading-relaxed" style="color: var(--ds-text-subtle);">
+          <p id="{cardId}-message" class="text-sm line-clamp-2 leading-relaxed" style="color: var(--ds-text-subtle);">
             {notification.message}
           </p>
           <div class="mt-2 text-xs" style="color: var(--ds-text-subtlest);">
@@ -107,10 +111,12 @@
 
         <!-- Dismiss button (shows on hover) -->
         <button
+          type="button"
+          data-testid="notification-dismiss"
           onclick={handleDismiss}
-          class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity p-1 rounded dismiss-btn"
+          class="relative ds-focus-ring opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity p-1 rounded dismiss-btn"
           title={t('notifications.dismiss')}
-          tabindex="-1"
+          aria-label={t('notifications.dismiss')}
         >
           <X class="w-3 h-3" style="color: var(--ds-text-subtle);" />
         </button>
@@ -119,7 +125,7 @@
 
     <!-- Unread indicator -->
     {#if !notification.read}
-      <div class="absolute left-0 top-1/2 transform -translate-y-1/2 w-1 h-8 rounded-r" style="background-color: var(--ds-interactive);"></div>
+      <div class="absolute pointer-events-none left-0 top-1/2 transform -translate-y-1/2 w-1 h-8 rounded-r" style="background-color: var(--ds-interactive);"></div>
     {/if}
   </div>
 </div>

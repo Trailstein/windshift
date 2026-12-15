@@ -169,19 +169,14 @@
     return () => clearTimeout(debounceTimer);
   });
 
-  // Filter items based on search input
+  const searchTerm = $derived(
+    popoverMode ? popoverSearchTerm : $touchedInput ? $inputValue : ''
+  );
+
   const filteredItems = $derived.by(() => {
-    if (serverSearch) return items;
+    if (serverSearch || !searchTerm) return items;
 
-    // Ignore displayed selected labels until typing begins; otherwise preselected
-    // items lacking default search fields can filter every option. Popovers own
-    // a cleared search term.
-    if (!popoverMode && !$touchedInput) return items;
-
-    const query = popoverMode ? popoverSearchTerm : $inputValue;
-    if (!query) return items;
-
-    const search = query.toLowerCase();
+    const search = searchTerm.toLowerCase();
     return items.filter(item =>
       // Always match visible labels, even without the default name field.
       getLabel(item)?.toString().toLowerCase().includes(search) ||
@@ -201,7 +196,7 @@
       isUnassigned: false
     }));
 
-    if (showUnassigned && !multiple) {
+    if (showUnassigned && !multiple && !searchTerm) {
       opts.unshift({
         value: null,
         label: resolvedUnassignedLabel,
@@ -294,6 +289,13 @@
 
   // Track highlighted index for keyboard navigation
   let highlightedIndex = $state(0);
+  let highlightViaKeyboard = $state(false);
+
+  $effect(() => {
+    void searchTerm;
+    highlightedIndex = 0;
+    highlightViaKeyboard = false;
+  });
 
   function isItemSelected(itemValue) {
     if (popoverMode && multiple) {
@@ -425,7 +427,7 @@
     // A closed picker owns no keys. Consuming Escape here (preventDefault)
     // would make Modal.svelte's defaultPrevented guard swallow it, so an
     // enclosing dialog could never close while a picker had focus.
-    if (!$open) return;
+    if (!$open || event.isComposing) return;
 
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -486,6 +488,7 @@
       }
       if (!wasOpen && isOpen) {
         highlightedIndex = 0;
+        highlightViaKeyboard = false;
         onOpen();
         activeElementBeforeOpen = document.activeElement;
         if (popoverMode) {
@@ -573,12 +576,9 @@
 
   // Scroll only keyboard highlights: hover scrolling closes the menu. Query
   // option nodes directly rather than menu wrapper children.
-  let highlightViaKeyboard = false;
-
   $effect(() => {
     if (!highlightViaKeyboard || !$open || !menuRef) return;
-    const opts = menuRef.querySelectorAll('[data-melt-combobox-option]');
-    opts[highlightedIndex]?.scrollIntoView({ block: 'nearest' });
+    menuRef.querySelector(`[data-option-index="${highlightedIndex}"]`)?.scrollIntoView({ block: 'nearest' });
   });
 
   // Popover mode trigger handler
@@ -625,7 +625,7 @@
         aria-haspopup="listbox"
         aria-disabled={disabled}
         onclick={handleTriggerClick}
-        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleTriggerClick(); } }}
+        onkeydown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); handleTriggerClick(); } }}
       >
         {@render children()}
       </div>
@@ -734,6 +734,7 @@
               {@const isHighlighted = highlightedIndex === index}
               {@const disabledByMax = atMaxSelections && !itemSelected}
               <div use:melt={$option(opt)} data-option-value={opt.value ?? ''}
+                   data-option-index={index}
                    aria-selected={itemSelected}
                    data-selected={itemSelected ? '' : undefined}
                    data-option-id={opt.value ?? ''}

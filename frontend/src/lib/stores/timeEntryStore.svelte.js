@@ -18,6 +18,7 @@ class TimeEntryStore {
   // === Loading ===
   loading = $state(false);
   worklogsLoading = $state(false);
+  worklogGeneration = 0;
 
   // === Filters ===
   filters = $state({
@@ -84,14 +85,17 @@ class TimeEntryStore {
   // === Data Loading ===
 
   async loadWorklogs() {
+    const generation = ++this.worklogGeneration;
     try {
       this.worklogsLoading = true;
-      this.worklogs = (await time.worklogs.getAll(this.dateFilters())) || [];
+      const rows = await time.worklogs.getAll(this.dateFilters());
+      if (generation === this.worklogGeneration) this.worklogs = rows || [];
     } catch (err) {
+      if (generation !== this.worklogGeneration) return;
       console.error('Failed to load worklogs:', err);
       this.worklogs = [];
     } finally {
-      this.worklogsLoading = false;
+      if (generation === this.worklogGeneration) this.worklogsLoading = false;
     }
   }
 
@@ -146,6 +150,14 @@ class TimeEntryStore {
 
   setFilter(key, value) {
     this.filters[key] = value;
+    if (
+      key === 'customer_id' &&
+      value &&
+      this.filters.project_id &&
+      !this.filteredProjects.some((project) => project.id === Number(this.filters.project_id))
+    ) {
+      this.filters.project_id = '';
+    }
   }
 
   async applyFilters() {
@@ -159,7 +171,7 @@ class TimeEntryStore {
       date_from: '',
       date_to: '',
     };
-    this.loadWorklogs();
+    return this.loadWorklogs();
   }
 
   // === Worklog CRUD ===
@@ -255,6 +267,7 @@ class TimeEntryStore {
   // === Full Reset ===
 
   reset() {
+    this.worklogGeneration++;
     this.worklogs = [];
     this.customers = [];
     this.projects = [];

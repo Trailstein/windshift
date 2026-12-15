@@ -17,7 +17,8 @@
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
   import Label from '../../components/Label.svelte';
-  import { formatDateShort, daysUntil } from '../../utils/dateFormatter.js';
+  import { formatDateOnly } from '../../utils/dateFormatter.js';
+  import { iterationDeadline } from '../../utils/planningDates.js';
   import BasePicker from '../../pickers/BasePicker.svelte';
   import DialogFooter from '../../dialogs/DialogFooter.svelte';
   import CompleteIterationDialog from '../../dialogs/CompleteIterationDialog.svelte';
@@ -171,12 +172,7 @@
     }
   }
 
-  const daysInfo = $derived(detail.progress?.end_date ? daysUntil(detail.progress.end_date, {
-    overdue: (n) => t('iterations.daysOverdue', { count: n }),
-    today: t('iterations.endsToday'),
-    oneDay: t('iterations.oneDayRemaining'),
-    remaining: (n) => t('iterations.daysRemaining', { count: n }),
-  }) : null);
+  const daysInfo = $derived(iterationDeadline(detail.progress?.end_date, detail.entity?.status));
 
   function buildDropdownItems() {
     const items = [];
@@ -296,7 +292,7 @@
     <div class="flex items-center gap-4 text-sm" style="color: var(--ds-text-subtle);">
       <div class="flex items-center gap-2">
         <IconCalendar class="w-4 h-4" />
-        <span>{formatDateShort(detail.progress.start_date)} - {formatDateShort(detail.progress.end_date)}</span>
+        <span>{formatDateOnly(detail.progress.start_date)} - {formatDateOnly(detail.progress.end_date)}</span>
       </div>
       {#if daysInfo}
         <span>|</span>

@@ -17,7 +17,8 @@
   import IterationModal from '../../dialogs/IterationModal.svelte';
   import { preservePlanningScope } from '../../utils/planningScope.js';
   import IterationNavigation from './IterationNavigation.svelte';
-  import { formatDateShort } from '../../utils/dateFormatter.js';
+  import { dateOnlyKey, formatDateOnly, getDaysOverdue } from '../../utils/dateFormatter.js';
+  import { iterationDeadline } from '../../utils/planningDates.js';
   import { iterationTypes as iterationTypesApi, iterations as iterationsApi } from '../../api/planning.js';
   import { permissionStore, isSystemAdmin } from '../../stores/permissions.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
@@ -206,37 +207,14 @@
   }
 
   function getDateRange(iteration) {
-    const start = formatDateShort(iteration.start_date);
-    const end = formatDateShort(iteration.end_date);
+    const start = formatDateOnly(iteration.start_date);
+    const end = formatDateOnly(iteration.end_date);
     return `${start} → ${end}`;
   }
 
   function isActive(iteration) {
-    if (iteration.status !== 'active') return false;
-    const today = new Date();
-    const start = new Date(iteration.start_date);
-    const end = new Date(iteration.end_date);
-    return today >= start && today <= end;
-  }
-
-  function getDaysRemaining(iteration) {
-    if (iteration.status === 'completed' || iteration.status === 'cancelled') return '';
-    const today = new Date();
-    const end = new Date(iteration.end_date);
-    const diffTime = end.getTime() - today.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    if (diffDays < 0) return t('iterations.daysOverdue', { count: Math.abs(diffDays) });
-    if (diffDays === 0) return t('iterations.endsToday');
-    if (diffDays === 1) return t('iterations.oneDayRemaining');
-    return t('iterations.daysRemaining', { count: diffDays });
-  }
-
-  function isOverdue(endDate, status) {
-    if (status === 'completed' || status === 'cancelled' || !endDate) return false;
-    const today = new Date();
-    const end = new Date(endDate);
-    return end < today;
+    return iteration.status === 'active' && iteration.start_date && iteration.end_date &&
+      getDaysOverdue(iteration.start_date) >= 0 && getDaysOverdue(iteration.end_date) <= 0;
   }
 
   // DataTable configuration
@@ -258,6 +236,7 @@
       key: 'type',
       label: t('common.type'),
       sortable: true,
+      sortValue: (item) => item.type_name || null,
       width: 'w-28',
       slot: 'type'
     },
@@ -265,6 +244,7 @@
       key: 'date_range',
       label: t('iterations.dateRange'),
       sortable: true,
+      sortValue: (item) => item.start_date ? `${dateOnlyKey(item.start_date)}:${dateOnlyKey(item.end_date)}` : null,
       width: 'w-72',
       slot: 'date_range'
     },
@@ -344,16 +324,17 @@
       {/snippet}
 
       {#snippet dateRangeCell(item)}
+        {@const deadline = iterationDeadline(item.end_date, item.status)}
         <span class="text-sm whitespace-nowrap" style="color: var(--ds-text);">{getDateRange(item)}</span>
-        {#if getDaysRemaining(item)}
-          <span class="text-xs whitespace-nowrap" style="color: var(--ds-text-subtle);">{getDaysRemaining(item)}</span>
+        {#if deadline}
+          <span class="text-xs whitespace-nowrap" style="color: var(--ds-text-subtle);">{deadline.text}</span>
         {/if}
       {/snippet}
 
       {#snippet statusCell(item)}
         {#if item}
           {@const statusInfo = getStatusInfo(item.status)}
-          {@const overdue = isOverdue(item.end_date, item.status)}
+          {@const overdue = iterationDeadline(item.end_date, item.status)?.overdue}
           <Lozenge color={statusInfo.lozengeColor} text={statusInfo.label} />
           {#if overdue}
             <Lozenge color="red" text={t('iterations.overdue')} />

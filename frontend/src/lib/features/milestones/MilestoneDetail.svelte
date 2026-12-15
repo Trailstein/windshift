@@ -20,7 +20,8 @@
   import ItemsByStatusCategory from '../../components/ItemsByStatusCategory.svelte';
   import TabStrip from '../../components/TabStrip.svelte';
   import { milestonesStore } from '../../stores/milestones.js';
-  import { formatDateShort, daysUntil } from '../../utils/dateFormatter.js';
+  import { formatDateOnly, formatDateShort } from '../../utils/dateFormatter.js';
+  import { milestoneDeadline } from '../../utils/planningDates.js';
   import { safeHref } from '../../utils/sanitize';
   import { permissionStore, isSystemAdmin } from '../../stores/permissions.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
@@ -155,12 +156,7 @@
     }
   }
 
-  const daysInfo = $derived(detail.progress?.target_date ? daysUntil(detail.progress.target_date, {
-    overdue: (n) => t('milestones.daysOverdue', { count: n }),
-    today: t('milestones.dueToday'),
-    oneDay: t('milestones.oneDayRemaining'),
-    remaining: (n) => t('milestones.daysRemaining', { count: n }),
-  }) : null);
+  const daysInfo = $derived(milestoneDeadline(detail.progress?.target_date, detail.entity?.status));
 
   function buildDropdownItems() {
     if (!canManage) return [];
@@ -248,7 +244,7 @@
     {#if detail.progress.target_date}
       <div class="flex items-center gap-2 text-sm" style="color: var(--ds-text-subtle);">
         <Calendar class="w-4 h-4" />
-        <span>Target: {formatDateShort(detail.progress.target_date)}</span>
+        <span>Target: {formatDateOnly(detail.progress.target_date)}</span>
         {#if daysInfo}
           <span class="mx-2">|</span>
           <span class={daysInfo.overdue ? '' : ''} style="color: var({daysInfo.overdue ? '--ds-text-danger' : '--ds-text-info'})">

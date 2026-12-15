@@ -31,7 +31,8 @@
   import { milestonesStore } from '../../stores/milestones.js';
   import { moduleSettings } from '../../stores/moduleSettings.js';
   import { currentRoute } from '../../router.js';
-  import { formatDateShort, formatRelativeTime } from '../../utils/dateFormatter.js';
+  import { formatDateOnly, formatDateShort, formatRelativeTime } from '../../utils/dateFormatter.js';
+  import { milestoneDeadline } from '../../utils/planningDates.js';
   import { milestones as milestonesApi } from '../../api/planning.js';
   import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { permissionStore, isSystemAdmin } from '../../stores/permissions.svelte.js';
@@ -375,26 +376,6 @@
     }
   }
 
-  function isOverdue(targetDate, status) {
-    if (status === 'completed' || status === 'cancelled' || !targetDate) return false;
-    const today = new Date();
-    const target = new Date(targetDate);
-    return target < today;
-  }
-
-  function getDaysUntil(targetDate) {
-    if (!targetDate) return '';
-    const today = new Date();
-    const target = new Date(targetDate);
-    const diffTime = target.getTime() - today.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    if (diffDays < 0) return t('milestones.daysOverdue', { count: Math.abs(diffDays) });
-    if (diffDays === 0) return t('milestones.dueToday');
-    if (diffDays === 1) return t('milestones.oneDayRemaining');
-    return t('milestones.daysRemaining', { count: diffDays });
-  }
-
   function getCategoryById(categoryId, categories) {
     return categoriesStore.getById(categoryId, categories);
   }
@@ -687,7 +668,7 @@
       sortable: isGlobalView,
       sortValue: (milestone) => timestampSortValue(milestone.target_date),
       render: (milestone) => {
-        return formatDateShort(milestone.target_date) || '-';
+        return formatDateOnly(milestone.target_date) || '-';
       }
     },
     { 
@@ -862,7 +843,7 @@
         {#if item}
           {#key item.id}
             {@const statusInfo = getStatusInfo(item.status)}
-            {@const overdue = isOverdue(item.target_date, item.status)}
+            {@const overdue = milestoneDeadline(item.target_date, item.status)?.overdue}
             <Lozenge color={statusInfo.lozengeColor} text={statusInfo.label} />
             {#if overdue}
               <Lozenge color="red" text={t('milestones.overdue')} />
@@ -888,10 +869,9 @@
       {#snippet daysRemainingCell(item)}
         {#if item}
           {#key item.id}
-            {@const overdue = isOverdue(item.target_date, item.status)}
-            {@const daysText = getDaysUntil(item.target_date)}
-            <span class="text-sm" style="color: var({overdue ? '--ds-text-danger' : item.status === 'completed' ? '--ds-text-success' : '--ds-text-info'})">
-              {item.status === 'completed' ? t('milestones.status.completed') : item.status === 'cancelled' ? t('milestones.status.cancelled') : daysText || t('milestones.openEnded')}
+            {@const deadline = milestoneDeadline(item.target_date, item.status)}
+            <span class="text-sm" style="color: var({deadline?.overdue ? '--ds-text-danger' : item.status === 'completed' ? '--ds-text-success' : '--ds-text-info'})">
+              {item.status === 'completed' ? t('milestones.status.completed') : item.status === 'cancelled' ? t('milestones.status.cancelled') : deadline?.text || t('milestones.openEnded')}
             </span>
           {/key}
         {/if}
