@@ -1496,8 +1496,8 @@ func applyParameterCorrections(route *Route) {
 			}
 		}
 		slices.Sort(route.DocumentedErrors)
-		route.Description = "Searches caller-visible items by case-insensitive title/description substring or exact KEY-NUMBER. A structured q is interpreted as CQL; explicit ql takes precedence. Empty queries list visible items. Repeated workspace_id, status and priority filters intersect with visibility before pagination and totals. Results are ordered by updated_at descending, then ID ascending."
-		upsertParameter(route, stringQuery("q", "Text, exact item key or CQL; at most 500 bytes."))
+		route.Description = "Searches caller-visible items by case-insensitive title/description substring or item key. Full or partial KEY-NUMBER queries match item-key prefixes; a number-only q such as 1234 matches that item number when exactly one workspace_id filter supplies the workspace context. A structured q is interpreted as CQL; explicit ql takes precedence. Empty queries list visible items. Repeated workspace_id, status and priority filters intersect with visibility before pagination and totals. Results are ordered by updated_at descending, then ID ascending."
+		upsertParameter(route, stringQuery("q", "Text, full or partial item key, or CQL; at most 500 bytes."))
 		upsertParameter(route, stringQuery("ql", "Explicit CQL, taking precedence over q; at most 500 bytes."))
 		upsertParameter(route, booleanQuery("exclude_personal", "Exclude personal-workspace items before pagination and totals. Values true and 1 enable exclusion.", false))
 		for _, filter := range []struct {

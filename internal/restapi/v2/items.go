@@ -942,14 +942,15 @@ func parseItemListAt(r *http.Request, userID int, now time.Time) (Pagination, se
 		}
 		*target = value
 	}
+	if request.WorkspaceID > 0 {
+		request.Filters.SearchWorkspaceID = request.WorkspaceID
+	}
 	if request.CollectionID > 0 {
 		request.WorkspaceID = 0
 	}
 	if err := parseItemFilters(r, &request.Filters); err != nil {
 		return Pagination{}, services.ItemListRequest{}, err
 	}
-	// Smart search matches title/description text and, when the query resolves
-	// to a full KEY-NUMBER reference, the item key too.
 	request.Filters.SearchQuery = strings.TrimSpace(query.Get("search"))
 	request.Filters.StatusIDs, err = itemIDList(query.Get("status_id"))
 	if err != nil {

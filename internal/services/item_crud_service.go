@@ -544,24 +544,27 @@ func (s *ItemCRUDService) SearchContext(ctx context.Context, query string, works
 	return s.repo.SearchContext(ctx, query, workspaceIDs, pagination)
 }
 
-func (s *ItemCRUDService) resolveCollectionQLContext(ctx context.Context, qlQuery string, collectionID int) (resolvedQL string, isCollection bool, defaultSort itemorder.Sort, err error) {
+func (s *ItemCRUDService) resolveCollectionQLContext(ctx context.Context, qlQuery string, collectionID int) (resolvedQL string, isCollection bool, collectionWorkspaceID int, defaultSort itemorder.Sort, err error) {
 	if qlQuery != "" {
-		return qlQuery, false, nil, nil
+		return qlQuery, false, 0, nil, nil
 	}
 	if collectionID <= 0 {
-		return "", false, nil, nil
+		return "", false, 0, nil, nil
 	}
-	_, collectionQL, collectionSort, err := s.workspaceRepo.GetCollectionQueryContext(ctx, collectionID)
+	workspaceID, collectionQL, collectionSort, err := s.workspaceRepo.GetCollectionQueryContext(ctx, collectionID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
-			return "", false, nil, fmt.Errorf("%w: %d", ErrCollectionNotFound, collectionID)
+			return "", false, 0, nil, fmt.Errorf("%w: %d", ErrCollectionNotFound, collectionID)
 		}
-		return "", false, nil, fmt.Errorf("failed to get collection query: %w", err)
+		return "", false, 0, nil, fmt.Errorf("failed to get collection query: %w", err)
+	}
+	if workspaceID != nil {
+		collectionWorkspaceID = int(*workspaceID)
 	}
 	if strings.TrimSpace(collectionQL) != "" {
-		return collectionQL, true, collectionSort, nil
+		return collectionQL, true, collectionWorkspaceID, collectionSort, nil
 	}
-	return "", true, collectionSort, nil
+	return "", true, collectionWorkspaceID, collectionSort, nil
 }
 
 func (s *ItemCRUDService) evaluateQLContext(requestCtx context.Context, qlQuery string, functionCtx cql.FunctionContext) (qlSQL string, qlArgs []any, err error) {
@@ -586,14 +589,15 @@ func (s *ItemCRUDService) evaluateQLContext(requestCtx context.Context, qlQuery 
 }
 
 type resolvedItemListQL struct {
-	sql                string
-	args               []any
-	collectionResolved bool
-	defaultSort        itemorder.Sort
+	sql                   string
+	args                  []any
+	collectionResolved    bool
+	collectionWorkspaceID int
+	defaultSort           itemorder.Sort
 }
 
 func (s *ItemCRUDService) resolveItemListQLContext(ctx context.Context, qlQuery string, collectionID int, subQL string, userID int) (resolvedItemListQL, error) {
-	qlQuery, collectionResolved, defaultSort, err := s.resolveCollectionQLContext(ctx, qlQuery, collectionID)
+	qlQuery, collectionResolved, collectionWorkspaceID, defaultSort, err := s.resolveCollectionQLContext(ctx, qlQuery, collectionID)
 	if err != nil {
 		return resolvedItemListQL{}, err
 	}
@@ -608,7 +612,7 @@ func (s *ItemCRUDService) resolveItemListQLContext(ctx context.Context, qlQuery 
 	if err != nil {
 		return resolvedItemListQL{}, err
 	}
-	return resolvedItemListQL{sql: qlSQL, args: qlArgs, collectionResolved: collectionResolved, defaultSort: defaultSort}, nil
+	return resolvedItemListQL{sql: qlSQL, args: qlArgs, collectionResolved: collectionResolved, collectionWorkspaceID: collectionWorkspaceID, defaultSort: defaultSort}, nil
 }
 
 // BacklogParams contains parameters for retrieving backlog items
@@ -662,6 +666,13 @@ func (s *ItemCRUDService) GetBacklogItemsContext(ctx context.Context, params Bac
 	// Apply workspace_id filter only when no collection was resolved
 	if !resolvedQL.collectionResolved && params.WorkspaceID > 0 {
 		filters.WorkspaceID = &params.WorkspaceID
+	}
+	if filters.SearchWorkspaceID == 0 {
+		if params.WorkspaceID > 0 {
+			filters.SearchWorkspaceID = params.WorkspaceID
+		} else if resolvedQL.collectionWorkspaceID > 0 {
+			filters.SearchWorkspaceID = resolvedQL.collectionWorkspaceID
+		}
 	}
 
 	return s.repo.FindAllWithDetailsContext(ctx, ItemListParams{
@@ -731,6 +742,13 @@ func (s *ItemCRUDService) resolveListParams(ctx context.Context, params ListWith
 	// Apply workspace_id filter only when no collection was resolved
 	if !resolvedQL.collectionResolved && params.WorkspaceID > 0 {
 		filters.WorkspaceID = &params.WorkspaceID
+	}
+	if filters.SearchWorkspaceID == 0 {
+		if params.WorkspaceID > 0 {
+			filters.SearchWorkspaceID = params.WorkspaceID
+		} else if resolvedQL.collectionWorkspaceID > 0 {
+			filters.SearchWorkspaceID = resolvedQL.collectionWorkspaceID
+		}
 	}
 
 	// Precedence: explicit request sort, then the collection's saved default,

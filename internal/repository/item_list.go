@@ -89,11 +89,16 @@ type ItemFilters struct {
 	ItemIDs                []int  // Multi-value item ID filter
 	TextQuery              string // LIKE search on title/description
 	ItemKeyQuery           string // Workspace key pattern match (e.g. "OK-40")
+	ItemKeyPrefix          bool   // Match any item number with ItemKeyQuery's numeric prefix
 	// SearchQuery is the smart-search form used by the `search` list filter: it
-	// matches title/description text OR a full KEY-NUMBER item key, so a query
-	// like "OK-40" finds the item whether it appears in prose or as a key.
+	// matches title/description text OR an item key, so a query like "OK-40"
+	// finds the item whether it appears in prose or as a key.
 	SearchQuery string
-	ItemID      *int // Filter by specific item ID
+	// SearchWorkspaceID supplies the single workspace context for a number-only
+	// smart search such as "1234". Zero disables item-number matching because
+	// the same number can exist in several workspaces.
+	SearchWorkspaceID int
+	ItemID            *int // Filter by specific item ID
 }
 
 func (f ItemFilters) hasScalarFilters() bool {
@@ -681,7 +686,7 @@ func (r *ItemRepository) FindDistinctWorkspaceIDsContext(ctx context.Context, pa
 	return workspaceIDs, nil
 }
 
-// Search matches complete item keys or searches title and description text.
+// Search matches item keys or searches title and description text.
 func (r *ItemRepository) Search(query string, workspaceIDs []int, pagination PaginationParams) ([]models.Item, int, error) {
 	return r.SearchContext(context.Background(), query, workspaceIDs, pagination)
 }
@@ -712,16 +717,58 @@ func itemSearchFilters(query string) ItemFilters {
 // because legacy personal-workspace keys may contain dashes, so the number is
 // everything after the last one.
 func splitItemKeyQuery(query string) (keyPart string, itemNumber int, ok bool) {
-	query = strings.TrimSpace(query)
-	lastDash := strings.LastIndex(query, "-")
-	if lastDash <= 0 {
+	keyPart, numberPrefix, ok := splitItemKeyPrefixQuery(query)
+	if !ok {
 		return "", 0, false
 	}
-	num, err := strconv.Atoi(query[lastDash+1:])
+	num, err := strconv.Atoi(numberPrefix)
 	if err != nil || num <= 0 {
 		return "", 0, false
 	}
-	return query[:lastDash], num, true
+	return keyPart, num, true
+}
+
+// splitItemKeyPrefixQuery parses the workspace-key and numeric-prefix parts of
+// a KEY-NUMBER reference. The prefix may be shorter than a full item number so
+// "WI-12" can match WI-12 and WI-1234.
+func splitItemKeyPrefixQuery(query string) (keyPart, numberPrefix string, ok bool) {
+	query = strings.TrimSpace(query)
+	lastDash := strings.LastIndex(query, "-")
+	if lastDash <= 0 || lastDash == len(query)-1 {
+		return "", "", false
+	}
+	numPart := query[lastDash+1:]
+	for i := range len(numPart) {
+		if numPart[i] < '0' || numPart[i] > '9' {
+			return "", "", false
+		}
+	}
+	num, err := strconv.Atoi(numPart)
+	if err != nil || num <= 0 {
+		return "", "", false
+	}
+	return query[:lastDash], strconv.Itoa(num), true
+}
+
+func parseItemNumberQuery(query string) (number int, ok bool) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return 0, false
+	}
+	for i := range len(query) {
+		if query[i] < '0' || query[i] > '9' {
+			return 0, false
+		}
+	}
+	num, err := strconv.Atoi(query)
+	if err != nil || num <= 0 {
+		return 0, false
+	}
+	return num, true
+}
+
+func itemKeyPrefixPredicate(keyPart, numberPrefix string) (predicate string, args []any) {
+	return "(LOWER(w.key) = LOWER(?) AND CAST(i.workspace_item_number AS TEXT) LIKE ?)", []any{keyPart, numberPrefix + "%"}
 }
 
 // buildWhereClause constructs the WHERE clause and arguments for item queries
@@ -882,31 +929,45 @@ func (r *ItemRepository) buildWhereClause(params ItemListParams) (whereClause st
 	}
 
 	if params.Filters.ItemKeyQuery != "" {
-		if keyPart, num, ok := splitItemKeyQuery(params.Filters.ItemKeyQuery); ok {
-			if strings.Contains(keyPart, "-") {
+		var keyPredicate string
+		var keyArgs []any
+		if params.Filters.ItemKeyPrefix {
+			if keyPart, numberPrefix, ok := splitItemKeyPrefixQuery(params.Filters.ItemKeyQuery); ok {
+				keyPredicate, keyArgs = itemKeyPrefixPredicate(keyPart, numberPrefix)
+			}
+		} else if keyPart, num, ok := splitItemKeyQuery(params.Filters.ItemKeyQuery); ok {
+			keyPredicate = "(LOWER(w.key) = LOWER(?) AND i.workspace_item_number = ?)"
+			keyArgs = []any{keyPart, num}
+		}
+		if keyPredicate != "" {
+			if keyPart, _, _ := splitItemKeyPrefixQuery(params.Filters.ItemKeyQuery); strings.Contains(keyPart, "-") {
 				// A multi-segment prefix is ambiguous with prose: queries like
 				// "release-2026-09-18" end in digits but are usually text
 				// (WI-1417). Match the key OR the full query as text.
 				predicate, predicateArgs := r.itemTextSearchPredicate(params.Filters.ItemKeyQuery)
-				whereClause += " AND ((LOWER(w.key) = LOWER(?) AND i.workspace_item_number = ?) OR " + predicate + ")"
-				args = append(args, keyPart, num)
+				whereClause += " AND (" + keyPredicate + " OR " + predicate + ")"
+				args = append(args, keyArgs...)
 				args = append(args, predicateArgs...)
 			} else {
-				whereClause += " AND (LOWER(w.key) = LOWER(?) AND i.workspace_item_number = ?)"
-				args = append(args, keyPart, num)
+				whereClause += " AND " + keyPredicate
+				args = append(args, keyArgs...)
 			}
 		}
 	}
 
-	// Smart search is additive: text matches keep working, and a query that
-	// resolves to a full item key also matches that item wherever it sits.
 	if params.Filters.SearchQuery != "" {
 		predicate, predicateArgs := r.itemTextSearchPredicate(params.Filters.SearchQuery)
 		args = append(args, predicateArgs...)
 		clause := predicate
-		if keyPart, num, ok := splitItemKeyQuery(params.Filters.SearchQuery); ok {
-			clause = "(" + predicate + " OR (LOWER(w.key) = LOWER(?) AND i.workspace_item_number = ?))"
-			args = append(args, keyPart, num)
+		if keyPart, numberPrefix, ok := splitItemKeyPrefixQuery(params.Filters.SearchQuery); ok {
+			keyPredicate, keyArgs := itemKeyPrefixPredicate(keyPart, numberPrefix)
+			clause = "(" + predicate + " OR " + keyPredicate + ")"
+			args = append(args, keyArgs...)
+		} else if params.Filters.SearchWorkspaceID > 0 {
+			if num, ok := parseItemNumberQuery(params.Filters.SearchQuery); ok {
+				clause = "(" + predicate + " OR (i.workspace_id = ? AND i.workspace_item_number = ?))"
+				args = append(args, params.Filters.SearchWorkspaceID, num)
+			}
 		}
 		whereClause += " AND " + clause
 	}

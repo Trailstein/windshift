@@ -79,14 +79,42 @@ func parseItemSearch(r *http.Request, userID int) (Pagination, services.ItemList
 			*filter.target = append(*filter.target, id)
 		}
 	}
+	searchWorkspaceID, singleWorkspace := 0, true
+	for _, workspaceID := range request.WorkspaceIDs {
+		if searchWorkspaceID == 0 {
+			searchWorkspaceID = workspaceID
+		} else if searchWorkspaceID != workspaceID {
+			singleWorkspace = false
+			break
+		}
+	}
+	if singleWorkspace && searchWorkspaceID > 0 {
+		request.Filters.SearchWorkspaceID = searchWorkspaceID
+	}
 	if request.QL == "" {
 		if cql.LooksLikeQuery(text) {
 			request.QL = text
 		} else if reference, err := parseItemReference(text); err == nil && reference.WorkspaceKey != "" {
 			request.Filters.ItemKeyQuery = text
+			request.Filters.ItemKeyPrefix = true
+		} else if request.Filters.SearchWorkspaceID > 0 && looksLikeItemNumberQuery(text) {
+			request.Filters.SearchQuery = text
 		} else {
 			request.Filters.TextQuery = text
 		}
 	}
 	return page, request, nil
+}
+
+func looksLikeItemNumberQuery(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := range len(value) {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	num, err := strconv.Atoi(value)
+	return err == nil && num > 0
 }

@@ -119845,7 +119845,7 @@
             }
           },
           {
-            "description": "Case-insensitive text search applied to item content.",
+            "description": "Case-insensitive text and item-key search. Full or partial KEY-NUMBER queries match item-key prefixes; a number-only query such as 1234 matches that item number when a single workspace context is available from workspace_id or the collection's workspace.",
             "in": "query",
             "name": "search",
             "required": false,
@@ -120226,7 +120226,7 @@
             }
           },
           {
-            "description": "Case-insensitive text search applied to item content.",
+            "description": "Case-insensitive text and item-key search. Full or partial KEY-NUMBER queries match item-key prefixes; a number-only query such as 1234 matches that item number when a single workspace context is available from workspace_id or the collection's workspace.",
             "in": "query",
             "name": "search",
             "required": false,
@@ -121208,7 +121208,7 @@
     },
     "/items/search": {
       "get": {
-        "description": "Searches caller-visible items by case-insensitive title/description substring or exact KEY-NUMBER. A structured q is interpreted as CQL; explicit ql takes precedence. Empty queries list visible items. Repeated workspace_id, status and priority filters intersect with visibility before pagination and totals. Results are ordered by updated_at descending, then ID ascending.",
+        "description": "Searches caller-visible items by case-insensitive title/description substring or item key. Full or partial KEY-NUMBER queries match item-key prefixes; a number-only q such as 1234 matches that item number when exactly one workspace_id filter supplies the workspace context. A structured q is interpreted as CQL; explicit ql takes precedence. Empty queries list visible items. Repeated workspace_id, status and priority filters intersect with visibility before pagination and totals. Results are ordered by updated_at descending, then ID ascending.",
         "operationId": "getItemsSearch",
         "parameters": [
           {
@@ -121235,7 +121235,7 @@
             }
           },
           {
-            "description": "Text, exact item key or CQL; at most 500 bytes.",
+            "description": "Text, full or partial item key, or CQL; at most 500 bytes.",
             "in": "query",
             "name": "q",
             "required": false,
