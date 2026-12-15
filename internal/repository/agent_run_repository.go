@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -20,7 +19,7 @@ type AgentRunRepository struct {
 	db database.Database
 }
 
-const claimRevertTimeout = 5 * time.Second
+var errInvalidRunTrigger = errors.New("decode agent_run trigger_json")
 
 type AgentPROwnership struct {
 	ItemID            int
@@ -149,14 +148,20 @@ func scanTrigger(col sql.NullString) (*models.RunTrigger, error) {
 	}
 	var t models.RunTrigger
 	if err := json.Unmarshal([]byte(col.String), &t); err != nil {
-		return nil, fmt.Errorf("decode agent_run trigger_json: %w", err)
+		return nil, fmt.Errorf("%w: %w", errInvalidRunTrigger, err)
 	}
 	return &t, nil
 }
 
 // Get loads a single run by ID. Returns sql.ErrNoRows if it does not exist.
 func (r *AgentRunRepository) Get(ctx context.Context, id int) (*models.AgentRun, error) {
-	row := r.db.QueryRowContext(ctx, `
+	return getAgentRun(ctx, r.db, id)
+}
+
+func getAgentRun(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id int) (*models.AgentRun, error) {
+	row := db.QueryRowContext(ctx, `
 		SELECT id, workspace_id, item_id, binding_id, status, queued_at, started_at, ended_at,
 		       container_id, runner_id, target_pool_id, job_kind, job_image, is_ephemeral, error,
 		       triggered_by_user_id, trigger_json, acting_user_id, root_initiator_user_id,
@@ -366,7 +371,7 @@ func (r *AgentRunRepository) ClaimNextStandard(ctx context.Context, bindingID, i
 		if err != nil {
 			return nil, fmt.Errorf("select Standard run for claim: %w", err)
 		}
-		res, err := r.db.ExecWriteContext(ctx, `
+		run, err := r.claimRun(ctx, id, now, `
 			UPDATE agent_runs
 			SET status = ?, started_at = ?, updated_at = ?
 			WHERE id = ? AND status = ? AND job_kind = ?
@@ -383,16 +388,7 @@ func (r *AgentRunRepository) ClaimNextStandard(ctx context.Context, bindingID, i
 		if err != nil {
 			return nil, fmt.Errorf("claim Standard run: %w", err)
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, fmt.Errorf("claim Standard run rows affected: %w", err)
-		}
-		if n > 0 {
-			run, err := r.Get(ctx, id)
-			if err != nil {
-				r.revertClaim(ctx, id, now)
-				return nil, fmt.Errorf("load claimed Standard run: %w", err)
-			}
+		if run != nil {
 			return run, nil
 		}
 		var running int
@@ -409,19 +405,53 @@ func (r *AgentRunRepository) ClaimNextStandard(ctx context.Context, bindingID, i
 	return nil, errors.New("claim Standard run: contention limit reached")
 }
 
-// revertClaim returns a claimed row to the queue when the claim could not be
-// read back. The transition already committed, so leaving it running would
-// serialize the key behind a worker that never executes it.
-func (r *AgentRunRepository) revertClaim(ctx context.Context, id int, now time.Time) {
-	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimRevertTimeout)
-	defer cancel()
-	if _, err := r.db.ExecWriteContext(revertCtx, `
-		UPDATE agent_runs
-		SET status = ?, started_at = NULL, updated_at = ?
-		WHERE id = ? AND status = ?
-	`, models.AgentRunStatusQueued, now, id, models.AgentRunStatusRunning); err != nil {
-		slog.Error("failed to revert Standard claim", "run_id", id, "error", err)
+// claimRun commits the guarded transition only after loading the execution record.
+func (r *AgentRunRepository) claimRun(ctx context.Context, id int, now time.Time, update string, args ...any) (*models.AgentRun, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin claim: %w", err)
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, update, args...)
+	if err != nil {
+		return nil, fmt.Errorf("mark running: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("claim rows affected: %w", err)
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	return commitAgentRunClaim(ctx, tx, id, now, nil)
+}
+
+// commitAgentRunClaim records a terminal failure for undecodable input so the queue
+// can advance. Other read errors leave the transaction to roll back.
+func commitAgentRunClaim(ctx context.Context, tx database.Tx, id int, now time.Time, prepare func() error) (*models.AgentRun, error) {
+	run, loadErr := getAgentRun(ctx, tx, id)
+	switch {
+	case errors.Is(loadErr, errInvalidRunTrigger):
+		failed, err := finalizeRunning(ctx, tx, id, models.AgentRunStatusFailed, "Invalid agent run trigger", now)
+		if err != nil {
+			return nil, fmt.Errorf("fail invalid run %d: %w", id, err)
+		}
+		if !failed {
+			return nil, fmt.Errorf("invalid run %d lost claim: %w", id, loadErr)
+		}
+		loadErr = fmt.Errorf("failed run %d: %w", id, loadErr)
+	case loadErr != nil:
+		return nil, fmt.Errorf("load claimed run %d: %w", id, loadErr)
+	case prepare != nil:
+		if err := prepare(); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit claim for run %d: %w", id, err)
+	}
+	return run, loadErr
 }
 
 // ListQueuedStandardKeys returns queues that should be resumed after startup.
@@ -617,7 +647,7 @@ func (r *AgentRunRepository) ClaimQueuedForRunner(ctx context.Context, poolID, n
 			return nil, fmt.Errorf("claim queued: select candidate: %w", err)
 		}
 
-		res, err := r.db.ExecWriteContext(ctx, `
+		run, err := r.claimRun(ctx, id, now, `
 			UPDATE agent_runs
 			SET status = ?, runner_id = ?, started_at = ?, updated_at = ?
 			WHERE id = ? AND status = ?
@@ -640,14 +670,10 @@ func (r *AgentRunRepository) ClaimQueuedForRunner(ctx context.Context, poolID, n
 			id, models.AgentRunStatusQueued, models.CapabilityRunnerPool,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("claim queued: mark running: %w", err)
+			return nil, fmt.Errorf("claim queued: %w", err)
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, fmt.Errorf("claim queued: rows affected: %w", err)
-		}
-		if n == 1 {
-			return r.Get(ctx, id)
+		if run != nil {
+			return run, nil
 		}
 	}
 	return nil, nil
@@ -948,10 +974,16 @@ func (r *AgentRunRepository) Finalize(ctx context.Context, id int, status, errMs
 
 // FinalizeRunning reports whether it changed a running row to a terminal state.
 func (r *AgentRunRepository) FinalizeRunning(ctx context.Context, id int, status, errMsg string, now time.Time) (transitioned bool, err error) {
+	return finalizeRunning(ctx, r.db, id, status, errMsg, now)
+}
+
+func finalizeRunning(ctx context.Context, db interface {
+	ExecWriteContext(context.Context, string, ...any) (sql.Result, error)
+}, id int, status, errMsg string, now time.Time) (bool, error) {
 	if !models.IsAgentRunTerminal(status) {
 		return false, fmt.Errorf("agent_run finalize: %q is not a terminal status", status)
 	}
-	res, err := r.db.ExecWriteContext(ctx, `
+	res, err := db.ExecWriteContext(ctx, `
 		UPDATE agent_runs
 		SET status = ?, ended_at = ?, error = ?, updated_at = ?
 		WHERE id = ? AND status = ?

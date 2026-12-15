@@ -201,15 +201,14 @@ func (r *E2BRepository) ClaimQueued(ctx context.Context, poolID int, now time.Ti
 	if n != 1 {
 		return nil, nil
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO e2b_run_state (run_id, task_sent) VALUES (?, ?)
-	`, id, false); err != nil {
-		return nil, fmt.Errorf("e2b claim state: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("e2b claim commit: %w", err)
-	}
-	return &models.AgentRun{ID: id, TargetPoolID: &poolID, Status: models.AgentRunStatusRunning, StartedAt: &now}, nil
+	return commitAgentRunClaim(ctx, tx, id, now, func() error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO e2b_run_state (run_id, task_sent) VALUES (?, ?)
+		`, id, false); err != nil {
+			return fmt.Errorf("e2b claim state: %w", err)
+		}
+		return nil
+	})
 }
 
 // ReleaseClaim returns a claimed run whose sandbox was never created to the
