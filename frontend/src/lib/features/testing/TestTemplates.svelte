@@ -21,9 +21,12 @@
   import { t } from '../../stores/i18n.svelte.js';
   import TestManagementHeader from './TestManagementHeader.svelte';
   import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
 
   let { workspaceId = null } = $props();
   const styles = useGradientStyles();
+  const canManageTests = $derived(workspacePermissions.canManageTests(workspaceId));
+  const canExecuteTests = $derived(workspacePermissions.canExecuteTests(workspaceId));
 
   const testSets = writable([]);
   const testTemplates = writable([]);
@@ -94,18 +97,15 @@
   }
 
   function showAddForm() {
+    if (!canManageTests) return;
     showForm = true;
     selectedSetId = '';
     templateName = '';
     templateDescription = '';
-    // Focus the first input after the form is rendered
-    setTimeout(() => {
-      const firstInput = document.getElementById('set-select');
-      if (firstInput) firstInput.focus();
-    }, 100);
   }
 
   async function createTemplate() {
+    if (!canManageTests) return;
     if (!selectedSetId || !templateName) {
       errorToast(t('testing.selectPlanAndName'));
       return;
@@ -132,7 +132,7 @@
       confirmText: t('common.confirm'),
       variant: 'danger',
     });
-    if (!ok) return;
+    if (!ok || !canManageTests) return;
     try {
       await tests.testRunTemplates.delete(workspaceId, template.id);
       await loadData();
@@ -153,41 +153,34 @@
     }
   }
 
-  // Keyboard shortcuts for forms
-  function handleFormKeydown(event) {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      createTemplate();
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      showForm = false;
-    }
-  }
-
   function viewTemplateDetails(template) {
     navigate(testPath(`/templates/${template.id}`));
   }
 
   function templateActions(template) {
-    return [
-      {
+    const actions = [];
+    if (canExecuteTests) {
+      actions.push({
         id: 'execute',
         title: t('testing.execute'),
         color: 'var(--ds-status-success-text)',
         onClick: () => executeTemplate(template)
-      },
-      {
-        id: 'view',
-        title: t('testing.viewDetails'),
-        onClick: () => viewTemplateDetails(template)
-      },
-      {
+      });
+    }
+    actions.push({
+      id: 'view',
+      title: t('testing.viewDetails'),
+      onClick: () => viewTemplateDetails(template)
+    });
+    if (canManageTests) {
+      actions.push({
         id: 'delete',
         title: t('common.delete'),
         color: 'var(--ds-text-danger)',
         onClick: () => deleteTemplate(template)
-      }
-    ];
+      });
+    }
+    return actions;
   }
 
   // Computed property for filtered test sets
@@ -219,24 +212,21 @@
   <TestManagementHeader
     {workspaceId}
     title={t('testing.testRunTemplates')}
-    subtitle={t('testing.testRunTemplatesSubtitle')}
+    subtitle={canManageTests ? t('testing.testRunTemplatesSubtitle') : ''}
     bind:milestoneFilter={selectedMilestoneFilter}
     oncreate={showAddForm}
   >
     {#snippet primaryAction()}
-      <Button
-        onclick={showAddForm}
-        variant="primary"
-        size="medium"
-        keyboardHint="A"
-      >
-        {t('testing.createTemplate')}
-      </Button>
+      {#if canManageTests}
+        <Button onclick={showAddForm} variant="primary" size="medium" keyboardHint="A">
+          {t('testing.createTemplate')}
+        </Button>
+      {/if}
     {/snippet}
   </TestManagementHeader>
 
   <Modal
-    bind:isOpen={showForm}
+    isOpen={canManageTests && showForm}
     maxWidth="max-w-2xl"
     onclose={() => showForm = false}
   >
@@ -283,7 +273,7 @@
       keyField="id"
       actionItems={templateActions}
       emptyMessage={t('testing.noTemplatesYet')}
-      emptyDescription={t('testing.createTemplatesHint')}
+      emptyDescription={canManageTests ? t('testing.createTemplatesHint') : ''}
       emptyIcon={IconFiles}
     />
   </div>

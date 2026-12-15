@@ -26,6 +26,7 @@
   import TestCoverageReport from './TestCoverageReport.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
 
   let { workspaceId = null } = $props();
@@ -382,13 +383,14 @@
               />
             </FormField>
 
-            <!-- Configure button -->
-            <FormField label={t('common.action')} labelHidden class="mb-0">
-              <Button variant="default" onclick={handleOpenCoverageConfig} dataTestid="coverage-configure">
-                <IconSettings class="w-4 h-4" />
-                {t('common.configure')}
-              </Button>
-            </FormField>
+            {#if workspacePermissions.canManageTests(workspaceId)}
+              <FormField label={t('common.action')} labelHidden class="mb-0">
+                <Button variant="default" onclick={handleOpenCoverageConfig} dataTestid="coverage-configure">
+                  <IconSettings class="w-4 h-4" />
+                  {t('common.configure')}
+                </Button>
+              </FormField>
+            {/if}
           </div>
         {/snippet}
       </PageHeader>

@@ -222,14 +222,15 @@
   ]);
 
   function testSetActions(set) {
-    if (!canManageTests) return [];
+    const cases = {
+      id: 'manage-tests',
+      testid: `test-set-manage-${set.id}`,
+      title: t('testing.tests'),
+      onClick: () => manageSetTests(set)
+    };
+    if (!canManageTests) return [cases];
     return [
-      {
-        id: 'manage-tests',
-        testid: `test-set-manage-${set.id}`,
-        title: t('testing.tests'),
-        onClick: () => manageSetTests(set)
-      },
+      cases,
       {
         id: 'edit',
         title: t('common.edit'),
@@ -249,7 +250,7 @@
   <TestManagementHeader
     {workspaceId}
     title={t('testing.testPlans')}
-    subtitle={t('testing.testPlansSubtitle')}
+    subtitle={canManageTests ? t('testing.testPlansSubtitle') : ''}
     bind:milestoneFilter={selectedMilestoneFilter}
     oncreate={showAddForm}
     createEvent="trigger-test-plan-form"
@@ -271,7 +272,7 @@
 
   <!-- Add/Edit Test Plan Modal -->
   <Modal
-    isOpen={showForm}
+    isOpen={canManageTests && showForm}
     onSubmit={handleSubmit}
     submitDisabled={!formData.name.trim()}
     maxWidth="max-w-2xl"
@@ -317,12 +318,12 @@
   <Modal
     isOpen={showTestCaseSelector && $selectedSet}
     maxWidth="max-w-2xl"
-    onSubmit={handleStartRun}
+    onSubmit={canExecuteTests ? handleStartRun : null}
     submitDisabled={setTestCases.length === 0}
     onclose={closeTestCaseSelector}
   >
     <ModalHeader
-      title={t('testing.manageTestCasesFor', { name: $selectedSet?.name })}
+      title={canManageTests ? t('testing.manageTestCasesFor', { name: $selectedSet?.name }) : $selectedSet?.name}
       onClose={closeTestCaseSelector}
     />
     <div class="p-6 max-h-[65vh] overflow-y-auto">
@@ -348,7 +349,7 @@
             <EmptyState
               icon={IconFileText}
               title={t('testing.noTestCasesAssigned')}
-              description={t('testing.useSearchToAddTestCases')}
+              description={canManageTests ? t('testing.useSearchToAddTestCases') : ''}
             />
           {:else}
             <div class="max-h-80 overflow-y-auto" style="background-color: var(--ds-surface);">
@@ -408,7 +409,7 @@
       actionTriggerTestid={(set) => `test-set-actions-${set.id}`}
       rowAttrs={(set) => ({ 'data-testid': `test-set-row-${set.id}` })}
       emptyMessage={t('testing.noTestPlansYet')}
-      emptyDescription={t('testing.createFirstTestPlan')}
+      emptyDescription={canManageTests ? t('testing.createFirstTestPlan') : ''}
       emptyIcon={IconPackage}
     >
       {#snippet nameCell(set)}

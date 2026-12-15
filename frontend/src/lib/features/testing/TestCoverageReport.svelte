@@ -29,6 +29,7 @@
   import { itemTypes as itemTypesApi } from '../../api/configuration.js';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
   import { viewSettingsStore } from '../../stores/viewSettings.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { objectDisplayName } from '../../utils/systemLabels.js';
@@ -53,6 +54,7 @@
   let currentPage = $state(1);
   let pageSize = $state(15);
   let showConfigModal = $state(false);
+  const canManageTests = $derived(workspacePermissions.canManageTests(workspaceId));
   let selectedRequirementTypes = $state([]);
 
   // Expose state and handlers for external header controls
@@ -284,6 +286,7 @@
   }
 
   function openConfigModal() {
+    if (!canManageTests) return;
     selectSource(isPageMode ? 'pages' : 'items');
     showConfigModal = true;
   }
@@ -308,7 +311,7 @@
   }
 
   async function saveConfig() {
-    if (!selectedRequirementTypes.length || (source === 'pages' && !pagesEnabled)) return;
+    if (!canManageTests || !selectedRequirementTypes.length || (source === 'pages' && !pagesEnabled)) return;
     try {
       configLoading = true;
       const id = selectedCollectionId || 'default';
@@ -380,11 +383,12 @@
         />
       </FormField>
 
-      <!-- Configure button -->
-      <Button variant="default" onclick={openConfigModal}>
-        <IconSettings class="w-4 h-4" />
-        {t('testing.configureRequirements')}
-      </Button>
+      {#if canManageTests}
+        <Button variant="default" onclick={openConfigModal}>
+          <IconSettings class="w-4 h-4" />
+          {t('testing.configureRequirements')}
+        </Button>
+      {/if}
     </div>
   </Card>
   {/if}
@@ -396,13 +400,15 @@
     <EmptyState
       icon={IconShieldX}
       title={t('testing.noRequirementTypesConfigured')}
-      description={t('testing.selectItemTypesForCoverage')}
+      description={canManageTests ? t('testing.selectItemTypesForCoverage') : ''}
     >
       {#snippet action()}
-        <Button variant="primary" onclick={openConfigModal}>
-          <IconSettings class="w-4 h-4" />
-          {t('testing.configureRequirements')}
-        </Button>
+        {#if canManageTests}
+          <Button variant="primary" onclick={openConfigModal}>
+            <IconSettings class="w-4 h-4" />
+            {t('testing.configureRequirements')}
+          </Button>
+        {/if}
       {/snippet}
     </EmptyState>
   {:else if !summaryData || summaryData.total === 0}
@@ -472,7 +478,7 @@
 
 <!-- Configuration Modal -->
 <Modal
-  isOpen={showConfigModal}
+  isOpen={canManageTests && showConfigModal}
   onclose={closeConfigModal}
   onSubmit={saveConfig}
   submitDisabled={configLoading || selectedRequirementTypes.length === 0}

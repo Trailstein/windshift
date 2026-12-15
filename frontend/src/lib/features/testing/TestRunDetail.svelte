@@ -435,16 +435,18 @@
                 {/each}
               </div>
             {:else}
-              <EmptyState icon={IconPlayerPlay} title={t('testing.noResultsYet')} description={t('testing.executeToSeeResults')}>
+              <EmptyState icon={IconPlayerPlay} title={t('testing.noResultsYet')} description={canExecuteTests ? t('testing.executeToSeeResults') : ''}>
                 {#snippet action()}
-                  <Button
-                    variant="primary"
-                    onclick={() => navigate(testPath(`/runs/${runId}/execute`))}
-                    icon={IconPlayerPlay}
-                    size="medium"
-                  >
-                    {t('testing.startExecution')}
-                  </Button>
+                  {#if canExecuteTests}
+                    <Button
+                      variant="primary"
+                      onclick={() => navigate(testPath(`/runs/${runId}/execute`))}
+                      icon={IconPlayerPlay}
+                      size="medium"
+                    >
+                      {t('testing.startExecution')}
+                    </Button>
+                  {/if}
                 {/snippet}
               </EmptyState>
             {/if}

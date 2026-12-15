@@ -19,6 +19,7 @@
   import SectionHeader from '../../layout/SectionHeader.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { useGradientStyles } from '../../stores/workspaceGradient.svelte.js';
+  import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { formatAuthenticatedDateTime } from '../../utils/authenticatedDateFormatter.js';
 
   let template = $state(null);
@@ -32,6 +33,9 @@
   let workspaceId = $derived($currentRoute.params.id);
   const appearance = useGradientStyles();
   let templateId = $derived($currentRoute.params.templateId);
+  const canManageTests = $derived(workspacePermissions.canManageTests(workspaceId));
+  const canExecuteTests = $derived(workspacePermissions.canExecuteTests(workspaceId));
+  const editing = $derived(canManageTests && editMode);
 
   function testPath(suffix = '') {
     const base = workspaceId ? `/workspaces/${workspaceId}/tests` : '/workspaces';
@@ -75,6 +79,7 @@
   }
 
   async function saveEdit() {
+    if (!editing) return;
     if (!editName.trim()) {
       await confirm({
         title: t('validation.required'),
@@ -115,7 +120,7 @@
       confirmText: 'Confirm',
       variant: 'danger',
     });
-    if (!ok) return;
+    if (!ok || !canManageTests) return;
     try {
       await tests.testRunTemplates.delete(workspaceId, templateId);
       navigate(testPath('/templates'));
@@ -181,7 +186,7 @@
     {:else if template}
       <!-- Header -->
       <BackButton onclick={goBack} label={t('testing.testRunTemplates')} testid="test-template-detail-back" class="mb-4" />
-      {#if editMode}
+      {#if editing}
         <div class="flex items-center justify-between gap-4 mb-8">
           <div class="flex-1 max-w-2xl">
             <!-- svelte-ignore a11y_autofocus -->
@@ -214,30 +219,21 @@
           subtitle={`Created: ${formatAuthenticatedDateTime(template.created_at)}${template.updated_at && template.updated_at !== template.created_at ? ` • Updated: ${formatAuthenticatedDateTime(template.updated_at)}` : ''}`}
         >
           {#snippet actions()}
-          <div class="flex flex-wrap items-center gap-3">
-            <Button
-              variant="default"
-              onclick={toggleEditMode}
-              icon={IconEdit}
-            >
-              {t('common.edit')}
-            </Button>
-            <Button
-              variant="danger"
-              onclick={deleteTemplate}
-              icon={IconTrash}
-            >
-              {t('common.delete')}
-            </Button>
-            <Button
-              variant="primary"
-              onclick={executeTemplate}
-              icon={IconPlayerPlay}
-              size="medium"
-            >
-              {t('testing.executeTemplate')}
-            </Button>
-          </div>
+            <div class="flex flex-wrap items-center gap-3">
+              {#if canManageTests}
+                <Button variant="default" onclick={toggleEditMode} icon={IconEdit}>
+                  {t('common.edit')}
+                </Button>
+                <Button variant="danger" onclick={deleteTemplate} icon={IconTrash}>
+                  {t('common.delete')}
+                </Button>
+              {/if}
+              {#if canExecuteTests}
+                <Button variant="primary" onclick={executeTemplate} icon={IconPlayerPlay} size="medium">
+                  {t('testing.executeTemplate')}
+                </Button>
+              {/if}
+            </div>
           {/snippet}
         </PageHeader>
       {/if}
@@ -264,7 +260,7 @@
 
               <div>
                 <div class="text-sm mb-1" style="color: var(--ds-text-subtle);">{t('common.description')}</div>
-                {#if editMode}
+                {#if editing}
                   <Textarea
                     bind:value={editDescription}
                     onkeydown={handleEditKeydown}
@@ -284,14 +280,11 @@
           <Card variant="raised" padding="spacious" shadow>
             <SectionHeader title={t('testing.executionsCount', { count: executions.length })}>
               {#snippet actions()}
-                <Button
-                  variant="primary"
-                  onclick={executeTemplate}
-                  icon={IconPlayerPlay}
-                  size="small"
-                >
-                  {t('testing.newExecution')}
-                </Button>
+                {#if canExecuteTests}
+                  <Button variant="primary" onclick={executeTemplate} icon={IconPlayerPlay} size="small">
+                    {t('testing.newExecution')}
+                  </Button>
+                {/if}
               {/snippet}
             </SectionHeader>
 
@@ -315,7 +308,7 @@
                       <div class="flex items-center gap-3">
                         <Lozenge color={status.color} text={status.text} />
                         <div class="flex gap-2">
-                          {#if !execution.ended_at}
+                          {#if canExecuteTests && !execution.ended_at}
                             <Button
                               onclick={() => continueExecution(execution)}
                               variant="link"
@@ -338,11 +331,13 @@
                 {/each}
               </div>
             {:else}
-              <EmptyState icon={IconPlayerPlay} title={t('testing.noExecutionsYet')} description={t('testing.clickExecuteTemplate')}>
+              <EmptyState icon={IconPlayerPlay} title={t('testing.noExecutionsYet')} description={canExecuteTests ? t('testing.clickExecuteTemplate') : ''}>
                 {#snippet action()}
-                  <Button variant="primary" onclick={executeTemplate} icon={IconPlayerPlay} size="medium">
-                    {t('testing.executeTemplate')}
-                  </Button>
+                  {#if canExecuteTests}
+                    <Button variant="primary" onclick={executeTemplate} icon={IconPlayerPlay} size="medium">
+                      {t('testing.executeTemplate')}
+                    </Button>
+                  {/if}
                 {/snippet}
               </EmptyState>
             {/if}

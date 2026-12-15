@@ -36,6 +36,7 @@
 
   // Run creation belongs to the test.execute tier (denied with 404 otherwise).
   let canExecuteTests = $derived(workspacePermissions.canExecuteTests(workspaceId));
+  const canManageTests = $derived(workspacePermissions.canManageTests(workspaceId));
 
   const testSets = writable([]);
   const testRuns = writable([]);
@@ -92,14 +93,10 @@
     selectedSetId = '';
     runName = '';
     selectedAssigneeId = null;
-    // Focus the first input after the form is rendered
-    setTimeout(() => {
-      const firstInput = document.getElementById('set-select');
-      if (firstInput) firstInput.focus();
-    }, 100);
   }
 
   async function createRun() {
+    if (!canExecuteTests) return;
     if (!selectedSetId || !runName) {
       warningToast(t('testing.selectPlanAndEnterName'));
       return;
@@ -205,7 +202,7 @@
       confirmText: t('common.delete'),
       variant: 'danger',
     });
-    if (!ok) return;
+    if (!ok || !canManageTests) return;
     try {
       await tests.testRuns.delete(workspaceId, run.id);
       await loadData();
@@ -219,7 +216,7 @@
     const items = [];
 
     // Add "Continue" option for in-progress runs
-    if (!run.ended_at) {
+    if (canExecuteTests && !run.ended_at) {
       items.push({
         id: 'continue',
         testid: `test-run-continue-${run.id}`,
@@ -241,15 +238,16 @@
       onClick: () => viewRunDetails(run)
     });
 
-    // Add "Delete" option
-    items.push({
-      id: 'delete',
-      type: 'regular',
-      icon: IconTrash,
-      title: t('common.delete'),
-      color: 'var(--ds-text-danger)',
-      onClick: () => setTimeout(() => confirmDelete(run), 0)
-    });
+    if (canManageTests) {
+      items.push({
+        id: 'delete',
+        type: 'regular',
+        icon: IconTrash,
+        title: t('common.delete'),
+        color: 'var(--ds-text-danger)',
+        onClick: () => confirmDelete(run)
+      });
+    }
 
     return items;
   }
@@ -280,7 +278,7 @@
   <TestManagementHeader
     {workspaceId}
     title={t('testing.testRuns')}
-    subtitle={t('testing.testRunsSubtitle')}
+    subtitle={canExecuteTests ? t('testing.testRunsSubtitle') : ''}
     bind:milestoneFilter={selectedMilestoneFilter}
     oncreate={showAddForm}
     createEvent="trigger-test-run-form"
@@ -305,7 +303,7 @@
     {/snippet}
   </TestManagementHeader>
 
-  {#if showForm}
+  {#if canExecuteTests && showForm}
     <Modal
       isOpen={showForm}
       onclose={() => showForm = false}
@@ -363,7 +361,7 @@
       actionTriggerTestid={(run) => `test-run-actions-${run.id}`}
       rowAttrs={(run) => ({ 'data-testid': `test-run-row-${run.id}` })}
       emptyMessage={t('testing.noTestRunsYet')}
-      emptyDescription={t('testing.createTestRunToExecute')}
+      emptyDescription={canExecuteTests ? t('testing.createTestRunToExecute') : ''}
       emptyIcon={IconPlayerPlay}
     >
       {#snippet statusCell(run)}
