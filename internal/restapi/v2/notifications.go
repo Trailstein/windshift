@@ -9,9 +9,8 @@ import (
 )
 
 type notificationCursorValue struct {
-	Timestamp     time.Time `json:"timestamp"`
-	ID            int       `json:"id"`
-	TimestampText string    `json:"timestamp_text,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+	ID        int       `json:"id"`
 }
 
 type notificationPage struct {
@@ -40,20 +39,14 @@ func listNotifications(inbox notificationInbox) readOperation[notificationPage] 
 				return notificationPage{}, newError(http.StatusBadRequest, "invalid_request", "cursor is invalid")
 			}
 		}
-		var result []models.Notification
-		var hasMore bool
-		if cursorInbox, ok := inbox.(notificationCursorInbox); ok {
-			result, hasMore, err = cursorInbox.ListVisibleNotificationsForCursor(r.Context(), user.ID, limit, cursor.Timestamp, cursor.ID, cursor.TimestampText)
-		} else {
-			result, hasMore, err = inbox.ListVisibleNotifications(r.Context(), user.ID, limit, cursor.Timestamp, cursor.ID)
-		}
+		result, hasMore, err := inbox.ListVisibleNotifications(r.Context(), user.ID, limit, cursor.Timestamp, cursor.ID)
 		if err != nil {
 			return notificationPage{}, internalError(err)
 		}
 		next := ""
 		if len(result) > 0 {
 			last := result[len(result)-1]
-			next = encodeOpaqueCursor("notifications", notificationCursorValue{Timestamp: last.Timestamp, ID: last.ID, TimestampText: last.TimestampText})
+			next = encodeOpaqueCursor("notifications", notificationCursorValue{Timestamp: last.Timestamp, ID: last.ID})
 		}
 		return notificationPage{Notifications: result, NextCursor: next, HasMore: hasMore}, nil
 	}
@@ -61,8 +54,4 @@ func listNotifications(inbox notificationInbox) readOperation[notificationPage] 
 
 type notificationInbox interface {
 	ListVisibleNotifications(context.Context, int, int, time.Time, int) ([]models.Notification, bool, error)
-}
-
-type notificationCursorInbox interface {
-	ListVisibleNotificationsForCursor(context.Context, int, int, time.Time, int, string) ([]models.Notification, bool, error)
 }

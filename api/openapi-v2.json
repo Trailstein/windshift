@@ -128219,6 +128219,9 @@
             },
             "description": "List notifications response."
           },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestError"
+          },
           "401": {
             "$ref": "#/components/responses/AuthenticationError"
           },
