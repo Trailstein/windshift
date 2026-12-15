@@ -473,6 +473,8 @@ export default {
     editSet: 'Set bewerken',
     deleteSet: 'Set verwijderen',
     noAssetSets: 'Geen assetsets',
+    openFailed: 'Kan de asset niet openen',
+    unavailable: 'Je hebt geen toegang tot deze asset of de asset bestaat niet.',
     noAssetSetsDesc: 'Maak je eerste assetset aan om assets te beheren.',
     selectAnAssetSet: 'Selecteer een assetset',
     selectAnAssetSetDesc: 'Kies hierboven een assetset in de vervolgkeuzelijst om assets te bekijken en beheren.',

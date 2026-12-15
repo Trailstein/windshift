@@ -330,6 +330,8 @@ export default {
     editSet: 'Set bearbeiten',
     deleteSet: 'Set löschen',
     noAssetSets: 'Keine Asset-Sets',
+    openFailed: 'Asset konnte nicht geöffnet werden',
+    unavailable: 'Sie haben keinen Zugriff auf dieses Asset oder es existiert nicht.',
     noAssetSetsDesc: 'Erstellen Sie Ihr erstes Asset-Set, um mit der Asset-Verwaltung zu beginnen.',
     selectAnAssetSet: 'Asset-Set auswählen',
     selectAnAssetSetDesc: 'Wählen Sie ein Asset-Set aus der Dropdown-Liste oben, um Assets anzuzeigen und zu verwalten.',

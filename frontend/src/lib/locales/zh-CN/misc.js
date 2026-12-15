@@ -432,6 +432,8 @@ export default {
     editSet: '编辑集',
     deleteSet: '删除集',
     noAssetSets: '无资产集',
+    openFailed: '无法打开资产',
+    unavailable: '你无权访问此资产，或该资产不存在。',
     noAssetSetsDesc: '创建您的第一个资产集以开始管理资产。',
     selectAnAssetSet: '选择资产集',
     selectAnAssetSetDesc: '从上方的下拉菜单中选择资产集以查看和管理资产。',

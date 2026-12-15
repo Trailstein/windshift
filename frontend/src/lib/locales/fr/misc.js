@@ -470,6 +470,8 @@ export default {
     editSet: 'Modifier l’ensemble',
     deleteSet: 'Supprimer l’ensemble',
     noAssetSets: 'Aucun ensemble de ressources',
+    openFailed: 'Impossible d’ouvrir la ressource',
+    unavailable: 'Vous n’avez pas accès à cette ressource ou elle n’existe pas.',
     noAssetSetsDesc: 'Créez votre premier ensemble de ressources pour commencer la gestion.',
     selectAnAssetSet: 'Sélectionner un ensemble de ressources',
     selectAnAssetSetDesc: 'Choisissez un ensemble de ressources dans le menu déroulant ci-dessus pour afficher et gérer les ressources.',

@@ -138,6 +138,8 @@ export default {
   },
 
   assets: {
+    openFailed: 'Не удалось открыть ресурс',
+    unavailable: 'У вас нет доступа к этому ресурсу или он не существует.',
     title: 'Управление ресурсами', subtitle: 'Управление наборами, типами, категориями и ресурсами', selectAssetSet: 'Выберите набор ресурсов', newSet: 'Новый набор', createAssetSet: 'Создать набор ресурсов', editSet: 'Изменить набор', deleteSet: 'Удалить набор', noAssetSets: 'Нет наборов ресурсов', noAssetSetsDesc: 'Создайте первый набор, чтобы начать управлять ресурсами.', selectAnAssetSet: 'Выберите набор ресурсов', selectAnAssetSetDesc: 'Выберите набор выше, чтобы просматривать ресурсы и управлять ими.', default: 'По умолчанию', availableOnPortals: 'Доступно на порталах', availableOnPortalsDesc: 'Разрешить посетителям портала читать ресурсы этого набора через отчёт портала, который на него ссылается.', assetTag: 'Тег ресурса', preview: 'Предпросмотр', serialNumber: 'Серийный номер',
     types: 'Типы', categories: 'Категории', permissions: 'Разрешения', automations: 'Автоматизации',
     newType: 'Новый тип', createType: 'Создать тип', editType: 'Изменить тип', noAssetTypes: 'Нет типов ресурсов', noAssetTypesDesc: 'Создайте типы, чтобы классифицировать ресурсы.', assetType: 'Тип ресурса',

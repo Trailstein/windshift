@@ -389,6 +389,8 @@ export default {
     editSet: 'Editar Conjunto',
     deleteSet: 'Excluir Conjunto',
     noAssetSets: 'Nenhum Conjunto de Ativos',
+    openFailed: 'Não foi possível abrir o ativo',
+    unavailable: 'Você não tem acesso a este ativo ou ele não existe.',
     noAssetSetsDesc: 'Crie seu primeiro conjunto de ativos para começar a gerenciar ativos.',
     selectAnAssetSet: 'Selecione um Conjunto de Ativos',
     selectAnAssetSetDesc: 'Escolha um conjunto de ativos no menu acima para visualizar e gerenciar ativos.',

@@ -487,6 +487,8 @@ export default {
     editSet: 'Edytuj zbiór',
     deleteSet: 'Usuń zbiór',
     noAssetSets: 'Brak zbiorów zasobów',
+    openFailed: 'Nie udało się otworzyć zasobu',
+    unavailable: 'Nie masz dostępu do tego zasobu lub zasób nie istnieje.',
     noAssetSetsDesc: 'Utwórz pierwszy zbiór zasobów, aby rozpocząć zarządzanie zasobami.',
     selectAnAssetSet: 'Wybierz zbiór zasobów',
     selectAnAssetSetDesc: 'Wybierz zbiór zasobów z listy powyżej, aby wyświetlać zasoby i zarządzać nimi.',

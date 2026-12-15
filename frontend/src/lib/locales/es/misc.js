@@ -413,6 +413,8 @@ export default {
     editSet: 'Editar conjunto',
     deleteSet: 'Eliminar conjunto',
     noAssetSets: 'No hay conjuntos de activos',
+    openFailed: 'No se pudo abrir el activo',
+    unavailable: 'No tienes acceso a este activo o no existe.',
     noAssetSetsDesc: 'Crea tu primer conjunto de activos para comenzar a administrar activos.',
     selectAnAssetSet: 'Selecciona un conjunto de activos',
     selectAnAssetSetDesc:

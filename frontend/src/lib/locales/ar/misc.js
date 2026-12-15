@@ -410,6 +410,8 @@ export default {
     editSet: 'تعديل المجموعة',
     deleteSet: 'حذف المجموعة',
     noAssetSets: 'لا توجد مجموعات أصول',
+    openFailed: 'تعذر فتح الأصل',
+    unavailable: 'ليس لديك إذن للوصول إلى هذا الأصل أو أنه غير موجود.',
     noAssetSetsDesc: 'أنشئ أول مجموعة أصول لبدء إدارة الأصول.',
     selectAnAssetSet: 'اختر مجموعة أصول',
     selectAnAssetSetDesc: 'اختر مجموعة أصول من القائمة أعلاه لعرض وإدارة الأصول.',

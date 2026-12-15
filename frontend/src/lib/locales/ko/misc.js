@@ -378,6 +378,8 @@ export default {
     "editSet": "집합 편집",
     "deleteSet": "집합 삭제",
     "noAssetSets": "자산 집합이 없습니다",
+    "openFailed": "자산을 열 수 없습니다",
+    "unavailable": "이 자산에 대한 접근 권한이 없거나 자산이 존재하지 않습니다.",
     "noAssetSetsDesc": "자산 관리를 시작하려면 첫 자산 집합을 만드세요.",
     "selectAnAssetSet": "자산 집합 선택",
     "selectAnAssetSetDesc": "자산을 보고 관리하려면 위의 드롭다운에서 자산 집합을 선택하세요.",

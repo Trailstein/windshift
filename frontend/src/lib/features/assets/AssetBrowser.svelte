@@ -14,6 +14,7 @@
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
   import EmptyState from '../../components/EmptyState.svelte';
+  import StateDisplay from '../../components/StateDisplay.svelte';
   import ColorDot from '../../components/ColorDot.svelte';
   import Select from '../../components/Select.svelte';
   import DataTable from '../../components/DataTable.svelte';
@@ -54,11 +55,13 @@
 
   // Direct asset detail mode (when assetId prop is set, e.g. /assets/:id)
   let directAsset = $state(null);
-  let directAssetLoading = $state(false);
+  let directAssetError = $state(null);
+  let directAssetRefresh = $state(0);
 
   // State for asset sets (only ones user has access to)
   let assetSets = $state([]);
-  let selectedSetId = $state(null);
+  let browserSetId = $state(null);
+  const selectedSetId = $derived(assetId ? directAsset?.set_id : browserSetId);
   let selectedSet = $derived(assetSets.find(s => s.id === selectedSetId));
 
   // Asset Types and Categories for filtering
@@ -124,45 +127,49 @@
     loading = false;
   });
 
-  // Fetch asset directly when navigating to /assets/:id
   $effect(() => {
-    if (assetId) {
-      directAssetLoading = true;
-      untrack(() => {
-        assetsApi.get(Number(assetId)).then(async (asset) => {
-          directAsset = asset;
-          if (asset?.asset_set_id && !selectedSetId) {
-            selectedSetId = asset.asset_set_id;
-            await loadAssetSets();
-          }
-          if (asset?.asset_type_id) {
-            loadTypeFieldsForDisplay(asset.asset_type_id);
-          }
-        }).catch(err => {
-          console.error('Failed to load asset:', err);
-        }).finally(() => {
-          directAssetLoading = false;
-        });
-      });
+    const id = Number(assetId);
+    directAssetRefresh;
+    directAsset = null;
+    directAssetError = null;
+    showAssetForm = false;
+    showRelationshipGraph = false;
+    if (!assetId) return;
+    if (!/^[1-9]\d*$/.test(assetId) || !Number.isSafeInteger(id)) {
+      directAssetError = { status: 404 };
+      return;
     }
+    const controller = new AbortController();
+    void loadDirectAsset(id, controller.signal);
+    return () => controller.abort();
   });
+
+  async function loadDirectAsset(id, signal) {
+    try {
+      const asset = await assetsApi.get(id, { signal });
+      if (signal.aborted) return;
+      if (asset) directAsset = asset;
+      else directAssetError = { status: 404 };
+    } catch (error) {
+      if (!signal.aborted) directAssetError = error;
+    }
+  }
 
   async function loadAssetSets() {
     try {
       const sets = await assetSetsApi.getAll();
       assetSets = sets || [];
-      if (assetSets.length > 0 && !selectedSetId) {
+      if (assetSets.length > 0 && !browserSetId) {
         const defaultSet = assetSets.find(s => s.is_default) || assetSets[0];
-        selectedSetId = defaultSet.id;
+        browserSetId = defaultSet.id;
       }
     } catch (error) {
       console.error('Failed to load asset sets:', error);
     }
   }
 
-  // Load metadata when set changes (browser mode only)
   $effect(() => {
-    if (!assetId && selectedSetId) {
+    if (selectedSetId && (!assetId || showAssetForm)) {
       loadAssetTypes();
       loadAssetCategories();
       loadStatuses();
@@ -177,7 +184,7 @@
       const types = await assetTypesApi.getAll(setId);
       if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
       assetTypes = (types || []).filter(t => t.is_active);
-      void loadAllCustomFields(setId, assetTypes);
+      if (!assetId) void loadAllCustomFields(setId, assetTypes);
     } catch (error) {
       if (requestSeq !== assetTypesRequestSeq || selectedSetId !== setId) return;
       console.error('Failed to load asset types:', error);
@@ -356,24 +363,18 @@
     }
   }
 
-  // Load custom fields for display when an asset is selected
   $effect(() => {
-    if (selectedAsset?.asset_type_id) {
-      loadTypeFieldsForDisplay(selectedAsset.asset_type_id);
-    } else {
-      displayTypeFields = [];
-    }
+    const typeId = (assetId ? directAsset : selectedAsset)?.asset_type_id;
+    displayTypeFields = [];
+    if (!typeId) return;
+    let active = true;
+    assetTypesApi.getFields(typeId).then(fields => {
+      if (active) displayTypeFields = fields || [];
+    }).catch(error => {
+      if (active) console.error('Failed to load type fields for display:', error);
+    });
+    return () => { active = false; };
   });
-
-  async function loadTypeFieldsForDisplay(typeId) {
-    try {
-      const fields = await assetTypesApi.getFields(typeId);
-      displayTypeFields = fields || [];
-    } catch (error) {
-      console.error('Failed to load type fields for display:', error);
-      displayTypeFields = [];
-    }
-  }
 
   function showAddAssetForm() {
     showAssetForm = true;
@@ -429,9 +430,7 @@
         await assetsApi.update(editingAsset.id, assetFormData);
         showAssetForm = false;
         if (assetId) {
-          // Refresh direct asset view
-          const refreshed = await assetsApi.get(Number(assetId));
-          directAsset = refreshed;
+          directAssetRefresh++;
         } else {
           await loadAssets();
           const updated = assets.find(a => a.id === editingAsset.id);
@@ -565,18 +564,22 @@
   <!-- Direct asset detail view (/assets/:id) -->
   <div class="flex min-h-screen" style="background: var(--ds-surface);">
     <div class="flex-1 max-w-4xl mx-auto p-6">
-      {#if directAssetLoading}
-        <div class="flex items-center justify-center h-64">
-          <span style="color: var(--ds-text-subtle);">{t('common.loading')}</span>
-        </div>
+      <BackButton onclick={() => navigate('/assets')} label={t('common.back')} class="mb-6" />
+      {#if directAssetError}
+        {@const unavailable = directAssetError.status === 404 || directAssetError.status === 403}
+        <StateDisplay
+          type="error"
+          title={t('assets.openFailed')}
+          message={unavailable ? t('assets.unavailable') : directAssetError.message}
+          dataTestid="asset-detail-error"
+        >
+          {#snippet action()}
+            <Button variant="default" dataTestid="asset-detail-retry" onclick={() => directAssetRefresh++}>
+              {t('common.retry')}
+            </Button>
+          {/snippet}
+        </StateDisplay>
       {:else if directAsset}
-        <!-- Back button -->
-        <BackButton
-          onclick={() => navigate('/assets')}
-          label={t('common.back')}
-          class="mb-6"
-        />
-
         <!-- Header -->
         <div class="flex items-center justify-between mb-6">
           <h1 class="text-2xl font-medium" style="color: var(--ds-text);">{directAsset.title}</h1>
@@ -614,11 +617,7 @@
           <AssetDetailContent asset={directAsset} fieldDefinitions={displayTypeFields} layout="grid" />
         </div>
       {:else}
-        <EmptyState
-          icon={IconPackage}
-          title="Asset not found"
-          description="The asset you're looking for doesn't exist or you don't have access to it."
-        />
+        <StateDisplay type="loading" message={t('common.loading')} />
       {/if}
     </div>
   </div>
@@ -638,7 +637,7 @@
   <div class="w-64 flex flex-col" style="border-right: 1px solid var(--ds-border); background: var(--ds-surface-raised);">
     <!-- Set selector -->
     <div class="px-4 h-[80px] flex items-center" style="border-bottom: 1px solid var(--ds-border);">
-      <Select id="asset-set-select" bind:value={selectedSetId} class="w-full" options={assetSets.length === 0 ? [{ value: null, label: 'No asset sets available', disabled: true }] : assetSets.map(set => ({ value: set.id, label: set.name }))} />
+      <Select id="asset-set-select" bind:value={browserSetId} class="w-full" options={assetSets.length === 0 ? [{ value: null, label: 'No asset sets available', disabled: true }] : assetSets.map(set => ({ value: set.id, label: set.name }))} />
     </div>
 
     <!-- Category tree -->

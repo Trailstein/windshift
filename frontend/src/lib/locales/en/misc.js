@@ -473,6 +473,8 @@ export default {
     editSet: 'Edit Set',
     deleteSet: 'Delete Set',
     noAssetSets: 'No Asset Sets',
+    openFailed: 'Could not open asset',
+    unavailable: 'You do not have access to this asset, or it does not exist.',
     noAssetSetsDesc: 'Create your first asset set to start managing assets.',
     selectAnAssetSet: 'Select an Asset Set',
     selectAnAssetSetDesc: 'Choose an asset set from the dropdown above to view and manage assets.',
