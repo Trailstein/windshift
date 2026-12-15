@@ -149,6 +149,7 @@ export default {
 
     // Panel konfiguracji
     nodeConfig: 'Konfiguracja węzła',
+    deleteNode: 'Usuń węzeł',
     config: {
       from: 'Od',
       to: 'Do',

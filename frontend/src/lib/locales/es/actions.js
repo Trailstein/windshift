@@ -79,6 +79,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Configuración del Nodo',
+    deleteNode: 'Eliminar nodo',
     config: {
       from: 'Desde',
       to: 'Hasta',

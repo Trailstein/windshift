@@ -133,6 +133,7 @@ export default {
     tipConditionBranches: 'Bedingungen haben Ja/Nein-Verzweigungen',
 
     nodeConfig: 'Knotenkonfiguration',
+    deleteNode: 'Knoten löschen',
     config: {
       from: 'Von',
       to: 'Nach',

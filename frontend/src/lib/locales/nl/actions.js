@@ -174,6 +174,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Knooppuntconfiguratie',
+    deleteNode: 'Knooppunt verwijderen',
     config: {
       from: 'Van',
       to: 'Naar',

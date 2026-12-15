@@ -78,6 +78,7 @@ export default {
 
     // Config panel
     nodeConfig: 'تكوين العقدة',
+    deleteNode: 'حذف العقدة',
     config: {
       from: 'من',
       to: 'إلى',

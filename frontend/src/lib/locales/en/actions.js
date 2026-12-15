@@ -175,6 +175,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Node Configuration',
+    deleteNode: 'Delete Node',
     config: {
       from: 'From',
       to: 'To',

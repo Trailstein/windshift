@@ -67,6 +67,7 @@ export default {
     "tipClickToEdit": "노드를 클릭하여 설정하세요",
     "tipConditionBranches": "조건에는 참/거짓 분기가 있습니다",
     "nodeConfig": "노드 설정",
+    "deleteNode": "노드 삭제",
     "config": {
       "from": "시작",
       "to": "대상",

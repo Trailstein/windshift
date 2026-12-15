@@ -2,7 +2,6 @@
   import { onDestroy, untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import Select from '../../components/Select.svelte';
-  import Button from '../../components/Button.svelte';
   import Input from '../../components/Input.svelte';
   import Textarea from '../../components/Textarea.svelte';
   import { nodePresentation, triggerLabel, minimapNodeColor, minimapNodeStroke } from '../actions/shared/actionNodeDefinitions.js';
@@ -290,10 +289,9 @@
     </div>
   {/snippet}
 
-  {#snippet nodeConfig(selectedNode, store, handleDeleteNode)}
+  {#snippet nodeConfig(selectedNode, store)}
     {#if selectedNode.type === 'create_item'}
       <CreateItemConfigPanel {selectedNode} flowStore={store} />
-      <Button variant="ghost" size="small" onclick={handleDeleteNode}>Delete Node</Button>
     {:else if selectedNode.type === 'set_field'}
       <div>
         <div class="block text-xs mb-1">Field</div>
@@ -325,7 +323,6 @@
           size="small"
         />
       </div>
-      <Button variant="ghost" size="small" onclick={handleDeleteNode}>Delete Node</Button>
     {:else if selectedNode.type === 'set_status'}
       <div>
         <label for="asset-action-set-status" class="block text-xs mb-1">Status</label>
@@ -339,14 +336,12 @@
             })}
         />
       </div>
-      <Button variant="ghost" size="small" onclick={handleDeleteNode}>Delete Node</Button>
     {:else if selectedNode.type === 'condition'}
       <ConditionConfigPanel
         {selectedNode}
         {store}
         fields={conditionFields}
         operators={conditionOperators}
-        onDelete={handleDeleteNode}
       />
     {:else if selectedNode.type === 'notify_user'}
       {@const recipientIds = specificRecipientIds(selectedNode.data?.config)}
@@ -394,7 +389,6 @@
           size="small"
         />
       </div>
-      <Button variant="ghost" size="small" onclick={handleDeleteNode}>Delete Node</Button>
     {/if}
   {/snippet}
 

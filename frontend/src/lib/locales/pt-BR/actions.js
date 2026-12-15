@@ -79,6 +79,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Configuração do Nó',
+    deleteNode: 'Excluir nó',
     config: {
       from: 'De',
       to: 'Para',

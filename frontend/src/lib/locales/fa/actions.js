@@ -148,6 +148,7 @@ export default {
     "tipClickToEdit": "برای پیکربندی یک گره کلیک کنید",
     "tipConditionBranches": "شرایط دارای شاخه های درست/نادرست هستند",
     "nodeConfig": "پیکربندی گره",
+    "deleteNode": "حذف گره",
     "config": {
       "from": "از",
       "to": "به",

@@ -793,7 +793,7 @@
     {/if}
   {/snippet}
 
-  {#snippet nodeConfig(selectedNode, store, _handleDeleteNode)}
+  {#snippet nodeConfig(selectedNode, store)}
     {#snippet outputFieldErrorMsg(nodeId, config)}
       {@const err = outputFieldError(nodeId, config)}
       {#if err}

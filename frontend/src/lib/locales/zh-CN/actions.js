@@ -105,6 +105,7 @@ export default {
     tipClickToEdit: '点击节点以配置',
     tipConditionBranches: '条件有真/假分支',
     nodeConfig: '节点配置',
+    deleteNode: '删除节点',
     config: {
       from: '从',
       to: '到',

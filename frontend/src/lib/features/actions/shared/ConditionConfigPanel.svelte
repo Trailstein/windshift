@@ -1,12 +1,11 @@
 <script>
   import Select from '../../../components/Select.svelte';
-  import Button from '../../../components/Button.svelte';
   import Input from '../../../components/Input.svelte';
 
   // Field / operator / value config for a condition node, shared by the
   // action flow editors. The available fields and operators are
   // domain-specific and passed in by the host editor.
-  let { selectedNode, store, fields = [], operators = [], onDelete } = $props();
+  let { selectedNode, store, fields = [], operators = [] } = $props();
 </script>
 
 <div>
@@ -41,4 +40,3 @@
       store.updateNodeConfig(selectedNode.id, { value: e.currentTarget.value })}
   />
 </div>
-<Button variant="ghost" size="small" onclick={onDelete}>Delete Node</Button>

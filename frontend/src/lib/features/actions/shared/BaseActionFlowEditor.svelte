@@ -14,7 +14,9 @@
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import Button from '../../../components/Button.svelte';
   import ActionEdge from '../edges/ActionEdge.svelte';
+  import { t } from '../../../stores/i18n.svelte.js';
   import { errorToast } from '../../../stores/toasts.svelte.js';
+  import { isTypingInField } from '../../../utils/keyboardShortcuts.js';
   import ActionCanvasNode from './ActionCanvasNode.svelte';
   import { actionNodeDefinitions } from './actionNodeDefinitions.js';
   import { provideActionEditorContext } from './actionEditorContext.js';
@@ -64,7 +66,7 @@
 
   let nodes = $state([]);
   let edges = $state([]);
-  let selectedNodeId = $state(null);
+  let editorRoot;
   let saving = $state(false);
   let isReconnecting = $state(false);
   /** @type {string | number} */
@@ -143,7 +145,6 @@
     flowStore.init(action);
     nodes = cloneNodes(flowStore.nodes);
     edges = cloneEdges(flowStore.edges);
-    selectedNodeId = flowStore.selectedNodeId;
     saving = flowStore.saving;
     lastStoreNodesVersion = storeNodesVersion(flowStore.nodes);
   });
@@ -158,21 +159,20 @@
       lastStoreNodesVersion = currentVersion;
       nodes = storeNodes.map(storeNode => {
         const localNode = localNodes.find(n => n.id === storeNode.id);
-        if (localNode) {
-          return { ...storeNode, position: { ...localNode.position }, data: { ...storeNode.data } };
-        }
-        return { ...storeNode, position: { ...storeNode.position }, data: { ...storeNode.data } };
+        return {
+          ...storeNode,
+          selected: localNode?.selected,
+          position: { ...(localNode ?? storeNode).position },
+          data: { ...storeNode.data },
+        };
       });
     }
   });
 
   $effect(() => { edges = cloneEdges(flowStore.edges); });
-  $effect(() => { selectedNodeId = flowStore.selectedNodeId; });
   $effect(() => { saving = flowStore.saving; });
 
-  let selectedNode = $derived(
-    selectedNodeId ? nodes.find(n => n.id === selectedNodeId) : null
-  );
+  let selectedNode = $derived(flowStore.selectedNode);
 
   let nodeTypes = $derived(Object.fromEntries(
     [...new Set([...Object.keys(actionNodeDefinitions), ...nodes.map((node) => node.type)])]
@@ -196,31 +196,30 @@
     flowStore.addEdge(params);
   }
 
-  function syncLocalFlowFromStore() {
-    const localNodes = nodes;
-    nodes = flowStore.nodes.map(storeNode => {
-      const localNode = localNodes.find(n => n.id === storeNode.id);
-      if (localNode) {
-        return { ...storeNode, position: { ...localNode.position }, data: { ...storeNode.data } };
-      }
-      return { ...storeNode, position: { ...storeNode.position }, data: { ...storeNode.data } };
-    });
-    edges = cloneEdges(flowStore.edges);
-  }
-
   function handleDelete({ nodes: deletedNodes = [], edges: deletedEdges = [] } = {}) {
     deletedNodes.forEach(node => {
-      if (node.type !== 'trigger') {
+      if (node.type !== 'trigger' && node.deletable !== false) {
         flowStore.removeNode(node.id);
       }
     });
 
-    const edgeIds = deletedEdges.map(edge => edge.id);
+    const edgeIds = deletedEdges.filter(edge => edge.deletable !== false).map(edge => edge.id);
     if (edgeIds.length > 0) {
       flowStore.removeEdges(edgeIds);
     }
+  }
 
-    syncLocalFlowFromStore();
+  function handleDeleteKey(event) {
+    if (event.key !== 'Backspace' && event.key !== 'Delete') return;
+    if (event.defaultPrevented || event.isComposing || isTypingInField(event)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.target !== document.body && !editorRoot?.contains(event.target)) return;
+
+    const selectedNodes = nodes.filter(node => node.selected);
+    const selectedEdges = edges.filter(edge => edge.selected);
+    if (!selectedNodes.length && !selectedEdges.length) return;
+    event.preventDefault();
+    if (!saving) handleDelete({ nodes: selectedNodes, edges: selectedEdges });
   }
 
   function handleReconnectStart() { isReconnecting = true; }
@@ -243,9 +242,9 @@
     return true;
   }
 
-  function handleNodeClick(event) {
-    const node = event.detail?.node || event.node;
-    if (node) flowStore.selectNode(node.id);
+  function handleSelectionChange({ nodes: selectedNodes }) {
+    if (selectedNodes.length === 1) flowStore.selectNode(selectedNodes[0].id);
+    else flowStore.clearSelection();
   }
 
   // Center new cards in the current viewport.
@@ -272,11 +271,13 @@
         }
       : null;
     const newNode = flowStore.addNode(nodeType, position);
-    flowStore.selectNode(newNode.id);
+    handleClearSelection();
+    nodes = [...nodes, { ...newNode, selected: true }];
   }
 
   function handleClearSelection() {
-    flowStore.clearSelection();
+    nodes = nodes.map(node => node.selected ? { ...node, selected: false } : node);
+    edges = edges.map(edge => edge.selected ? { ...edge, selected: false } : edge);
   }
 
   async function doSave() {
@@ -295,15 +296,11 @@
       flowStore.setSaving(false);
     }
   }
-
-  function handleDeleteNode() {
-    if (selectedNode && selectedNode.type !== 'trigger') {
-      flowStore.removeNode(selectedNode.id);
-    }
-  }
 </script>
 
-<div class="flex h-full w-full min-w-0 action-flow-editor">
+<svelte:window onkeydown={handleDeleteKey} />
+
+<div bind:this={editorRoot} class="flex h-full w-full min-w-0 action-flow-editor">
   <!-- Node Palette -->
   <div class="action-palette sidebar border-r flex flex-col py-4 overflow-y-auto flex-shrink-0">
     <div class="px-4 mb-4 pb-4 border-b" style="border-color: var(--ds-border);">
@@ -368,7 +365,8 @@
       {nodeTypes}
       {edgeTypes}
       onconnect={handleConnect}
-      onnodeclick={handleNodeClick}
+      onselectionchange={handleSelectionChange}
+      deleteKey={null}
       ondelete={handleDelete}
       onreconnectstart={handleReconnectStart}
       onreconnectend={handleReconnectEnd}
@@ -443,7 +441,18 @@
           {#if selectedNode.type === 'trigger' && triggerConfig}
             {@render triggerConfig(selectedNode, flowStore)}
           {:else if selectedNode.type !== 'trigger' && nodeConfig}
-            {@render nodeConfig(selectedNode, flowStore, handleDeleteNode)}
+            {@render nodeConfig(selectedNode, flowStore)}
+            {#if selectedNode.deletable !== false}
+              <Button
+                variant="danger-ghost"
+                size="small"
+                dataTestid="action-editor-delete-node"
+                disabled={saving}
+                onclick={() => handleDelete({ nodes: [selectedNode] })}
+              >
+                {t('actions.deleteNode')}
+              </Button>
+            {/if}
           {/if}
         </div>
       </div>

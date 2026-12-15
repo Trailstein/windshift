@@ -146,6 +146,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Configuration du nœud',
+    deleteNode: 'Supprimer le nœud',
     config: {
       from: 'De',
       to: 'Vers',

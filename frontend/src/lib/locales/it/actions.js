@@ -98,6 +98,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Configurazione del nodo',
+    deleteNode: 'Elimina nodo',
     config: {
       from: 'Da',
       to: 'A',

@@ -177,6 +177,7 @@ export default {
 
     // Config panel
     nodeConfig: 'Налаштування вузла',
+    deleteNode: 'Видалити вузол',
     config: {
       from: 'Звідки',
       to: 'Куди',

@@ -170,6 +170,7 @@ export default {
     tipConditionBranches: 'У условий есть ветви «да» и «нет»',
 
     nodeConfig: 'Настройка шага',
+    deleteNode: 'Удалить шаг',
     config: {
       from: 'Из',
       to: 'В',
