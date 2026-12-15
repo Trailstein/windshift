@@ -236,6 +236,11 @@ docker run -d --name windshift -p 8080:8080 \
 
 Then open `http://localhost:8080`. For a production setup, follow the [Docker deployment guide](https://windshift.sh/self-hosting/02-deployment/01-docker) or the [quick start guide](https://windshift.sh/self-hosting/01-getting-started/02-quick-start).
 
+For server settings, an explicit **command-line flag** takes precedence over the
+**environment variable**, which takes precedence over the **built-in default**.
+For example, appending `--db /data/team.db` after the Docker image name overrides
+the image's `DB_PATH`. Use `--mcp=false` to turn off MCP even when `MCP_ENABLED=true`.
+
 There is also a desktop app that connects to your server or runs locally. Get both from the [download page](https://windshift.sh/download). Windshift is designed to run comfortably on anything from a Raspberry Pi to a dedicated server.
 
 The `ws` command-line client is available through Homebrew:

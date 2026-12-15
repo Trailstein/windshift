@@ -15,8 +15,8 @@ import (
 	"windshift/internal/operatorcontrols"
 )
 
-// Load parses CLI flags (via the default flag.CommandLine), reads env vars,
-// resolves all fallbacks and validates required values. It fatals (os.Exit(1))
+// Load resolves explicit CLI flags before environment variables, then built-in
+// defaults, and validates required values. It fatals (os.Exit(1))
 // on missing required values so the rest of the app can treat every populated
 // field as valid.
 //
@@ -24,55 +24,53 @@ import (
 // are wire-time values, not env-driven.
 // last review: ser, 210426
 func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
-	// Flag definitions mirror the historic main.go flags verbatim.
 	var (
-		operatorPolicyPath    = flag.String("operator-policy", "", "Path to an operator-owned JSON controls file (changes require restart)")
-		hostFlag              = flag.String("host", "", "Address to bind the HTTP(S) listener to (default: all interfaces)")
-		portFlag              = flag.String("port", "8080", "Port to run the HTTP server on")
+		operatorPolicyPath    = stringFlag("operator-policy", "WINDSHIFT_OPERATOR_POLICY", "", "Path to an operator-owned JSON controls file (changes require restart)")
+		hostFlag              = stringFlag("host", "HOST", "", "Address to bind the HTTP(S) listener to (default: all interfaces)")
+		portFlag              = stringFlag("port", "PORT", "8080", "Port to run the HTTP server on")
 		portShort             = flag.String("p", "8080", "Port to run the HTTP server on (shorthand)")
-		dbPath                = flag.String("db", "windshift.db", "Database file path (SQLite)")
+		dbPath                = stringFlag("db", "DB_PATH", "windshift.db", "Database file path (SQLite)")
 		postgresConn          = flag.String("postgres-connection-string", "", "PostgreSQL connection string")
 		postgresConnShort     = flag.String("pg-conn", "", "PostgreSQL connection string (shorthand)")
-		attachmentPath        = flag.String("attachment-path", "", "Path to store attachments")
+		attachmentPath        = stringFlag("attachment-path", "ATTACHMENT_PATH", "", "Path to store attachments")
 		disableCSRF           = flag.Bool("no-csrf", false, "Disable CSRF protection (development only)")
-		allowLocalConnections = flag.Bool("allow-local-connections", true, "Allow server-side HTTP clients (SCM, Jira, LLM, webhooks) to reach loopback/private IPs; set to false to block local connections")
-		allowedHosts          = flag.String("allowed-hosts", "", "Comma-separated allowed hostnames for CSRF")
+		allowLocalConnections = boolFlag("allow-local-connections", "ALLOW_LOCAL_CONNECTIONS", true, "Allow server-side HTTP clients (SCM, Jira, LLM, webhooks) to reach loopback/private IPs; set to false to block local connections")
+		allowedHosts          = stringFlag("allowed-hosts", "ALLOWED_HOSTS", "", "Comma-separated allowed hostnames for CSRF")
 		allowedPort           = flag.String("allowed-port", "", "Port for CORS/WebAuthn trusted origins")
-		useProxy              = flag.Bool("use-proxy", false, "Enable proxy mode (trust X-Forwarded-Proto from private IPs)")
-		allowInsecureHTTP     = flag.Bool("allow-insecure-http", false, "Allow browser access via plain http on non-localhost origins — trusted LANs/testing only")
-		baseURL               = flag.String("base-url", "", "Public URL for the server")
-		contextPath           = flag.String("context-path", "", "Public context path to serve Windshift under, e.g. /windshift")
-		additionalProxies     = flag.String("additional-proxies", "", "Additional proxy IPs to trust")
-		proxyTrustMode        = flag.String("proxy-trust-mode", "", "How to trust forwarded headers: 'legacy' (default through 0.9.7) or 'strict' (trust only loopback and ADDITIONAL_PROXIES)")
-		enableSSH             = flag.Bool("ssh", false, "Enable SSH TUI server")
-		enableMCP             = flag.Bool("mcp", false, "Enable MCP server at /mcp")
-		sshPort               = flag.String("ssh-port", "23234", "SSH server port")
-		sshHost               = flag.String("ssh-host", "localhost", "SSH server host")
+		useProxy              = boolFlag("use-proxy", "USE_PROXY", false, "Enable proxy mode (trust X-Forwarded-Proto from private IPs)")
+		allowInsecureHTTP     = boolFlag("allow-insecure-http", "ALLOW_INSECURE_HTTP", false, "Allow browser access via plain http on non-localhost origins — trusted LANs/testing only")
+		baseURL               = stringFlag("base-url", "BASE_URL", "", "Public URL for the server")
+		contextPath           = stringFlag("context-path", "WINDSHIFT_CONTEXT_PATH", "", "Public context path to serve Windshift under, e.g. /windshift")
+		additionalProxies     = stringFlag("additional-proxies", "ADDITIONAL_PROXIES", "", "Additional proxy IPs to trust")
+		proxyTrustMode        = stringFlag("proxy-trust-mode", "PROXY_TRUST_MODE", "", "How to trust forwarded headers: 'legacy' (default through 0.9.7) or 'strict' (trust only loopback and ADDITIONAL_PROXIES)")
+		enableSSH             = boolFlag("ssh", "SSH_ENABLED", false, "Enable SSH TUI server")
+		enableMCP             = boolFlag("mcp", "MCP_ENABLED", false, "Enable MCP server at /mcp")
+		sshPort               = stringFlag("ssh-port", "SSH_PORT", "23234", "SSH server port")
+		sshHost               = stringFlag("ssh-host", "SSH_HOST", "localhost", "SSH server host")
 		sshKeyPath            = flag.String("ssh-key", ".ssh/windshift_host_key", "SSH host key file path")
-		maxReadConns          = flag.Int("max-read-conns", 30, "Max read connections (per pool; sum across pools × replicas must stay under Postgres max_connections)")
-		postgresReplicaCount  = flag.Int("postgres-replica-count", 1, "Number of Windshift replicas sharing PostgreSQL for aggregate pool budgeting")
-		postgresHeadroom      = flag.Int("postgres-connection-headroom", 10, "PostgreSQL connections reserved for migrations, administration, and other clients")
-		maxUserConcurrency    = flag.Int("max-user-concurrency", 16, "Max simultaneous in-flight /api requests per authenticated user (0 disables)")
-		maxUserStreams        = flag.Int("max-user-streams", 32, "Max concurrent live-update (SSE) streams per authenticated user (0 disables)")
-		maxTemplateSeedItems  = flag.Int("max-template-seed-items", 1000, "Maximum seed items copied when creating a workspace from a template")
-		maxWriteConns         = flag.Int("max-write-conns", 1, "Max write connections")
-		dbRequestTimeout      = flag.Duration("db-request-timeout", 12*time.Second, "Maximum database-work duration for ordinary HTTP requests")
-		logLevel              = flag.String("log-level", "info", "Log level (debug, info, warn, error)")
-		logFormat             = flag.String("log-format", "text", "Log format (text, json, logfmt)")
-		tlsCertPath           = flag.String("tls-cert", "", "TLS certificate file path")
-		tlsKeyPath            = flag.String("tls-key", "", "TLS key file path")
-		disablePlugins        = flag.Bool("disable-plugins", false, "Disable the plugin system")
-		disableIPRateLimit    = flag.Bool("disable-ip-rate-limit", false, "Disable IP-based rate limiting")
-		h2c                   = flag.Bool("h2c", false, "Accept unencrypted HTTP/2 (h2c) on the plain listener, for a fronting proxy that speaks h2c")
-		enableAdminFallback   = flag.Bool("enable-fallback", false, "Enable admin password fallback")
-		enableCodingAgent     = flag.Bool("enable-coding-agent", false, "Enable the coding-agent harness")
-		llmProvidersFile      = flag.String("llm-providers", "", "Path to custom LLM providers JSON file")
-		aiPromptsDir          = flag.String("ai-prompts-dir", "", "Directory of custom AI prompt override files")
+		maxReadConns          = intFlag("max-read-conns", "MAX_READ_CONNS", 30, "Max read connections (per pool; sum across pools × replicas must stay under Postgres max_connections)")
+		postgresReplicaCount  = intFlag("postgres-replica-count", "POSTGRES_REPLICA_COUNT", 1, "Number of Windshift replicas sharing PostgreSQL for aggregate pool budgeting")
+		postgresHeadroom      = intFlag("postgres-connection-headroom", "POSTGRES_CONNECTION_HEADROOM", 10, "PostgreSQL connections reserved for migrations, administration, and other clients")
+		maxUserConcurrency    = intFlag("max-user-concurrency", "MAX_USER_CONCURRENCY", 16, "Max simultaneous in-flight /api requests per authenticated user (0 disables)")
+		maxUserStreams        = intFlag("max-user-streams", "MAX_USER_STREAMS", 32, "Max concurrent live-update (SSE) streams per authenticated user (0 disables)")
+		maxTemplateSeedItems  = intFlag("max-template-seed-items", "MAX_TEMPLATE_SEED_ITEMS", 1000, "Maximum seed items copied when creating a workspace from a template")
+		maxWriteConns         = intFlag("max-write-conns", "MAX_WRITE_CONNS", 1, "Max write connections")
+		dbRequestTimeout      = durationFlag("db-request-timeout", "DB_REQUEST_TIMEOUT", 12*time.Second, "Maximum database-work duration for ordinary HTTP requests")
+		logLevel              = stringFlag("log-level", "LOG_LEVEL", "info", "Log level (debug, info, warn, error)")
+		logFormat             = stringFlag("log-format", "LOG_FORMAT", "text", "Log format (text, json, logfmt)")
+		tlsCertPath           = stringFlag("tls-cert", "TLS_CERT", "", "TLS certificate file path")
+		tlsKeyPath            = stringFlag("tls-key", "TLS_KEY", "", "TLS key file path")
+		disablePlugins        = boolFlag("disable-plugins", "DISABLE_PLUGINS", false, "Disable the plugin system")
+		disableIPRateLimit    = boolFlag("disable-ip-rate-limit", "DISABLE_IP_RATE_LIMIT", false, "Disable IP-based rate limiting")
+		h2c                   = boolFlag("h2c", "H2C_ENABLED", false, "Accept unencrypted HTTP/2 (h2c) on the plain listener, for a fronting proxy that speaks h2c")
+		enableAdminFallback   = boolFlag("enable-fallback", "ENABLE_ADMIN_FALLBACK", false, "Enable admin password fallback")
+		enableCodingAgent     = boolFlag("enable-coding-agent", "CODING_AGENT_ENABLED", false, "Enable the coding-agent harness")
+		llmProvidersFile      = stringFlag("llm-providers", "LLM_PROVIDERS_FILE", "", "Path to custom LLM providers JSON file")
+		aiPromptsDir          = stringFlag("ai-prompts-dir", "AI_PROMPTS_DIR", "", "Directory of custom AI prompt override files")
 		memoryLimitMB         = flag.Int("memory-limit-mb", DefaultMemoryLimitMB, "Total Windshift process memory budget in MiB")
 	)
 	flag.Parse()
-	policyPath := firstNonEmpty(os.Getenv("WINDSHIFT_OPERATOR_POLICY"), *operatorPolicyPath)
-	operatorPolicy, policyErr := operatorcontrols.Load(policyPath)
+	operatorPolicy, policyErr := operatorcontrols.Load(*operatorPolicyPath)
 	if policyErr != nil {
 		slog.Error("FATAL: invalid operator policy", "error", policyErr)
 		os.Exit(1)
@@ -86,85 +84,29 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 	// Reconcile the shorthand flags with their long forms. An explicitly supplied
 	// value wins even when it equals the default, and when both aliases are
 	// supplied the shorthand (-p) takes precedence.
-	host := *hostFlag
 	port := *portFlag
 	if explicitFlags["p"] {
 		port = *portShort
 	}
-	pgConn := *postgresConn
-	if pgConn == "" {
+	var pgConn string
+	switch {
+	case explicitFlags["postgres-connection-string"]:
+		pgConn = *postgresConn
+	case explicitFlags["pg-conn"]:
 		pgConn = *postgresConnShort
+	default:
+		pgConn = os.Getenv("POSTGRES_CONNECTION_STRING")
+		if pgConn == "" && os.Getenv("DB_TYPE") == "postgres" {
+			pgConn = database.BuildPostgresConnString(postgresEnv())
+		}
 	}
 
-	// Apply env overrides for every flag that supports env variants.
-	host = firstNonEmpty(os.Getenv("HOST"), host)
-	port = firstNonEmpty(os.Getenv("PORT"), port)
-	pgConn = firstNonEmpty(os.Getenv("POSTGRES_CONNECTION_STRING"), pgConn)
-	sqlitePath := firstNonEmpty(os.Getenv("DB_PATH"), *dbPath)
-	attachPath := firstNonEmpty(os.Getenv("ATTACHMENT_PATH"), *attachmentPath)
-
-	storageConfig, storageErr := resolveStorageConfig(attachPath, storageEnv())
+	storageConfig, storageErr := resolveStorageConfig(*attachmentPath, storageEnv())
 	if storageErr != nil {
 		slog.Error("FATAL: invalid storage configuration", "error", storageErr)
 		os.Exit(1)
 	}
-	resolvedLogLevel := firstNonEmpty(os.Getenv("LOG_LEVEL"), *logLevel)
-	resolvedLogFormat := firstNonEmpty(os.Getenv("LOG_FORMAT"), *logFormat)
 
-	// Postgres fallback via individual env vars, matching legacy behavior:
-	// only trigger the builder when DB_TYPE=postgres and no conn string was
-	// supplied directly.
-	if pgConn == "" && os.Getenv("DB_TYPE") == "postgres" {
-		pgConn = database.BuildPostgresConnString(postgresEnv())
-	}
-
-	resolvedAllowedHosts := *allowedHosts
-	if resolvedAllowedHosts == "" {
-		resolvedAllowedHosts = os.Getenv("ALLOWED_HOSTS")
-	}
-
-	resolvedBaseURL := *baseURL
-	if resolvedBaseURL == "" {
-		resolvedBaseURL = os.Getenv("BASE_URL")
-	}
-
-	resolvedContextPath := *contextPath
-	if resolvedContextPath == "" {
-		resolvedContextPath = os.Getenv("WINDSHIFT_CONTEXT_PATH")
-	}
-	resolvedContextPath = normalizeContextPath(resolvedContextPath)
-
-	resolvedFormEmbedOrigins := os.Getenv("FORM_EMBED_ORIGINS")
-
-	// Booleans: flag OR env.
-	sshEnabled := *enableSSH || parseBoolEnv("SSH_ENABLED")
-	mcpEnabled := *enableMCP || parseBoolEnv("MCP_ENABLED")
-	pluginsDisabled := *disablePlugins || parseBoolEnv("DISABLE_PLUGINS")
-	ipRateLimitDisabled := *disableIPRateLimit || parseBoolEnv("DISABLE_IP_RATE_LIMIT")
-	adminFallbackEnabled := *enableAdminFallback || parseBoolEnv("ENABLE_ADMIN_FALLBACK")
-	codingAgentEnabled := *enableCodingAgent || parseBoolEnv("CODING_AGENT_ENABLED")
-
-	resolvedSSHPort := firstNonEmpty(os.Getenv("SSH_PORT"), *sshPort)
-	resolvedSSHHost := firstNonEmpty(os.Getenv("SSH_HOST"), *sshHost)
-
-	// Proxy: track explicit (flag OR env) because downstream auto-detection
-	// treats "user said so" differently from "defaulted off". USE_PROXY=false is
-	// as explicit as USE_PROXY=true; only an unset variable leaves auto-detection
-	// in charge. An explicit environment value overrides the flag.
-	useProxyExplicit := explicitFlags["use-proxy"]
-	proxyVal := *useProxy
-	if raw := os.Getenv("USE_PROXY"); raw != "" {
-		proxyVal = parseBoolEnv("USE_PROXY")
-		useProxyExplicit = true
-	}
-	resolvedAdditionalProxies := firstNonEmpty(os.Getenv("ADDITIONAL_PROXIES"), *additionalProxies)
-	resolvedProxyTrustMode := firstNonEmpty(os.Getenv("PROXY_TRUST_MODE"), *proxyTrustMode)
-	if resolvedProxyTrustMode == "" {
-		resolvedProxyTrustMode = ProxyTrustModeLegacy
-	}
-
-	resolvedPluginDir := firstNonEmpty(os.Getenv("PLUGIN_DIR"), "")
-	licensePubKey := os.Getenv("PLUGIN_LICENSE_PUBKEY")
 	var extraPluginDirs []string
 	if envDirs := os.Getenv("PLUGIN_DIRS"); envDirs != "" {
 		for _, dir := range strings.Split(envDirs, ",") {
@@ -172,19 +114,6 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 				extraPluginDirs = append(extraPluginDirs, dir)
 			}
 		}
-	}
-
-	resolvedLLMProviders := *llmProvidersFile
-	if resolvedLLMProviders == "" {
-		resolvedLLMProviders = os.Getenv("LLM_PROVIDERS_FILE")
-	}
-	resolvedAIPromptsDir := *aiPromptsDir
-	if resolvedAIPromptsDir == "" {
-		resolvedAIPromptsDir = os.Getenv("AI_PROMPTS_DIR")
-	}
-	resolvedAllowLocalConnections := *allowLocalConnections
-	if os.Getenv("ALLOW_LOCAL_CONNECTIONS") != "" {
-		resolvedAllowLocalConnections = parseBoolEnv("ALLOW_LOCAL_CONNECTIONS")
 	}
 
 	// Auth: SSO_SECRET with SESSION_SECRET fallback. Fatal if both empty.
@@ -210,15 +139,15 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 	// Explicit WEBAUTHN_RP_ID remains available for split-host deployments. Accept
 	// a full http(s) URL there as a convenience, but retain only its hostname: the
 	// WebAuthn protocol requires an RP ID rather than an origin.
-	rpID := resolveWebAuthnRPID(os.Getenv("WEBAUTHN_RP_ID"), resolvedBaseURL, os.Hostname)
+	rpID := resolveWebAuthnRPID(os.Getenv("WEBAUTHN_RP_ID"), *baseURL, os.Hostname)
 	rpName := firstNonEmpty(os.Getenv("WEBAUTHN_RP_NAME"), "Windshift")
 
 	// Web Push (VAPID). Both keys must be set to enable push; subject defaults
 	// to the BaseURL so the VAPID JWT carries a valid contact URL.
-	vapidSubject := firstNonEmpty(os.Getenv("VAPID_SUBJECT"), resolvedBaseURL)
+	vapidSubject := firstNonEmpty(os.Getenv("VAPID_SUBJECT"), *baseURL)
 
 	resolvedMemoryLimitMB := *memoryLimitMB
-	if raw := os.Getenv("WINDSHIFT_MEMORY_LIMIT_MB"); raw != "" {
+	if raw := os.Getenv("WINDSHIFT_MEMORY_LIMIT_MB"); !explicitFlags["memory-limit-mb"] && raw != "" {
 		parsed, parseErr := strconv.Atoi(raw)
 		if parseErr != nil {
 			slog.Error("FATAL: WINDSHIFT_MEMORY_LIMIT_MB must be an integer number of MiB", "value", raw)
@@ -233,37 +162,37 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 
 	return Config{
 		OperatorPolicy:    operatorPolicy,
-		Host:              host,
+		Host:              *hostFlag,
 		Port:              port,
-		BaseURL:           resolvedBaseURL,
-		ContextPath:       resolvedContextPath,
-		AllowedHosts:      resolvedAllowedHosts,
+		BaseURL:           *baseURL,
+		ContextPath:       normalizeContextPath(*contextPath),
+		AllowedHosts:      *allowedHosts,
 		AllowedPort:       *allowedPort,
-		FormEmbedOrigins:  resolvedFormEmbedOrigins,
-		UseProxy:          proxyVal,
-		UseProxyExplicit:  useProxyExplicit,
-		AdditionalProxies: resolvedAdditionalProxies,
-		ProxyTrustMode:    resolvedProxyTrustMode,
-		TLSCertPath:       firstNonEmpty(os.Getenv("TLS_CERT"), *tlsCertPath),
-		TLSKeyPath:        firstNonEmpty(os.Getenv("TLS_KEY"), *tlsKeyPath),
+		FormEmbedOrigins:  os.Getenv("FORM_EMBED_ORIGINS"),
+		UseProxy:          *useProxy,
+		UseProxyExplicit:  explicitFlags["use-proxy"] || os.Getenv("USE_PROXY") != "",
+		AdditionalProxies: *additionalProxies,
+		ProxyTrustMode:    firstNonEmpty(*proxyTrustMode, ProxyTrustModeLegacy),
+		TLSCertPath:       *tlsCertPath,
+		TLSKeyPath:        *tlsKeyPath,
 		DisableCSRF:       *disableCSRF,
-		AllowInsecureHTTP: *allowInsecureHTTP || parseBoolEnv("ALLOW_INSECURE_HTTP"),
+		AllowInsecureHTTP: *allowInsecureHTTP,
 
-		AllowLocalConnections: resolvedAllowLocalConnections,
+		AllowLocalConnections: *allowLocalConnections,
 
 		DB: DBConfig{
 			PostgresConn:       pgConn,
-			SQLitePath:         sqlitePath,
-			MaxReadConns:       parseIntEnv("MAX_READ_CONNS", *maxReadConns),
-			MaxWriteConns:      parseIntEnv("MAX_WRITE_CONNS", *maxWriteConns),
-			ReplicaCount:       parseIntEnv("POSTGRES_REPLICA_COUNT", *postgresReplicaCount),
-			ConnectionHeadroom: parseIntEnv("POSTGRES_CONNECTION_HEADROOM", *postgresHeadroom),
-			RequestTimeout:     parseDurationEnv("DB_REQUEST_TIMEOUT", *dbRequestTimeout),
+			SQLitePath:         *dbPath,
+			MaxReadConns:       *maxReadConns,
+			MaxWriteConns:      *maxWriteConns,
+			ReplicaCount:       *postgresReplicaCount,
+			ConnectionHeadroom: *postgresHeadroom,
+			RequestTimeout:     *dbRequestTimeout,
 		},
 		SSH: SSHConfig{
-			Enabled: sshEnabled,
-			Host:    resolvedSSHHost,
-			Port:    resolvedSSHPort,
+			Enabled: *enableSSH,
+			Host:    *sshHost,
+			Port:    *sshPort,
 			KeyPath: *sshKeyPath,
 		},
 		Auth: AuthConfig{
@@ -276,25 +205,25 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 			RPName: rpName,
 		},
 		Logging: LoggingConfig{
-			Level:  resolvedLogLevel,
-			Format: resolvedLogFormat,
+			Level:  *logLevel,
+			Format: *logFormat,
 		},
 		Plugins: PluginsConfig{
-			Disabled:          pluginsDisabled,
-			Dir:               resolvedPluginDir,
+			Disabled:          *disablePlugins,
+			Dir:               os.Getenv("PLUGIN_DIR"),
 			ExtraDirs:         extraPluginDirs,
-			LicensePubKey:     licensePubKey,
+			LicensePubKey:     os.Getenv("PLUGIN_LICENSE_PUBKEY"),
 			AllowPublicRoutes: parseBoolEnv("PLUGIN_PUBLIC_ROUTES"),
 		},
 		LLM: LLMConfig{
 			Endpoint:                os.Getenv("LLM_ENDPOINT"),
-			ProvidersFile:           resolvedLLMProviders,
-			PromptsDir:              resolvedAIPromptsDir,
+			ProvidersFile:           *llmProvidersFile,
+			PromptsDir:              *aiPromptsDir,
 			ReleaseNotesItemLimit:   parseIntEnv("AI_RELEASE_NOTES_ITEM_LIMIT", 0),
 			ReleaseNotesTokenBudget: parseIntEnv("AI_RELEASE_NOTES_TOKEN_BUDGET", 0),
 		},
 		CodingAgent: CodingAgentConfig{
-			Enabled:  codingAgentEnabled,
+			Enabled:  *enableCodingAgent,
 			WSAPIURL: os.Getenv("CODING_AGENT_WS_API_URL"),
 		},
 		Notification: NotificationConfig{
@@ -332,14 +261,14 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 		Memory:  MemoryConfig{LimitMB: resolvedMemoryLimitMB},
 		Storage: storageConfig,
 
-		AttachmentPath:       attachPath,
-		EnableAdminFallback:  adminFallbackEnabled,
-		DisableIPRateLimit:   ipRateLimitDisabled,
-		H2CEnabled:           *h2c || parseBoolEnv("H2C_ENABLED"),
-		MaxUserConcurrency:   parseIntEnv("MAX_USER_CONCURRENCY", *maxUserConcurrency),
-		MaxUserStreams:       parseIntEnv("MAX_USER_STREAMS", *maxUserStreams),
-		MaxTemplateSeedItems: parseIntEnv("MAX_TEMPLATE_SEED_ITEMS", *maxTemplateSeedItems),
-		MCPEnabled:           mcpEnabled,
+		AttachmentPath:       *attachmentPath,
+		EnableAdminFallback:  *enableAdminFallback,
+		DisableIPRateLimit:   *disableIPRateLimit,
+		H2CEnabled:           *h2c,
+		MaxUserConcurrency:   *maxUserConcurrency,
+		MaxUserStreams:       *maxUserStreams,
+		MaxTemplateSeedItems: *maxTemplateSeedItems,
+		MCPEnabled:           *enableMCP,
 		RecoverUser:          os.Getenv("RECOVER_USER"),
 
 		MetricsToken: os.Getenv("WINDSHIFT_METRICS_TOKEN"),

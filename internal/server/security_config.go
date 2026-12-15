@@ -107,11 +107,11 @@ func ResolveSecurityConfig(cfg Config) (*ResolvedSecurityConfig, error) {
 	if cfg.UseProxyExplicit {
 		if r.UseProxy {
 			r.addDiag(DiagInfo, "PROXY_EXPLICIT",
-				"Proxy mode explicitly enabled via USE_PROXY.",
+				"Proxy mode explicitly enabled.",
 				"Ensure this server is NOT directly accessible from the internet.")
 		} else {
 			r.addDiag(DiagInfo, "PROXY_EXPLICIT",
-				"Proxy mode explicitly disabled via USE_PROXY.",
+				"Proxy mode explicitly disabled.",
 				"X-Forwarded-* headers from clients will not be trusted.")
 		}
 	} else if parsedURL != nil && parsedURL.Scheme == "https" && !r.EnableHTTPS {

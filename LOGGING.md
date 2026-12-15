@@ -13,11 +13,12 @@ This codebase uses Go's structured logging (`log/slog`) with `charmbracelet/log`
 
 ### Environment Variables
 
-Environment variables override command-line flags:
+Explicit flags override environment variables. If you omit a flag, Windshift
+uses its environment variable, then the built-in default.
 
 ```
-LOG_LEVEL   Overrides --log-level
-LOG_FORMAT  Overrides --log-format
+LOG_LEVEL   Used when --log-level is omitted
+LOG_FORMAT  Used when --log-format is omitted
 ```
 
 ### Examples

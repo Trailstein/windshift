@@ -5,10 +5,39 @@
 package config
 
 import (
+	"flag"
 	"os"
 	"strconv"
 	"time"
 )
+
+// Register the built-in default for help, then seed the destination from the
+// environment. flag.Parse overwrites it only for explicitly supplied flags.
+func stringFlag(name, env, fallback, usage string) *string {
+	value := flag.String(name, fallback, usage)
+	*value = firstNonEmpty(os.Getenv(env), fallback)
+	return value
+}
+
+func boolFlag(name, env string, fallback bool, usage string) *bool {
+	value := flag.Bool(name, fallback, usage)
+	if os.Getenv(env) != "" {
+		*value = parseBoolEnv(env)
+	}
+	return value
+}
+
+func intFlag(name, env string, fallback int, usage string) *int {
+	value := flag.Int(name, fallback, usage)
+	*value = parseIntEnv(env, fallback)
+	return value
+}
+
+func durationFlag(name, env string, fallback time.Duration, usage string) *time.Duration {
+	value := flag.Duration(name, fallback, usage)
+	*value = parseDurationEnv(env, fallback)
+	return value
+}
 
 // firstNonEmpty returns the first non-empty string in the provided list.
 // Used to implement env-var fallback chains (e.g. SSO_SECRET → SESSION_SECRET).

@@ -2,7 +2,8 @@
 
 Use `--operator-policy /run/windshift/operator-policy.json` or
 `WINDSHIFT_OPERATOR_POLICY=/run/windshift/operator-policy.json` to load an
-operator-owned JSON file at startup. The environment variable takes precedence.
+operator-owned JSON file at startup. An explicit `--operator-policy` takes
+precedence over the environment variable.
 Unknown fields, invalid capabilities and negative ceilings reject startup.
 Omitting the file preserves self-managed behavior; zero ceilings add no limit.
 Changes require a controlled restart. Do not mount this file writable by the
