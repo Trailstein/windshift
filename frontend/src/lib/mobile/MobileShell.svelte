@@ -70,13 +70,30 @@
   );
   $effect(() => {
     if (!$workspacesStore.loaded || workspacePermissions.loading || !(requirementRoute || mobilePalette.isOpen || view === 'mobile-search')) return;
-    const ids = view === 'mobile-requirement-detail' && !mobilePalette.isOpen
-      ? [Number($currentRoute.params.workspaceId)]
-      : $workspacesStore.regularWorkspaces.map((ws) => ws.id);
+    const includePersonal = view === 'mobile-requirement-create';
+    const regularWorkspaces = $workspacesStore.regularWorkspaces;
+    const personalWorkspace = $workspacesStore.personalWorkspace;
+    const detailId = view === 'mobile-requirement-detail' && !mobilePalette.isOpen
+      ? Number($currentRoute.params.workspaceId)
+      : null;
     let active = true;
-    void Promise.all(ids.map((id) => viewSettingsStore.load(id))).then(() => {
-      if (active && requirementRoute && !canOpenRequirements) navigate('/m/pages', { replace: true });
-    });
+    void (async () => {
+      let personal = personalWorkspace;
+      if (includePersonal && !personal) {
+        personal = await workspacesStore.loadPersonalWorkspace();
+        if (!active) return;
+      }
+      const ids = detailId != null
+        ? [detailId]
+        : [
+            ...(includePersonal && personal ? [personal.id] : []),
+            ...regularWorkspaces.map((ws) => ws.id),
+          ];
+      await Promise.all(ids.map((id) => viewSettingsStore.load(id)));
+      if (active && requirementRoute && !canOpenRequirements) {
+        navigate('/m/pages', { replace: true });
+      }
+    })();
     return () => { active = false; };
   });
   const TAB_VIEWS = ['mobile-my-work', 'mobile-personal', 'mobile-timer', 'mobile-notifications'];

@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ai, llmProviders } from '../../api/ai.js';
   import { iterations } from '../../api/planning.js';
   import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
@@ -71,6 +71,10 @@
       .map((suggestion, index) => (canAcceptSuggestion(suggestion) ? index : -1))
       .filter((index) => index >= 0)
   );
+  const acceptableIndexSet = $derived(new Set(acceptableIndexes));
+  const selectedAcceptable = $derived(
+    [...selected].filter((index) => acceptableIndexSet.has(index))
+  );
   const hasAcceptableSuggestions = $derived(acceptableIndexes.length > 0);
 
   let autoSelectedResult = null;
@@ -83,6 +87,15 @@
     if (current === autoSelectedResult) return;
     autoSelectedResult = current;
     selected = new Set(acceptableIndexes);
+  });
+
+  $effect(() => {
+    const allowed = acceptableIndexSet;
+    untrack(() => {
+      if ([...selected].some((index) => !allowed.has(index))) {
+        selected = new Set([...selected].filter((index) => allowed.has(index)));
+      }
+    });
   });
 
   async function analyze() {
@@ -108,11 +121,11 @@
   }
 
   async function handleAccept() {
-    if (selected.size === 0 || !hasAcceptableSuggestions) return;
+    if (selectedAcceptable.length === 0 || !hasAcceptableSuggestions) return;
     accepting = true;
 
     const payload = result.suggestions
-      .filter((_, i) => selected.has(i))
+      .filter((_, i) => selectedAcceptable.includes(i))
       .map(s => ({
         source_item_id: s.source_item_id,
         target_item_id: s.target_item_id,
@@ -144,7 +157,7 @@
 
   function toggleAll() {
     if (!result?.suggestions || !hasAcceptableSuggestions) return;
-    const allSelected = acceptableIndexes.every((index) => selected.has(index));
+    const allSelected = selectedAcceptable.length === acceptableIndexes.length;
     selected = allSelected ? new Set() : new Set(acceptableIndexes);
   }
 
@@ -171,7 +184,7 @@
   };
 
   let allSelected = $derived(
-    acceptableIndexes.length > 0 && acceptableIndexes.every((index) => selected.has(index))
+    acceptableIndexes.length > 0 && selectedAcceptable.length === acceptableIndexes.length
   );
 
   // Iterations available for comparison (exclude current)
@@ -327,7 +340,7 @@
               {allSelected ? 'Deselect all' : 'Select all'}
             </button>
             <span class="text-xs" style="color: var(--ds-text-subtle);">
-              ({selected.size} of {acceptableIndexes.length} selected)
+              ({selectedAcceptable.length} of {acceptableIndexes.length} selected)
             </span>
           </div>
         {/if}
@@ -408,8 +421,8 @@
         <!-- Action bar -->
         <div class="flex items-center gap-3">
           {#if hasAcceptableSuggestions}
-            <Button variant="primary" onclick={handleAccept} disabled={selected.size === 0} loading={accepting}>
-              Accept Selected ({selected.size})
+            <Button variant="primary" onclick={handleAccept} disabled={selectedAcceptable.length === 0} loading={accepting}>
+              Accept Selected ({selectedAcceptable.length})
             </Button>
           {:else}
             <p class="text-sm text-ds-text-subtle" data-testid="dependency-accept-unavailable">
