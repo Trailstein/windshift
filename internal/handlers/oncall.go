@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1076,6 +1077,11 @@ func (h *OnCallHandler) ListIncidents(w http.ResponseWriter, r *http.Request) {
 	respondJSONOK(w, incidents)
 }
 
+type itemIncidentResponse struct {
+	*models.Incident
+	CanRespond bool `json:"can_respond"`
+}
+
 // GetItemIncident returns the incident currently attached to an item. Missing
 // incidents return 404 so item-less workspaces do not leak pager state.
 func (h *OnCallHandler) GetItemIncident(w http.ResponseWriter, r *http.Request) {
@@ -1089,16 +1095,23 @@ func (h *OnCallHandler) GetItemIncident(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	allowed, err := h.canViewIncidentItem(user.ID, incident)
+	canRespond, err := h.canRespondToIncident(user.ID, incident)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
 	}
-	if !allowed {
-		respondForbidden(w, r)
-		return
+	if !canRespond {
+		allowed, err := h.permissionService.HasWorkspacePermission(user.ID, incident.WorkspaceID, models.PermissionItemView)
+		if err != nil {
+			respondInternalError(w, r, err)
+			return
+		}
+		if !allowed {
+			respondForbidden(w, r)
+			return
+		}
 	}
-	respondJSONOK(w, incident)
+	respondJSONOK(w, itemIncidentResponse{Incident: incident, CanRespond: canRespond})
 }
 
 // TriggerIncident declares an incident on an item. The item must have an
@@ -1156,7 +1169,11 @@ func (h *OnCallHandler) TriggerIncident(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	respondJSONCreated(w, incident)
+	canRespond, err := h.canRespondToIncident(user.ID, incident)
+	if err != nil {
+		slog.Warn("failed to check responder access after incident creation", "incident_id", incident.ID, "error", err)
+	}
+	respondJSONCreated(w, itemIncidentResponse{Incident: incident, CanRespond: canRespond})
 }
 
 // AcknowledgeIncident records the ack handshake. Gated on responder-ship, not
@@ -1255,25 +1272,19 @@ func (h *OnCallHandler) itemIncident(w http.ResponseWriter, r *http.Request) (*m
 	return incident, true
 }
 
-// reloadItemIncident re-reads an incident after a mutation so the response
-// carries the updated ack/resolve actors. Write failures only drop the
-// enrichment; the status change itself already committed.
-func (h *OnCallHandler) reloadItemIncident(incident *models.Incident) *models.Incident {
+// reloadItemIncident retains responder access only while the incident is
+// active and the item still belongs to the team that authorized the action.
+func (h *OnCallHandler) reloadItemIncident(incident *models.Incident) itemIncidentResponse {
 	updated, err := h.onCallRepo.GetIncidentByID(incident.ID)
 	if err != nil {
-		return incident
+		return itemIncidentResponse{Incident: incident}
 	}
-	return updated
+	sameTeam := updated.TeamID != nil && incident.TeamID != nil && *updated.TeamID == *incident.TeamID
+	return itemIncidentResponse{Incident: updated, CanRespond: sameTeam && updated.Status != "resolved"}
 }
 
-// canViewIncidentItem permits workspace viewers or responders to read an item's
-// incident.
-func (h *OnCallHandler) canViewIncidentItem(userID int, incident *models.Incident) (bool, error) {
-	allowed, err := h.permissionService.HasWorkspacePermission(userID, incident.WorkspaceID, models.PermissionItemView)
-	if err != nil || allowed {
-		return allowed, err
-	}
-	if incident.TeamID == nil {
+func (h *OnCallHandler) canRespondToIncident(userID int, incident *models.Incident) (bool, error) {
+	if incident.TeamID == nil || incident.Status == "resolved" {
 		return false, nil
 	}
 	return h.hasTeamOnCallViewAccess(userID, *incident.TeamID)
@@ -1283,11 +1294,7 @@ func (h *OnCallHandler) canViewIncidentItem(userID int, incident *models.Inciden
 // a member or admin of the incident's team, or a global team manager. It is
 // deliberately independent of item workspace permission.
 func (h *OnCallHandler) requireResponderShip(w http.ResponseWriter, r *http.Request, user *models.User, incident *models.Incident) bool {
-	if incident.TeamID == nil {
-		respondForbidden(w, r)
-		return false
-	}
-	allowed, err := h.hasTeamOnCallViewAccess(user.ID, *incident.TeamID)
+	allowed, err := h.canRespondToIncident(user.ID, incident)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return false

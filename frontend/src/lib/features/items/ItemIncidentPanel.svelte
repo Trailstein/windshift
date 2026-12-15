@@ -1,7 +1,6 @@
 <script>
   import Siren from '@lucide/svelte/icons/siren';
   import Check from '@lucide/svelte/icons/check';
-  import BellOff from '@lucide/svelte/icons/bell-off';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Button from '../../components/Button.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
@@ -18,8 +17,7 @@
   let busy = $state(false);
   let loadToken = 0;
 
-  async function load(id) {
-    const token = ++loadToken;
+  async function load(id, token) {
     loading = true;
     try {
       const result = await itemIncidents.get(id);
@@ -38,31 +36,36 @@
 
   $effect(() => {
     const id = itemId;
-    if (id == null) return;
-    // The item carries its current incident pointer. Items without one have no
-    // pager state to read, and the endpoint answers 404 for them.
-    if (!item?.incident_id) {
+    const token = ++loadToken;
+    incident = null;
+    busy = false;
+    if (id == null || !item?.incident_id) {
       loading = false;
       return;
     }
-    load(id);
+    load(id, token);
   });
 
   async function run(action, successMessage) {
     if (busy) return;
+    const token = loadToken;
     busy = true;
     try {
-      incident = await action();
+      const result = await action();
+      if (token !== loadToken) return;
+      incident = result;
       successToast(successMessage);
       onchanged?.();
     } catch (error) {
+      if (token !== loadToken) return;
       if (error?.status === 403) {
+        if (incident) incident.can_respond = false;
         errorToast(t('items.incidentResponderRequired'));
       } else {
         errorToast(error?.message || t('items.incidentActionFailed'));
       }
     } finally {
-      busy = false;
+      if (token === loadToken) busy = false;
     }
   }
 
@@ -112,22 +115,24 @@
           <Lozenge color="gray">{t('items.incidentLowUrgency')}</Lozenge>
         {/if}
       </div>
-      <div class="flex items-center gap-2">
-        {#if incident.status === 'triggered'}
-          <Button size="sm" variant="primary" disabled={busy} onclick={acknowledge} dataTestid="item-incident-acknowledge">{t('items.incidentAck')}</Button>
-        {:else if incident.status === 'acknowledged'}
-          <Button size="sm" variant="secondary" disabled={busy} onclick={unacknowledge} dataTestid="item-incident-unacknowledge">
-            <RotateCcw size={14} /> {t('items.incidentUnack')}
-          </Button>
+      {#if incident.status === 'resolved'}
+        {#if canEdit && item?.team_id}
+          <Button size="sm" variant="secondary" disabled={busy} onclick={declareIncident} dataTestid="item-incident-retrigger">{t('items.incidentDeclare')}</Button>
         {/if}
-        {#if incident.status !== 'resolved'}
+      {:else if incident.can_respond === true}
+        <div class="flex items-center gap-2">
+          {#if incident.status === 'triggered'}
+            <Button size="sm" variant="primary" disabled={busy} onclick={acknowledge} dataTestid="item-incident-acknowledge">{t('items.incidentAck')}</Button>
+          {:else if incident.status === 'acknowledged'}
+            <Button size="sm" variant="secondary" disabled={busy} onclick={unacknowledge} dataTestid="item-incident-unacknowledge">
+              <RotateCcw size={14} /> {t('items.incidentUnack')}
+            </Button>
+          {/if}
           <Button size="sm" variant="secondary" disabled={busy} onclick={resolve} dataTestid="item-incident-resolve">
             <Check size={14} /> {t('items.incidentResolve')}
           </Button>
-        {:else if canEdit && item?.team_id}
-          <Button size="sm" variant="secondary" disabled={busy} onclick={declareIncident} dataTestid="item-incident-retrigger">{t('items.incidentDeclare')}</Button>
-        {/if}
-      </div>
+        </div>
+      {/if}
     </div>
 
     <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style="color: var(--ds-text-subtle);">
