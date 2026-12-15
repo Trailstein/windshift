@@ -5558,6 +5558,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -5736,6 +5740,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -21253,6 +21261,10 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "can_edit_source": {
+                          "description": "The can edit source value.",
+                          "type": "boolean"
+                        },
                         "created_at": {
                           "description": "The created at value.",
                           "format": "date-time",
@@ -21431,6 +21443,10 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "can_edit_source": {
+                          "description": "The can edit source value.",
+                          "type": "boolean"
+                        },
                         "created_at": {
                           "description": "The created at value.",
                           "format": "date-time",
@@ -22523,6 +22539,10 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "can_edit_source": {
+                  "description": "The can edit source value.",
+                  "type": "boolean"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -22947,6 +22967,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -23125,6 +23149,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -29384,6 +29412,10 @@
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "can_edit_source": {
+                        "description": "The can edit source value.",
+                        "type": "boolean"
+                      },
                       "created_at": {
                         "description": "The created at value.",
                         "format": "date-time",
@@ -29570,6 +29602,10 @@
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "can_edit_source": {
+                        "description": "The can edit source value.",
+                        "type": "boolean"
+                      },
                       "created_at": {
                         "description": "The created at value.",
                         "format": "date-time",
@@ -31365,6 +31401,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -31543,6 +31583,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -33100,6 +33144,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -33278,6 +33326,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "can_edit_source": {
+                      "description": "The can edit source value.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -54106,6 +54158,10 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "can_edit_source": {
+                          "description": "The can edit source value.",
+                          "type": "boolean"
+                        },
                         "created_at": {
                           "description": "The created at value.",
                           "format": "date-time",
@@ -54284,6 +54340,10 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "can_edit_source": {
+                          "description": "The can edit source value.",
+                          "type": "boolean"
+                        },
                         "created_at": {
                           "description": "The created at value.",
                           "format": "date-time",
@@ -73171,6 +73231,10 @@
             "additionalProperties": false,
             "nullable": true,
             "properties": {
+              "can_edit_source": {
+                "description": "The can edit source value.",
+                "type": "boolean"
+              },
               "created_at": {
                 "description": "The created at value.",
                 "format": "date-time",
@@ -92979,6 +93043,10 @@
       "PostLinksPayload": {
         "additionalProperties": false,
         "properties": {
+          "can_edit_source": {
+            "description": "The can edit source value.",
+            "type": "boolean"
+          },
           "created_at": {
             "description": "The created at value.",
             "format": "date-time",
@@ -93156,6 +93224,10 @@
           "data": {
             "additionalProperties": false,
             "properties": {
+              "can_edit_source": {
+                "description": "The can edit source value.",
+                "type": "boolean"
+              },
               "created_at": {
                 "description": "The created at value.",
                 "format": "date-time",
