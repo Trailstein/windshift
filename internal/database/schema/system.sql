@@ -414,9 +414,8 @@ CREATE TABLE IF NOT EXISTS item_watches (
 CREATE INDEX IF NOT EXISTS idx_user_workspace_visits_user_id ON user_workspace_visits(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_workspace_visits_workspace_id ON user_workspace_visits(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_user_workspace_visits_last_visited ON user_workspace_visits(last_visited_at);
-CREATE INDEX IF NOT EXISTS idx_user_item_activities_user_id ON user_item_activities(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_item_activities_recent ON user_item_activities(user_id, activity_type, last_activity_at DESC);
 CREATE INDEX IF NOT EXISTS idx_user_item_activities_item_id ON user_item_activities(item_id);
-CREATE INDEX IF NOT EXISTS idx_user_item_activities_last_viewed ON user_item_activities(last_activity_at);
 CREATE INDEX IF NOT EXISTS idx_item_watches_item_id ON item_watches(item_id);
 CREATE INDEX IF NOT EXISTS idx_item_watches_user_id ON item_watches(user_id);
 CREATE INDEX IF NOT EXISTS idx_item_watches_user_active ON item_watches(user_id, is_active);

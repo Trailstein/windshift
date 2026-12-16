@@ -4958,7 +4958,21 @@ END $$;
 		SQLite:        "ALTER TABLE issue_sync_configs ADD COLUMN sync_progress TEXT NOT NULL DEFAULT '{}'",
 		Postgres:      "ALTER TABLE issue_sync_configs ADD COLUMN sync_progress TEXT NOT NULL DEFAULT '{}'",
 	},
+	{
+		Version:       "20261216_user_item_activity_recency",
+		Name:          "Index recent item activity by user and type",
+		CheckSQLite:   sqliteIndexCheck("idx_user_item_activities_recent"),
+		CheckPostgres: pgIndexCheck("idx_user_item_activities_recent"),
+		SQLite:        userItemActivityRecencyIndexes,
+		Postgres:      userItemActivityRecencyIndexes,
+	},
 }
+
+const userItemActivityRecencyIndexes = `
+	CREATE INDEX IF NOT EXISTS idx_user_item_activities_recent ON user_item_activities(user_id, activity_type, last_activity_at DESC);
+	DROP INDEX IF EXISTS idx_user_item_activities_user_id;
+	DROP INDEX IF EXISTS idx_user_item_activities_last_viewed;
+`
 
 // Overrides containing only obsolete IDs inherit defaults. Adding "tests"
 // to those would instead hide every other entry.
