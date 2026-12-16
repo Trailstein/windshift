@@ -651,9 +651,47 @@ func (s *SyncService) syncAttachedReleases(ctx context.Context, provider Provide
 // fetch is delegated to iteratePullRequests so the loop can be unit-tested
 // in isolation; the callback below performs the per-PR work.
 func (s *SyncService) syncPullRequests(ctx context.Context, provider Provider, owner, repo string, repoID, workspaceID int, workspaceKey, itemKeyPattern string, lastSyncedAt time.Time) error {
-	return iteratePullRequests(ctx, provider, owner, repo, lastSyncedAt, syncMaxPRs, func(pr PullRequest) error {
-		return s.processPullRequest(ctx, provider, owner, repo, pr, repoID, workspaceID, workspaceKey, itemKeyPattern, lastSyncedAt)
+	return iteratePullRequests(ctx, provider, owner, repo, lastSyncedAt, syncMaxPRs, func(page []PullRequest) error {
+		linked, err := s.linkedPRItems(ctx, repoID, workspaceID, page)
+		if err != nil {
+			return fmt.Errorf("load existing PR links: %w", err)
+		}
+		for _, pr := range page {
+			if err := s.processPullRequest(ctx, provider, owner, repo, pr, repoID, workspaceID, workspaceKey, itemKeyPattern, lastSyncedAt, linked[strconv.Itoa(pr.Number)]); err != nil {
+				return fmt.Errorf("process pull request %d: %w", pr.Number, err)
+			}
+		}
+		return nil
 	})
+}
+
+// linkedPRItems finds explicit links even when the PR text and branch contain no item key.
+func (s *SyncService) linkedPRItems(ctx context.Context, repoID, workspaceID int, page []PullRequest) (map[string][]int, error) {
+	args := make([]any, 0, len(page)+2)
+	args = append(args, repoID, workspaceID)
+	for _, pr := range page {
+		args = append(args, strconv.Itoa(pr.Number))
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(page)), ",")
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT l.external_id, l.item_id FROM item_scm_links l
+		JOIN items i ON i.id = l.item_id
+		WHERE l.workspace_repository_id = ? AND i.workspace_id = ?
+		  AND l.link_type = 'pull_request' AND l.external_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	linked := make(map[string][]int)
+	for rows.Next() {
+		var number string
+		var itemID int
+		if err := rows.Scan(&number, &itemID); err != nil {
+			return nil, err
+		}
+		linked[number] = append(linked[number], itemID)
+	}
+	return linked, rows.Err()
 }
 
 // shouldRunSmartCommits decides whether a newly observed merged PR is
@@ -689,9 +727,21 @@ func shouldEmitPRMergeEvent(pr PullRequest, lastSyncedAt, now time.Time) bool {
 	return shouldRunSmartCommits(pr, lastSyncedAt, now)
 }
 
+type pullRequestPager interface {
+	ListPullRequestsPage(context.Context, string, string, ListPROptions) ([]PullRequest, PageInfo, error)
+}
+
+func pullRequestPage(ctx context.Context, provider Provider, owner, repo string, opts ListPROptions) ([]PullRequest, PageInfo, error) {
+	if pager, ok := provider.(pullRequestPager); ok {
+		return pager.ListPullRequestsPage(ctx, owner, repo, opts)
+	}
+	prs, err := provider.ListPullRequests(ctx, owner, repo, opts)
+	return prs, PageInfo{HasNext: len(prs) == opts.PerPage}, err
+}
+
 // iteratePullRequests walks descending update pages until the last page, cap,
 // lookback cutoff, or cancellation. First syncs omit the time cutoff.
-func iteratePullRequests(ctx context.Context, provider Provider, owner, repo string, lastSyncedAt time.Time, maxPRs int, fn func(PullRequest) error) error {
+func iteratePullRequests(ctx context.Context, provider Provider, owner, repo string, lastSyncedAt time.Time, maxPRs int, fn func([]PullRequest) error) error {
 	var cutoff time.Time
 	if !lastSyncedAt.IsZero() {
 		cutoff = lastSyncedAt.Add(-syncPRLookback)
@@ -703,7 +753,7 @@ func iteratePullRequests(ctx context.Context, provider Provider, owner, repo str
 			return err
 		}
 
-		prs, err := provider.ListPullRequests(ctx, owner, repo, ListPROptions{
+		prs, info, err := pullRequestPage(ctx, provider, owner, repo, ListPROptions{
 			State:     "all", // Get all to detect state changes
 			Page:      page,
 			PerPage:   syncPRsPerPage,
@@ -717,25 +767,21 @@ func iteratePullRequests(ctx context.Context, provider Provider, owner, repo str
 			return nil
 		}
 
-		stop := false
-		for _, pr := range prs {
+		count := min(len(prs), maxPRs-processed)
+		for i, pr := range prs[:count] {
 			if !cutoff.IsZero() && pr.UpdatedAt.Before(cutoff) {
-				stop = true
-				break
-			}
-			if err := fn(pr); err != nil {
-				return fmt.Errorf("process pull request %d: %w", pr.Number, err)
-			}
-			processed++
-			if processed >= maxPRs {
-				stop = true
+				count = i
 				break
 			}
 		}
-		if stop {
+		if count == 0 {
 			return nil
 		}
-		if len(prs) < syncPRsPerPage {
+		if err := fn(prs[:count]); err != nil {
+			return err
+		}
+		processed += count
+		if count < len(prs) || processed >= maxPRs || !info.HasNext {
 			return nil
 		}
 	}
@@ -744,9 +790,9 @@ func iteratePullRequests(ctx context.Context, provider Provider, owner, repo str
 // processPullRequest handles key detection, link upsert, smart-commit
 // dispatch, and action-engine events for a single PR. Extracted so the
 // paged loop above stays tight.
-func (s *SyncService) processPullRequest(ctx context.Context, provider Provider, owner, repo string, pr PullRequest, repoID, workspaceID int, workspaceKey, itemKeyPattern string, lastSyncedAt time.Time) error {
+func (s *SyncService) processPullRequest(ctx context.Context, provider Provider, owner, repo string, pr PullRequest, repoID, workspaceID int, workspaceKey, itemKeyPattern string, lastSyncedAt time.Time, existing []int) error {
 	keys := s.detectPullRequestKeys(&pr, workspaceKey, itemKeyPattern)
-	if len(keys) == 0 {
+	if len(keys) == 0 && len(existing) == 0 {
 		return nil
 	}
 
@@ -764,12 +810,29 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 	// gate smart-commit processing for the PR body). Check BEFORE the
 	// upserts overwrite stored state.
 	newlyMerged := false
-	if pr.IsMerged {
+	if pr.IsMerged && len(keys) > 0 {
 		newlyMerged = s.isPRNewlyMerged(ctx, repoID, pr.Number)
 	}
 
 	now := time.Now()
 	var itemIDs []int
+	sources := make(map[int]DetectionSource)
+	for _, key := range keys {
+		itemID, err := s.findItemByKey(ctx, workspaceID, key.Prefix, key.Number)
+		if err != nil || itemID == 0 {
+			continue
+		}
+		if _, seen := sources[itemID]; !seen {
+			sources[itemID] = key.Source
+			itemIDs = append(itemIDs, itemID)
+		}
+	}
+	detected := len(itemIDs)
+	for _, itemID := range existing {
+		if _, seen := sources[itemID]; !seen {
+			itemIDs = append(itemIDs, itemID)
+		}
+	}
 	linkedItems := make(map[int]bool) // item ids for which a *new* link was created
 	// liveMerge is set when a stored link transitions to merged during this
 	// run. That transition is new even if MergedAt predates the checkpoint,
@@ -777,13 +840,8 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 	// end-of-sync checkpoint write.
 	liveMerge := false
 	var observationErrs []error
-	for _, key := range keys {
-		itemID, err := s.findItemByKey(ctx, workspaceID, key.Prefix, key.Number)
-		if err != nil || itemID == 0 {
-			continue // Item doesn't exist in this workspace
-		}
-		itemIDs = append(itemIDs, itemID)
-
+	for _, itemID := range itemIDs {
+		source, fromKey := sources[itemID]
 		state := models.SCMLinkStateOpen
 		if pr.IsMerged {
 			state = models.SCMLinkStateMerged
@@ -804,7 +862,8 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 			State:            state,
 			AuthorExternalID: pr.Author.ID,
 			AuthorName:       pr.Author.Name,
-			DetectionSource:  string(key.Source),
+			DetectionSource:  string(source),
+			ExistingOnly:     !fromKey,
 			HeadSHA:          pr.HeadSHA,
 			BaseSHA:          pr.BaseSHA,
 			IsDraft:          pr.IsDraft,
@@ -825,7 +884,7 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 		if headUpdated && s.durableActionEvents == nil && s.actionEvents != nil {
 			s.actionEvents.EmitActionEvent(headEvent)
 		}
-		if becameMerged && !created {
+		if becameMerged && !created && fromKey {
 			liveMerge = true
 		}
 		if becameMerged && (emitMerged || !created) && s.durableActionEvents == nil {
@@ -842,8 +901,8 @@ func (s *SyncService) processPullRequest(ctx context.Context, provider Provider,
 		}
 	}
 
-	if !pr.IsMerged && pr.State != "closed" && len(itemIDs) > 0 {
-		s.pollPRCommentTriggers(ctx, provider, owner, repo, pr, repoID, workspaceID, itemIDs)
+	if !pr.IsMerged && pr.State != "closed" && detected > 0 {
+		s.pollPRCommentTriggers(ctx, provider, owner, repo, pr, repoID, workspaceID, itemIDs[:detected])
 	}
 
 	if liveMerge || (newlyMerged && shouldRunSmartCommits(pr, lastSyncedAt, now)) {
@@ -1202,6 +1261,7 @@ func (s *SyncService) upsertItemSCMLink(ctx context.Context, itemID, repoID int,
 // the PR's head/base revisions and draft state so a later sync can detect a new
 // head (including a force push) or a draft becoming ready.
 type prLinkObservation struct {
+	ExistingOnly     bool
 	ItemID           int
 	RepoID           int
 	ExternalID       string
@@ -1241,6 +1301,8 @@ func (s *SyncService) upsertPullRequestSCMLink(
 		WHERE item_id = ? AND workspace_repository_id = ? AND link_type = ? AND external_id = ?
 	`, obs.ItemID, obs.RepoID, models.SCMLinkTypePullRequest, obs.ExternalID).Scan(&existingID, &previousState, &previousHeadSHA, &previousDraft)
 	switch {
+	case errors.Is(err, sql.ErrNoRows) && obs.ExistingOnly:
+		return false, false, false, nil
 	case errors.Is(err, sql.ErrNoRows):
 		created = true
 		becameMerged = obs.State == models.SCMLinkStateMerged
@@ -1561,9 +1623,6 @@ func (s *SyncService) updateLinkFromProvider(ctx context.Context, provider Provi
 			state = models.SCMLinkStateClosed
 		}
 
-		// A manually linked PR has no item key, so the repo sync loop never
-		// sees it. Track its head here too and emit a head-updated event when a
-		// new revision appears or a draft becomes ready.
 		var workspaceID, repoID int
 		var previousHeadSHA sql.NullString
 		var previousDraft sql.NullBool

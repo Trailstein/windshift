@@ -243,13 +243,19 @@ func (g *GiteaProvider) ListBranches(ctx context.Context, owner, repo string) ([
 
 // ListPullRequests lists pull requests for a repository
 func (g *GiteaProvider) ListPullRequests(ctx context.Context, owner, repo string, opts ListPROptions) ([]PullRequest, error) {
+	prs, _, err := g.ListPullRequestsPage(ctx, owner, repo, opts)
+	return prs, err
+}
+
+// ListPullRequestsPage reports whether Forgejo has another page even when it caps the response.
+func (g *GiteaProvider) ListPullRequestsPage(ctx context.Context, owner, repo string, opts ListPROptions) ([]PullRequest, PageInfo, error) {
 	page := opts.Page
 	if page == 0 {
 		page = 1
 	}
 	limit := opts.PerPage
-	if limit == 0 {
-		limit = 50
+	if limit <= 0 || limit > giteaMaxPageLimit {
+		limit = giteaMaxPageLimit
 	}
 
 	state := opts.State
@@ -278,15 +284,16 @@ func (g *GiteaProvider) ListPullRequests(ctx context.Context, owner, repo string
 	}
 
 	var giteaPRs []giteaPullRequest
-	if err := g.doJSON(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &giteaPRs); err != nil {
-		return nil, err
+	headers, err := g.doJSONWithHeaders(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &giteaPRs)
+	if err != nil {
+		return nil, PageInfo{}, err
 	}
 
 	prs := make([]PullRequest, len(giteaPRs))
 	for i, pr := range giteaPRs {
 		prs[i] = pr.toPullRequest()
 	}
-	return prs, nil
+	return prs, pageInfo(headers, page, len(prs), limit), nil
 }
 
 // GetPullRequest gets details about a specific pull request
