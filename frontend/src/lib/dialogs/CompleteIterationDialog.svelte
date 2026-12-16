@@ -2,6 +2,7 @@
   const dialogId = $props.id();
   import CheckCircle from '@lucide/svelte/icons/check-circle';
   import X from '@lucide/svelte/icons/x';
+  import AlertBox from '../components/AlertBox.svelte';
   import Button from '../components/Button.svelte';
   import Radio from '../components/Radio.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
@@ -12,6 +13,7 @@
   let {
     show = $bindable(false),
     iteration = null,
+    searchActive = false,
     incompleteItems = [],
     targetIterations = [],
     onconfirm = null,
@@ -27,7 +29,8 @@
     iteration ? (iteration._totalItems ?? 0) - incompleteItems.length : 0
   );
   let incompleteCount = $derived(incompleteItems.length);
-  let hasIncomplete = $derived(incompleteCount > 0);
+  const showMoveOptions = $derived(searchActive || incompleteCount > 0);
+  const confirmDisabled = $derived(showMoveOptions && moveTarget === 'iteration' && !selectedIterationId);
 
   const iterationPickerConfig = {
     primary: { text: (item) => item.name },
@@ -61,7 +64,7 @@
   }
 
   function doConfirm() {
-    if (hasIncomplete && moveTarget === 'iteration' && !selectedIterationId) return;
+    if (confirmDisabled) return;
 
     const result = moveTarget === 'backlog'
       ? { type: 'backlog' }
@@ -76,9 +79,6 @@
     show = false;
   }
 
-  let confirmDisabled = $derived(
-    hasIncomplete && moveTarget === 'iteration' && !selectedIterationId
-  );
 </script>
 
 <!-- shortcut-guard-exempt: Cmd+Enter is dispatched by the active overlay through onKeydown. -->
@@ -114,16 +114,24 @@
       </div>
 
       <!-- Body -->
-      <div class="px-6 py-4 space-y-4">
+      <div class="px-6 py-4 space-y-4" data-testid="iteration-completion">
         <p class="text-sm" style="color: var(--ds-text);">
           {t('iterations.completeIterationConfirm', { name: iteration?.name ?? '' })}
         </p>
 
-        {#if hasIncomplete}
+        {#if searchActive}
+          <AlertBox variant="warning" role="alert" message={t('iterations.completeSearchWarning')} />
+        {:else if incompleteCount > 0}
           <p class="text-sm" style="color: var(--ds-text-subtle);">
             {t('iterations.itemsDone', { count: doneCount })}, {t('iterations.itemsIncomplete', { count: incompleteCount })}
           </p>
+        {:else}
+          <p class="text-sm" style="color: var(--ds-text-success, var(--ds-text-subtle));">
+            {t('iterations.allItemsDone')}
+          </p>
+        {/if}
 
+        {#if showMoveOptions}
           <div class="space-y-3">
             <p class="text-sm" style="color: var(--ds-text);">
               {t('iterations.incompleteItemsAction')}
@@ -134,6 +142,7 @@
               <Radio
                 name="move-target"
                 value="backlog"
+                dataTestid="iteration-completion-backlog"
                 bind:groupValue={moveTarget}
                 class="accent-[var(--ds-interactive)]"
               />
@@ -147,6 +156,7 @@
               <Radio
                 name="move-target"
                 value="iteration"
+                dataTestid="iteration-completion-iteration"
                 bind:groupValue={moveTarget}
                 class="accent-[var(--ds-interactive)]"
               />
@@ -173,10 +183,6 @@
               </div>
             {/if}
           </div>
-        {:else}
-          <p class="text-sm" style="color: var(--ds-text-success, var(--ds-text-subtle));">
-            {t('iterations.allItemsDone')}
-          </p>
         {/if}
       </div>
 
@@ -184,6 +190,7 @@
       <div class="px-6 py-4 border-t flex justify-end gap-3" style="border-color: var(--ds-border);">
         <Button
           variant="default"
+          dataTestid="iteration-completion-cancel"
           onclick={cancel}
           size="small"
           keyboardHint="Esc"
@@ -193,6 +200,7 @@
 
         <Button
           variant="primary"
+          dataTestid="iteration-completion-confirm"
           onclick={doConfirm}
           size="small"
           disabled={confirmDisabled}

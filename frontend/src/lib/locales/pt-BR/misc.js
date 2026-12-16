@@ -324,6 +324,8 @@ export default {
     itemsDone: '{count} itens concluídos',
     itemsIncomplete: '{count} incompletos',
     allItemsDone: 'Todos os itens estão concluídos!',
+    completeSearchWarning:
+      'Você está vendo apenas os resultados da busca. Ao concluir esta iteração, todos os itens pendentes serão movidos, inclusive os que não aparecem nos resultados.',
     moveToBacklog: 'Mover para o backlog',
     moveToIteration: 'Mover para outra iteração',
     incompleteItemsAction: 'Itens incompletos:',

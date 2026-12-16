@@ -359,6 +359,8 @@ export default {
     itemsDone: '{count} items gedaan',
     itemsIncomplete: '{count} onvoltooid',
     allItemsDone: 'Alle items zijn gedaan!',
+    completeSearchWarning:
+      'Je ziet alleen de zoekresultaten. Als je deze iteratie afrondt, worden alle openstaande items verplaatst, ook de items buiten de zoekresultaten.',
     moveToBacklog: 'Naar backlog verplaatsen',
     moveToIteration: 'Naar een andere iteratie verplaatsen',
     incompleteItemsAction: 'Onvoltooide items:',

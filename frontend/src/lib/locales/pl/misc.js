@@ -369,6 +369,8 @@ export default {
     itemsDone: '{count} elementów ukończonych',
     itemsIncomplete: '{count} nieukończonych',
     allItemsDone: 'Wszystkie elementy są ukończone!',
+    completeSearchWarning:
+      'Widzisz tylko wyniki wyszukiwania. Zakończenie iteracji przeniesie wszystkie nieukończone elementy, również te spoza wyników wyszukiwania.',
     moveToBacklog: 'Przenieś do backlogu',
     moveToIteration: 'Przenieś do innej iteracji',
     incompleteItemsAction: 'Nieukończone elementy:',

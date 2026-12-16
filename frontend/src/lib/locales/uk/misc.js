@@ -369,6 +369,8 @@ export default {
     itemsDone: 'Виконано елементів: {count}',
     itemsIncomplete: 'незавершених: {count}',
     allItemsDone: 'Усі елементи виконано!',
+    completeSearchWarning:
+      'Ви бачите лише результати пошуку. Після завершення ітерації буде переміщено всі незавершені елементи, навіть ті, яких немає в результатах пошуку.',
     moveToBacklog: 'Перемістити в беклог',
     moveToIteration: 'Перемістити в іншу ітерацію',
     incompleteItemsAction: 'Незавершені елементи:',

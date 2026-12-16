@@ -1387,6 +1387,7 @@
 <!-- Complete Iteration Dialog -->
 <CompleteIterationDialog
   bind:show={completeIterationShow}
+  searchActive={search.active}
   iteration={iterationBeingCompleted}
   incompleteItems={iterationIncompleteItems}
   targetIterations={iterationCompleteTargets}

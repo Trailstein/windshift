@@ -347,6 +347,8 @@ export default {
     itemsDone: '{count} elementi completati',
     itemsIncomplete: '{count} incompleti',
     allItemsDone: 'Tutti gli elementi sono completati!',
+    completeSearchWarning:
+      'Vedi solo i risultati della ricerca. Al completamento di questa iterazione verranno spostati tutti gli elementi incompleti, anche quelli nascosti dalla ricerca.',
     moveToBacklog: 'Sposta nel backlog',
     moveToIteration: 'Sposta in un’altra iterazione',
     incompleteItemsAction: 'Elementi incompleti:',

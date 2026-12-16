@@ -342,6 +342,8 @@ export default {
     itemsDone: '{count} عنصر مكتمل',
     itemsIncomplete: '{count} غير مكتمل',
     allItemsDone: 'جميع العناصر مكتملة!',
+    completeSearchWarning:
+      'تظهر لك نتائج البحث فقط. سيؤدي إكمال هذا التكرار إلى نقل جميع العناصر غير المكتملة، بما فيها التي لا تظهر في نتائج البحث.',
     moveToBacklog: 'نقل إلى قائمة المهام المعلقة',
     moveToIteration: 'نقل إلى تكرار آخر',
     incompleteItemsAction: 'العناصر غير المكتملة:',

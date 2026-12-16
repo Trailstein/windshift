@@ -312,6 +312,7 @@ export default {
     "itemsDone": "{count} مورد انجام شد",
     "itemsIncomplete": "{count} ناقص است",
     "allItemsDone": "همه موارد انجام شده است!",
+    "completeSearchWarning": "فقط نتایج جستجو را می‌بینید. با تکمیل این تکرار، همه موارد ناتمام جابه‌جا می‌شوند، حتی مواردی که در نتایج جستجو نیستند.",
     "moveToBacklog": "انتقال به بک‌لاگ",
     "moveToIteration": "به تکرار دیگری بروید",
     "incompleteItemsAction": "موارد ناقص:"

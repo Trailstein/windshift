@@ -144,6 +144,7 @@
     {#if canComplete}
       <button
         type="button"
+        data-testid="backlog-complete-iteration-{iteration.id}"
         class="ml-2 px-2 py-0.5 text-xs rounded border transition-colors iteration-action-btn iteration-action-complete"
         onclick={(e) => { e.stopPropagation(); onCompleteIteration?.(iteration); }}
         title={t('iterations.completeIteration')}

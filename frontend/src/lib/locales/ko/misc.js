@@ -298,6 +298,7 @@ export default {
     "itemsDone": "작업 {count}개 완료",
     "itemsIncomplete": "미완료 {count}개",
     "allItemsDone": "모든 작업을 완료했습니다!",
+    "completeSearchWarning": "현재 검색 결과만 표시됩니다. 이 반복 주기를 완료하면 검색 결과에 없는 작업을 포함해 완료되지 않은 모든 작업이 이동합니다.",
     "moveToBacklog": "백로그로 이동",
     "moveToIteration": "다른 반복 주기로 이동",
     "incompleteItemsAction": "미완료 작업:"

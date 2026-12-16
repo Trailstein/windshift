@@ -234,6 +234,8 @@ export default {
     itemsDone: '{count} Vorgänge erledigt',
     itemsIncomplete: '{count} unvollständig',
     allItemsDone: 'Alle Vorgänge sind erledigt!',
+    completeSearchWarning:
+      'Sie sehen nur die Suchergebnisse. Beim Abschließen der Iteration werden alle offenen Vorgänge verschoben, auch die ausgeblendeten.',
     moveToBacklog: 'Ins Backlog verschieben',
     moveToIteration: 'In eine andere Iteration verschieben',
     incompleteItemsAction: 'Unvollständige Vorgänge:',

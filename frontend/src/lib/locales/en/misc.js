@@ -359,6 +359,8 @@ export default {
     itemsDone: '{count} items done',
     itemsIncomplete: '{count} incomplete',
     allItemsDone: 'All items are done!',
+    completeSearchWarning:
+      'You’re viewing search results. Completing this iteration moves all unfinished items, including those hidden by the search.',
     moveToBacklog: 'Move to backlog',
     moveToIteration: 'Move to another iteration',
     incompleteItemsAction: 'Incomplete items:',

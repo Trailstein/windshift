@@ -89,6 +89,8 @@ export default {
   },
 
   iterations: {
+    completeSearchWarning:
+      'Вы видите только результаты поиска. При завершении итерации будут перемещены все незавершённые элементы, даже если они не отображаются в результатах поиска.',
     title: 'Итерации', subtitle: 'Управление итерациями и выпусками', iteration: 'Итерация',
     iterations_one: '{count} итерация', iterations_few: '{count} итерации', iterations_many: '{count} итераций', iterations_other: '{count} итерации',
     createIteration: 'Создать итерацию', editIteration: 'Изменить итерацию', updateIteration: 'Обновить итерацию', deleteIteration: 'Удалить итерацию', startIteration: 'Начать итерацию', completeIteration: 'Завершить итерацию', start: 'Начать',

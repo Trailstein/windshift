@@ -334,6 +334,7 @@ export default {
     itemsDone: '{count} 项已完成',
     itemsIncomplete: '{count} 项未完成',
     allItemsDone: '所有事项已完成！',
+    completeSearchWarning: '当前仅显示搜索结果。完成此迭代将移动所有未完成的事项，包括搜索结果中未显示的事项。',
     moveToBacklog: '移至待办列表',
     moveToIteration: '移至其他迭代',
     incompleteItemsAction: '未完成事项：',
