@@ -1,6 +1,6 @@
-version: "3.8"
-
 ## Docker Compose Example for main:tag with Autobuild (for Dokploy & other platforms)
+# For a new deployment, use .env.example or set PROXY_TRUST_MODE=strict
+# and ADDITIONAL_PROXIES to your verified proxy IPs in the platform settings.
 services:
   windshift:
     image: ghcr.io/windshiftapp/windshift:main

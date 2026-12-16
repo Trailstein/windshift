@@ -42,7 +42,7 @@ func Load(frontend embed.FS, shutdownChan chan os.Signal) Config {
 		baseURL               = stringFlag("base-url", "BASE_URL", "", "Public URL for the server")
 		contextPath           = stringFlag("context-path", "WINDSHIFT_CONTEXT_PATH", "", "Public context path to serve Windshift under, e.g. /windshift")
 		additionalProxies     = stringFlag("additional-proxies", "ADDITIONAL_PROXIES", "", "Additional proxy IPs to trust")
-		proxyTrustMode        = stringFlag("proxy-trust-mode", "PROXY_TRUST_MODE", "", "How to trust forwarded headers: 'legacy' (default through 0.9.7) or 'strict' (trust only loopback and ADDITIONAL_PROXIES)")
+		proxyTrustMode        = stringFlag("proxy-trust-mode", "PROXY_TRUST_MODE", "", "How to trust forwarded headers: 'strict' (deployment templates; only loopback and ADDITIONAL_PROXIES) or 'legacy' (when unset; also trusts private and link-local peers)")
 		enableSSH             = boolFlag("ssh", "SSH_ENABLED", false, "Enable SSH TUI server")
 		enableMCP             = boolFlag("mcp", "MCP_ENABLED", false, "Enable MCP server at /mcp")
 		sshPort               = stringFlag("ssh-port", "SSH_PORT", "23234", "SSH server port")

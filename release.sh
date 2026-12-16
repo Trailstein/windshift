@@ -650,6 +650,12 @@ PORT=8080
 # 127.0.0.1 to require a same-host reverse proxy, or to a VPN/private address.
 # HOST=127.0.0.1
 
+# In proxy mode, trust forwarding headers only from loopback and verified
+# reverse proxies. List their source IPs as seen by Windshift, separated by
+# commas. Leave the list empty for direct connections or a loopback proxy.
+PROXY_TRUST_MODE=strict
+ADDITIONAL_PROXIES=
+
 # Database - Choose one:
 # SQLite (default)
 DB_PATH=windshift.db

@@ -88,7 +88,9 @@
           variant="success"
           message="Strict proxy trust is active. Only loopback and the listed proxies may supply forwarding headers; this reflects the peers observed since start."
         />
-      {:else}
+      {:else if data.status === 'vulnerable'}
+        <AlertBox variant="warning" message={data.summary} />
+      {:else if data.status === 'disabled'}
         <AlertBox variant="info" message="Proxy mode is disabled. Forwarding headers are never trusted, so a private-address client cannot spoof its IP." />
       {/if}
 
@@ -122,7 +124,9 @@
         <AlertBox variant="warning" message={invalidMessage} />
       {/if}
 
-      <div class="text-sm text-ds-text-subtle">{data.summary}</div>
+      {#if data.status !== 'vulnerable'}
+        <div class="text-sm text-ds-text-subtle">{data.summary}</div>
+      {/if}
       {#if data.hint}
         <div class="text-sm text-ds-text-subtle">{data.hint}</div>
       {/if}

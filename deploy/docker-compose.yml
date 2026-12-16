@@ -2,7 +2,7 @@
 #
 # Quick Start:
 #   1. Run ./init.sh to generate .env file with SSO_SECRET
-#   2. Edit .env and set DOMAIN to your hostname
+#   2. Set DOMAIN and your verified proxy IPs (ADDITIONAL_PROXIES) in .env
 #   3. Run: docker compose up -d
 #
 # For PostgreSQL: Uncomment the postgres service and related environment variables

@@ -34,7 +34,7 @@ type TrustPolicy struct {
 	// peer is always the client.
 	UseProxy bool
 	// Strict trusts only loopback and Additional. When false, every private,
-	// loopback, or link-local peer is trusted (the pre-0.9.8 legacy behavior).
+	// loopback, or link-local peer is trusted.
 	Strict bool
 	// Additional holds explicitly trusted proxy addresses. They are trusted in
 	// both modes. Only entries that parsed as a literal IP are present.

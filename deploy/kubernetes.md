@@ -82,7 +82,7 @@ ones that matter most on Kubernetes:
 | --- | --- |
 | `BASE_URL` | Public scheme + host. Must match how users reach Windshift, or cookies, links, and WebAuthn break. |
 | `USE_PROXY` | `true` behind an Ingress/reverse proxy. |
-| `PROXY_TRUST_MODE` | `strict` trusts only loopback and `ADDITIONAL_PROXIES`; `legacy` (the pre-0.9.8 default) also trusts every private address. The manifest sets `strict`. See [`proxy-trust.md`](proxy-trust.md). |
+| `PROXY_TRUST_MODE` | The manifest sets `strict`, which trusts only loopback and `ADDITIONAL_PROXIES`. Deployments without a mode retain `legacy`, which also trusts private and link-local addresses. See [`proxy-trust.md`](proxy-trust.md). |
 | `ADDITIONAL_PROXIES` | Comma-separated literal proxy addresses trusted to supply forwarding headers. No CIDR ranges. |
 | `SSO_SECRET` | Required. From the `windshift-secrets` Secret. |
 | `HOST` | Address the HTTP listener binds to. Unset binds every interface; `127.0.0.1` requires a same-host proxy. See [`bind-address.md`](bind-address.md). |

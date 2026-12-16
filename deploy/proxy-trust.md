@@ -38,8 +38,8 @@ reports the resolved policy and the peers this replica has seen.
 
 | Mode | Trusted peers | Status |
 | --- | --- | --- |
-| `legacy` (default through 0.9.7) | loopback, link-local, **and every private (RFC1918/ULA) address** | Existing behavior. A private-network client can choose its own resolved IP, and LAN users behind a proxy share one lockout bucket. |
-| `strict` (opt-in in 0.9.6, default from 0.9.8) | loopback and `ADDITIONAL_PROXIES` only | A private address that is not listed is the client; its forwarding headers are ignored. |
+| `strict` (new deployment templates) | loopback and `ADDITIONAL_PROXIES` only | A private address that is not listed is the client; its forwarding headers are ignored. |
+| `legacy` (unset or empty mode) | loopback, `ADDITIONAL_PROXIES`, link-local, **and every private (RFC1918/ULA) address** | A private-network client can choose its own resolved IP, and LAN users behind a proxy share one lockout bucket. |
 
 `USE_PROXY` must still be `true` for any forwarded header to be trusted. With
 proxy mode disabled, the socket peer is always the client.
@@ -48,9 +48,26 @@ The loopback exception is deliberate: a request from `127.0.0.1`/`::1` comes
 from a local process on the same host, which can already read the process
 memory and configuration, so it is treated as trusted in both modes.
 
-**0.9.8 will make `strict` the default.** Staying on `legacy` keeps the
-spoofing and shared-bucket behavior. Opt in early by setting
-`PROXY_TRUST_MODE=strict` and listing the proxies as described below.
+### New deployments and upgrades
+
+The Compose `.env.example`, Kubernetes manifest, Dokploy blueprint and release
+archive `config.example.env` set `PROXY_TRUST_MODE=strict`. For Compose, run
+`./init.sh` to create `.env`. If you write your own configuration, set the mode
+explicitly. List the verified source IPs of any non-loopback proxies in
+`ADDITIONAL_PROXIES` before serving traffic.
+
+**Upgrading with your existing configuration keeps your current trust mode.**
+Windshift and both Compose manifests fall back to `legacy` when the mode is
+missing or empty. `init.sh` preserves an existing `.env`. Copying a new
+template over your configuration can change the mode, so review it first.
+
+To switch from `legacy`, check **Admin → Diagnostics → Proxy trust → Peers
+sending forwarding headers**. Confirm each proxy address against your network
+configuration. Clients can send these headers too. Set `ADDITIONAL_PROXIES`
+and `PROXY_TRUST_MODE=strict` together, restart and [verify the setup](#verify-the-setup).
+If the resolved IP changes, `SESSION_IP_BINDING=log` records the change and
+updates the session. With `SESSION_IP_BINDING=strict`, affected users may need
+to sign in again.
 
 ## `ADDITIONAL_PROXIES`
 
@@ -313,7 +330,8 @@ address on the Diagnostics → Proxy trust tab before listing it.
 ## Verify the setup
 
 1. Open **Admin → Diagnostics → Proxy trust**.
-2. `Trust mode` is `Strict`, `Affected` is `No`, and `Status` is `protected`.
+2. `Trust mode` is `Strict`, `Affected` is `No`, and the strict trust success
+   message is visible (API status `protected`).
 3. The peers listed under **Unlisted proxies** are empty. If not, confirm each
    is really your reverse proxy, add it to `ADDITIONAL_PROXIES`, and restart.
    Do not add an address you cannot attribute to the proxy: a client can send

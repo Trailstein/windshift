@@ -126,9 +126,6 @@ func ResolveSecurityConfig(cfg Config) (*ResolvedSecurityConfig, error) {
 		r.Scheme = browserOriginScheme(cfg)
 	}
 
-	// 6. Resolve the proxy trust mode. Empty means legacy, the behavior every
-	// existing installation has had through 0.9.7. Strict is the opt-in that
-	// 0.9.8 will make the default.
 	switch strings.ToLower(strings.TrimSpace(cfg.ProxyTrustMode)) {
 	case "", config.ProxyTrustModeLegacy:
 		r.ProxyTrustMode = config.ProxyTrustModeLegacy
@@ -138,7 +135,7 @@ func ResolveSecurityConfig(cfg Config) (*ResolvedSecurityConfig, error) {
 	default:
 		r.addDiag(DiagError, "INVALID_PROXY_TRUST_MODE",
 			fmt.Sprintf("PROXY_TRUST_MODE %q is not recognized.", cfg.ProxyTrustMode),
-			"Use 'legacy' (current default) or 'strict' (trust only loopback and ADDITIONAL_PROXIES).")
+			"Use 'strict' (trust only loopback and ADDITIONAL_PROXIES) or 'legacy' (also trust private and link-local peers).")
 		return r, fmt.Errorf("invalid PROXY_TRUST_MODE %q: use 'legacy' or 'strict'", cfg.ProxyTrustMode)
 	}
 
@@ -205,7 +202,7 @@ func ResolveSecurityConfig(cfg Config) (*ResolvedSecurityConfig, error) {
 		} else {
 			r.addDiag(DiagWarn, "PROXY_TRUST_LEGACY",
 				"Legacy proxy trust is active: every private, loopback, and link-local peer is trusted to supply X-Forwarded-For, so a private-network client can choose its own resolved IP and LAN users behind a proxy share one lockout bucket.",
-				"Set PROXY_TRUST_MODE=strict and list the proxy addresses in ADDITIONAL_PROXIES. Strict becomes the default in 0.9.8; staying on legacy keeps the spoofing and shared-bucket behavior.")
+				"To opt in to strict trust, verify your proxy addresses in Admin → Diagnostics → Proxy trust, list them in ADDITIONAL_PROXIES and set PROXY_TRUST_MODE=strict.")
 		}
 	}
 

@@ -240,7 +240,7 @@ func (h *DiagnosticsHandler) ProxyTrust(r *http.Request) (ProxyTrustStatus, erro
 		status.Affected = true
 		status.Status = "vulnerable"
 		status.Summary = "Legacy proxy trust is active: every private, loopback, and link-local peer is trusted to supply X-Forwarded-For, so a private-network client can choose its own resolved IP and LAN users behind a proxy share one lockout bucket."
-		status.Hint = "Set PROXY_TRUST_MODE=strict and list the confirmed proxy addresses in ADDITIONAL_PROXIES. Only add addresses you have independently confirmed are proxies; a client can send forwarding headers too. The peers below preview what strict would stop trusting. Strict becomes the default in 0.9.8."
+		status.Hint = "Upgrades keep legacy trust unless you opt in. To switch, list your verified proxy addresses in ADDITIONAL_PROXIES, set PROXY_TRUST_MODE=strict and restart. Verify each address independently before adding it: clients can send forwarding headers too."
 	}
 
 	// Surface allowlist entries that did not parse. They are not trusted, so an

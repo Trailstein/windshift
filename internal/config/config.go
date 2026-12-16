@@ -29,11 +29,8 @@ type Config struct {
 	UseProxy          bool
 	UseProxyExplicit  bool
 	AdditionalProxies string
-	// ProxyTrustMode selects how forwarded headers (X-Forwarded-For,
-	// X-Forwarded-Proto, X-Real-IP) are trusted. ProxyTrustModeLegacy is the
-	// default through 0.9.7: every private, loopback, or link-local peer counts
-	// as a trusted proxy. ProxyTrustModeStrict trusts only loopback and the
-	// explicitly configured AdditionalProxies. 0.9.8 switches the default.
+	// ProxyTrustMode selects which peers may supply forwarding headers.
+	// New deployment templates set strict; omitted settings retain legacy trust.
 	ProxyTrustMode string
 	TLSCertPath    string
 	TLSKeyPath     string
@@ -109,7 +106,7 @@ type MemoryConfig struct {
 // Proxy trust modes accepted by PROXY_TRUST_MODE.
 const (
 	// ProxyTrustModeLegacy trusts any private/loopback/link-local peer as a
-	// proxy. Retained as the default for existing installations through 0.9.7.
+	// proxy. This is the fallback for installations without a configured mode.
 	ProxyTrustModeLegacy = "legacy"
 	// ProxyTrustModeStrict trusts only loopback and ADDITIONAL_PROXIES. An
 	// unlisted peer is treated as the client and its forwarding headers are
