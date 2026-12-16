@@ -402,28 +402,26 @@ type TimeWorklogDraft struct {
 }
 
 type Worklog struct {
-	ID                  int      `json:"id"`
-	ProjectID           int      `json:"project_id"`
-	CustomerID          int      `json:"customer_id"`       // Derived from the project; worklogs do not store a customer.
-	UserID              *int     `json:"user_id,omitempty"` // User who created the worklog
-	ItemID              *int     `json:"item_id,omitempty"` // Optional link to work item
-	Description         string   `json:"description"`
-	Date                int64    `json:"date"`       // Unix timestamp
-	StartTime           int64    `json:"start_time"` // Unix timestamp
-	EndTime             int64    `json:"end_time"`   // Unix timestamp
-	DurationMins        int      `json:"duration_minutes"`
-	CreatedAt           int64    `json:"created_at"` // Unix timestamp
-	UpdatedAt           int64    `json:"updated_at"` // Unix timestamp
-	CustomerName        string   `json:"customer_name,omitempty"`
-	CustomerBuiltinKey  string   `json:"customer_builtin_key,omitempty"`
-	ProjectName         string   `json:"project_name,omitempty"`
-	UserName            string   `json:"user_name,omitempty"`             // Name of user who created the worklog
-	ItemTitle           string   `json:"item_title,omitempty"`            // Title of linked work item
-	WorkspaceID         *int     `json:"workspace_id,omitempty"`          // Workspace ID of linked item
-	WorkspaceKey        string   `json:"workspace_key,omitempty"`         // Workspace key for navigation (e.g., "TEST")
-	WorkspaceItemNumber int      `json:"workspace_item_number,omitempty"` // Item number for display key (e.g., "TEST-123")
-	ProjectMaxHours     *float64 `json:"project_max_hours,omitempty"`     // Project budget limit for indicator
-	ProjectTotalHours   *float64 `json:"project_total_hours,omitempty"`   // Project total hours for indicator
+	ID                  int    `json:"id"`
+	ProjectID           int    `json:"project_id"`
+	CustomerID          int    `json:"customer_id"`       // Derived from the project; worklogs do not store a customer.
+	UserID              *int   `json:"user_id,omitempty"` // User who created the worklog
+	ItemID              *int   `json:"item_id,omitempty"` // Optional link to work item
+	Description         string `json:"description"`
+	Date                int64  `json:"date"`       // Unix timestamp
+	StartTime           int64  `json:"start_time"` // Unix timestamp
+	EndTime             int64  `json:"end_time"`   // Unix timestamp
+	DurationMins        int    `json:"duration_minutes"`
+	CreatedAt           int64  `json:"created_at"` // Unix timestamp
+	UpdatedAt           int64  `json:"updated_at"` // Unix timestamp
+	CustomerName        string `json:"customer_name,omitempty"`
+	CustomerBuiltinKey  string `json:"customer_builtin_key,omitempty"`
+	ProjectName         string `json:"project_name,omitempty"`
+	UserName            string `json:"user_name,omitempty"`             // Name of user who created the worklog
+	ItemTitle           string `json:"item_title,omitempty"`            // Title of linked work item
+	WorkspaceID         *int   `json:"workspace_id,omitempty"`          // Workspace ID of linked item
+	WorkspaceKey        string `json:"workspace_key,omitempty"`         // Workspace key for navigation (e.g., "TEST")
+	WorkspaceItemNumber int    `json:"workspace_item_number,omitempty"` // Item number for display key (e.g., "TEST-123")
 }
 
 // ActiveTimer represents a running timer

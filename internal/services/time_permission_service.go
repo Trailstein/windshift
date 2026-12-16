@@ -619,7 +619,6 @@ func (s *TimePermissionService) WorklogDetailFilter(scope ReaderScope) (reposito
 	filter := repository.WorklogDetailFilter{AccessibleProjectIDs: projects, ManagedProjectIDs: managed}
 	if scope.WorkspaceBound() {
 		filter.WorkspaceIDs = append([]int{}, scope.WorkspaceIDs...)
-		filter.OmitProjectBudget = true
 	}
 	if managed != nil {
 		filter.ViewerID = &scope.UserID
@@ -637,7 +636,6 @@ func (s *TimePermissionService) WorklogListFilter(scope ReaderScope) (repository
 	filter := repository.WorklogListFilter{UserID: scope.UserID, AccessibleProjectIDs: projects}
 	if scope.WorkspaceBound() {
 		filter.WorkspaceIDs = append([]int{}, scope.WorkspaceIDs...)
-		filter.OmitProjectBudget = true
 	}
 	return filter, nil
 }

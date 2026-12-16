@@ -122,10 +122,6 @@
     return timeEntryStore.formatDuration(minutes);
   }
 
-  function isProjectOverBudget(worklog) {
-    return timeEntryStore.isProjectOverBudget(worklog);
-  }
-
   async function applyFilters() {
     await timeEntryStore.applyFilters();
   }

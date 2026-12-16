@@ -69,8 +69,6 @@ type worklogDTO struct {
 	WorkspaceID         *int     `json:"workspace_id"`
 	WorkspaceKey        string   `json:"workspace_key"`
 	WorkspaceItemNumber int      `json:"workspace_item_number"`
-	ProjectMaxHours     *float64 `json:"project_max_hours"`
-	ProjectTotalHours   *float64 `json:"project_total_hours"`
 	Warnings            []string `json:"warnings,omitempty"`
 }
 
@@ -552,8 +550,7 @@ func worklogFromModel(worklog *models.Worklog, warnings []string) worklogDTO {
 		CustomerName: worklog.CustomerName, CustomerBuiltinKey: worklog.CustomerBuiltinKey,
 		ProjectName: worklog.ProjectName, UserName: worklog.UserName,
 		ItemTitle: worklog.ItemTitle, WorkspaceID: worklog.WorkspaceID, WorkspaceKey: worklog.WorkspaceKey,
-		WorkspaceItemNumber: worklog.WorkspaceItemNumber, ProjectMaxHours: worklog.ProjectMaxHours,
-		ProjectTotalHours: worklog.ProjectTotalHours, Warnings: warnings,
+		WorkspaceItemNumber: worklog.WorkspaceItemNumber, Warnings: warnings,
 	}
 }
 

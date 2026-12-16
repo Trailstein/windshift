@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -99,31 +98,20 @@ func NewTimeWorklogRepository(db database.Database) *TimeWorklogRepository {
 	return &TimeWorklogRepository{db: db}
 }
 
-// worklogDetailSelectColumns builds the joined worklog select. A
-// workspace-scoped reader omits the project settings and the project-wide hour
-// sum: both aggregate every workspace's bookings and are not authorized by a
-// workspace grant. The scanner already treats the columns as nullable.
-func worklogDetailSelectColumns(includeProjectBudget bool) string {
-	projectBudget := `p.settings,
-       (SELECT COALESCE(SUM(duration_minutes), 0) / 60.0 FROM time_worklogs WHERE project_id = w.project_id)`
-	if !includeProjectBudget {
-		projectBudget = `NULL,
-       NULL`
-	}
-	return `SELECT w.id, w.project_id, c.id, w.item_id, w.description, w.date, w.start_time,
+const worklogColumns = `w.id, w.project_id, c.id, w.item_id, w.description, w.date, w.start_time,
        w.end_time, w.duration_minutes, w.created_at, w.updated_at,
-       c.name, COALESCE(c.builtin_key, ''), p.name, i.title, ws.id, ws.key, i.workspace_item_number,
-       ` + projectBudget + `,
-       w.user_id, COALESCE(u.first_name || ' ' || u.last_name, '')
+       c.name, COALESCE(c.builtin_key, ''), p.name, i.title, ws.id, ws.key, i.workspace_item_number`
+
+const worklogFrom = `
 FROM time_worklogs w
 JOIN time_projects p ON w.project_id = p.id
 JOIN customer_organisations c ON p.customer_id = c.id
 LEFT JOIN items i ON w.item_id = i.id
-LEFT JOIN workspaces ws ON i.workspace_id = ws.id
-LEFT JOIN users u ON w.user_id = u.id`
-}
+LEFT JOIN workspaces ws ON i.workspace_id = ws.id`
 
-var worklogDetailSelect = worklogDetailSelectColumns(true)
+const worklogDetailSelect = `SELECT ` + worklogColumns + `,
+       w.user_id, COALESCE(u.first_name || ' ' || u.last_name, '')` + worklogFrom + `
+LEFT JOIN users u ON w.user_id = u.id`
 
 type worklogDetailScanner interface {
 	Scan(dest ...any) error
@@ -131,16 +119,14 @@ type worklogDetailScanner interface {
 
 func scanWorklogDetail(scanner worklogDetailScanner) (models.Worklog, error) {
 	var worklog models.Worklog
-	var itemTitle, workspaceKey, projectSettings, userName sql.NullString
+	var itemTitle, workspaceKey, userName sql.NullString
 	var workspaceID, workspaceItemNumber, userID sql.NullInt64
-	var projectTotalHours sql.NullFloat64
 
 	err := scanner.Scan(
 		&worklog.ID, &worklog.ProjectID, &worklog.CustomerID, &worklog.ItemID, &worklog.Description,
 		&worklog.Date, &worklog.StartTime, &worklog.EndTime, &worklog.DurationMins,
 		&worklog.CreatedAt, &worklog.UpdatedAt, &worklog.CustomerName, &worklog.CustomerBuiltinKey, &worklog.ProjectName, &itemTitle,
-		&workspaceID, &workspaceKey, &workspaceItemNumber, &projectSettings, &projectTotalHours,
-		&userID, &userName,
+		&workspaceID, &workspaceKey, &workspaceItemNumber, &userID, &userName,
 	)
 	if err != nil {
 		return models.Worklog{}, err
@@ -153,22 +139,11 @@ func scanWorklogDetail(scanner worklogDetailScanner) (models.Worklog, error) {
 	}
 	worklog.WorkspaceKey = workspaceKey.String
 	worklog.WorkspaceItemNumber = int(workspaceItemNumber.Int64)
-	if projectTotalHours.Valid {
-		worklog.ProjectTotalHours = &projectTotalHours.Float64
-	}
 	if userID.Valid {
 		id := int(userID.Int64)
 		worklog.UserID = &id
 	}
 	worklog.UserName = userName.String
-	if projectSettings.Valid && projectSettings.String != "" {
-		var settings map[string]any
-		if err := json.Unmarshal([]byte(projectSettings.String), &settings); err == nil {
-			if maxHours, ok := settings["max_hours"].(float64); ok && maxHours > 0 {
-				worklog.ProjectMaxHours = &maxHours
-			}
-		}
-	}
 	return worklog, nil
 }
 
@@ -191,11 +166,7 @@ type WorklogDetailFilter struct {
 	// workspaces. A non-nil empty slice matches nothing, so a workspace-bound
 	// caller with no visible workspaces sees no bookings. Unlinked bookings
 	// have no workspace and are excluded too.
-	WorkspaceIDs []int
-	// OmitProjectBudget leaves the project-wide settings and booked-hours sum
-	// out of the result. Workspace-scoped reads set it because that aggregate
-	// covers bookings outside the grant.
-	OmitProjectBudget   bool
+	WorkspaceIDs        []int
 	DateFromUnix        *int64
 	DateToExclusiveUnix *int64
 	ClipToDateRange     bool
@@ -288,7 +259,7 @@ func (r *TimeWorklogRepository) ListDetails(filter WorklogDetailFilter) ([]model
 		return []models.Worklog{}, nil
 	}
 	where, args := worklogDetailWhere(filter)
-	query := worklogDetailSelectColumns(!filter.OmitProjectBudget) + "\n" + where
+	query := worklogDetailSelect + "\n" + where
 	query += " ORDER BY w.start_time DESC, w.id DESC"
 	if filter.Limit > 0 {
 		query += " LIMIT ? OFFSET ?"
@@ -574,10 +545,7 @@ type WorklogListFilter struct {
 	AccessibleProjectIDs []int
 	// WorkspaceIDs restricts rows to bookings linked to items in those
 	// workspaces. A non-nil empty slice matches nothing.
-	WorkspaceIDs []int
-	// OmitProjectBudget leaves the project-wide settings and booked-hours sum
-	// out of the result for workspace-scoped reads.
-	OmitProjectBudget   bool
+	WorkspaceIDs        []int
 	DateFromUnix        *int64
 	DateToExclusiveUnix *int64
 	ProjectID           *int
@@ -586,29 +554,13 @@ type WorklogListFilter struct {
 }
 
 // ListForUser returns a page of the user's worklogs, newest first, with the
-// joined display fields (customer/project/item names, workspace reference,
-// project budget figures) populated. The second return value is the total
-// match count before pagination.
+// customer, project, item and workspace display fields populated. The second
+// return value is the total match count before pagination.
 func (r *TimeWorklogRepository) ListForUser(f WorklogListFilter) ([]models.Worklog, int, error) {
 	if f.AccessibleProjectIDs != nil && len(f.AccessibleProjectIDs) == 0 {
 		return []models.Worklog{}, 0, nil
 	}
-	projectBudget := `p.settings as project_settings,
-	       (SELECT COALESCE(SUM(duration_minutes), 0) / 60.0 FROM time_worklogs WHERE project_id = w.project_id) as project_total_hours`
-	if f.OmitProjectBudget {
-		projectBudget = `NULL as project_settings,
-	       NULL as project_total_hours`
-	}
-	query := `SELECT w.id, w.project_id, c.id, w.item_id, w.description, w.date, w.start_time,
-	       w.end_time, w.duration_minutes, w.created_at, w.updated_at,
-	       c.name, COALESCE(c.builtin_key, ''), p.name, i.title, ws.id, ws.key, i.workspace_item_number,
-	       ` + projectBudget + `
-	FROM time_worklogs w
-	JOIN time_projects p ON w.project_id = p.id
-	JOIN customer_organisations c ON p.customer_id = c.id
-	LEFT JOIN items i ON w.item_id = i.id
-	LEFT JOIN workspaces ws ON i.workspace_id = ws.id
-	WHERE w.user_id = ?`
+	query := worklogFrom + "\nWHERE w.user_id = ?"
 	qa := []any{f.UserID}
 
 	if f.DateFromUnix != nil {
@@ -642,14 +594,12 @@ func (r *TimeWorklogRepository) ListForUser(f WorklogListFilter) ([]models.Workl
 			}
 		}
 	}
-	query += " ORDER BY w.start_time DESC, w.id DESC"
-
 	var total int
-	if err := r.db.QueryRow("SELECT COUNT(*) FROM ("+query+") AS filtered_worklogs", qa...).Scan(&total); err != nil {
+	if err := r.db.QueryRow("SELECT COUNT(*)"+query, qa...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count worklogs: %w", err)
 	}
 
-	query += " LIMIT ? OFFSET ?"
+	query = "SELECT " + worklogColumns + query + " ORDER BY w.start_time DESC, w.id DESC LIMIT ? OFFSET ?"
 	qa = append(qa, f.Limit, f.Offset)
 
 	rows, err := r.db.Query(query, qa...)
@@ -661,14 +611,13 @@ func (r *TimeWorklogRepository) ListForUser(f WorklogListFilter) ([]models.Workl
 	out := make([]models.Worklog, 0)
 	for rows.Next() {
 		var wl models.Worklog
-		var itemTitle, workspaceKey, projectSettings sql.NullString
+		var itemTitle, workspaceKey sql.NullString
 		var workspaceID, workspaceItemNumber sql.NullInt64
-		var projectTotalHours sql.NullFloat64
 		if err := rows.Scan(&wl.ID, &wl.ProjectID, &wl.CustomerID, &wl.ItemID, &wl.Description,
 			&wl.Date, &wl.StartTime, &wl.EndTime, &wl.DurationMins,
 			&wl.CreatedAt, &wl.UpdatedAt, &wl.CustomerName, &wl.CustomerBuiltinKey, &wl.ProjectName, &itemTitle,
-			&workspaceID, &workspaceKey, &workspaceItemNumber, &projectSettings, &projectTotalHours); err != nil {
-			continue
+			&workspaceID, &workspaceKey, &workspaceItemNumber); err != nil {
+			return nil, 0, fmt.Errorf("scan user worklog: %w", err)
 		}
 		wl.ItemTitle = itemTitle.String
 		if workspaceID.Valid {
@@ -677,17 +626,6 @@ func (r *TimeWorklogRepository) ListForUser(f WorklogListFilter) ([]models.Workl
 		}
 		wl.WorkspaceKey = workspaceKey.String
 		wl.WorkspaceItemNumber = int(workspaceItemNumber.Int64)
-		if projectTotalHours.Valid {
-			wl.ProjectTotalHours = &projectTotalHours.Float64
-		}
-		if projectSettings.Valid && projectSettings.String != "" {
-			var settings map[string]any
-			if err := json.Unmarshal([]byte(projectSettings.String), &settings); err == nil {
-				if maxHours, ok := settings["max_hours"].(float64); ok && maxHours > 0 {
-					wl.ProjectMaxHours = &maxHours
-				}
-			}
-		}
 		out = append(out, wl)
 	}
 	if err := rows.Err(); err != nil {

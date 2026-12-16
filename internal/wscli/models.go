@@ -1091,25 +1091,23 @@ type TimeProject struct {
 
 // TimeWorklog is the canonical v2 worklog payload.
 type TimeWorklog struct {
-	ID                  int      `json:"id"`
-	ProjectID           int      `json:"project_id"`
-	CustomerID          int      `json:"customer_id"`
-	ItemID              *int     `json:"item_id,omitempty"`
-	Description         string   `json:"description"`
-	Date                int64    `json:"date"`
-	StartTime           int64    `json:"start_time"`
-	EndTime             int64    `json:"end_time"`
-	DurationMinutes     int      `json:"duration_minutes"`
-	CreatedAt           int64    `json:"created_at"`
-	UpdatedAt           int64    `json:"updated_at"`
-	CustomerName        string   `json:"customer_name,omitempty"`
-	ProjectName         string   `json:"project_name,omitempty"`
-	ItemTitle           string   `json:"item_title,omitempty"`
-	WorkspaceID         *int     `json:"workspace_id,omitempty"`
-	WorkspaceKey        string   `json:"workspace_key,omitempty"`
-	WorkspaceItemNumber int      `json:"workspace_item_number,omitempty"`
-	ProjectMaxHours     *float64 `json:"project_max_hours,omitempty"`
-	ProjectTotalHours   *float64 `json:"project_total_hours,omitempty"`
+	ID                  int    `json:"id"`
+	ProjectID           int    `json:"project_id"`
+	CustomerID          int    `json:"customer_id"`
+	ItemID              *int   `json:"item_id,omitempty"`
+	Description         string `json:"description"`
+	Date                int64  `json:"date"`
+	StartTime           int64  `json:"start_time"`
+	EndTime             int64  `json:"end_time"`
+	DurationMinutes     int    `json:"duration_minutes"`
+	CreatedAt           int64  `json:"created_at"`
+	UpdatedAt           int64  `json:"updated_at"`
+	CustomerName        string `json:"customer_name,omitempty"`
+	ProjectName         string `json:"project_name,omitempty"`
+	ItemTitle           string `json:"item_title,omitempty"`
+	WorkspaceID         *int   `json:"workspace_id,omitempty"`
+	WorkspaceKey        string `json:"workspace_key,omitempty"`
+	WorkspaceItemNumber int    `json:"workspace_item_number,omitempty"`
 }
 
 // TimeWorklogCreateRequest is the canonical v2 create-worklog request body.

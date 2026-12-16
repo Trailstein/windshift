@@ -578,7 +578,6 @@ func worklogPage(env *Env, filter repository.WorklogDetailFilter, dates reportDa
 	})
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		row.ProjectMaxHours, row.ProjectTotalHours = nil, nil
 		periodMinutes := bookedMinutes(row.StartTime, row.EndTime, row.DurationMins, filter)
 		out = append(out, map[string]any{"worklog": row, "booked_minutes_in_range": periodMinutes, "url": worklogURL(row.ID)})
 	}

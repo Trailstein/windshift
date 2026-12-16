@@ -259,11 +259,6 @@ class TimeEntryStore {
     return `${hours}h ${mins}m`;
   }
 
-  isProjectOverBudget(worklog) {
-    if (!worklog.project_max_hours || worklog.project_max_hours <= 0) return false;
-    return (worklog.project_total_hours || 0) > worklog.project_max_hours;
-  }
-
   // === Full Reset ===
 
   reset() {

@@ -26539,19 +26539,9 @@
                   "description": "The project id value.",
                   "type": "integer"
                 },
-                "project_max_hours": {
-                  "description": "The project max hours value.",
-                  "nullable": true,
-                  "type": "number"
-                },
                 "project_name": {
                   "description": "The project name value.",
                   "type": "string"
-                },
-                "project_total_hours": {
-                  "description": "The project total hours value.",
-                  "nullable": true,
-                  "type": "number"
                 },
                 "start_time": {
                   "description": "The start time value.",
@@ -34074,19 +34064,9 @@
                   "description": "The project id value.",
                   "type": "integer"
                 },
-                "project_max_hours": {
-                  "description": "The project max hours value.",
-                  "nullable": true,
-                  "type": "number"
-                },
                 "project_name": {
                   "description": "The project name value.",
                   "type": "string"
-                },
-                "project_total_hours": {
-                  "description": "The project total hours value.",
-                  "nullable": true,
-                  "type": "number"
                 },
                 "start_time": {
                   "description": "The start time value.",
@@ -34861,19 +34841,9 @@
                   "description": "The project id value.",
                   "type": "integer"
                 },
-                "project_max_hours": {
-                  "description": "The project max hours value.",
-                  "nullable": true,
-                  "type": "number"
-                },
                 "project_name": {
                   "description": "The project name value.",
                   "type": "string"
-                },
-                "project_total_hours": {
-                  "description": "The project total hours value.",
-                  "nullable": true,
-                  "type": "number"
                 },
                 "start_time": {
                   "description": "The start time value.",
@@ -35000,19 +34970,9 @@
                 "description": "The project id value.",
                 "type": "integer"
               },
-              "project_max_hours": {
-                "description": "The project max hours value.",
-                "nullable": true,
-                "type": "number"
-              },
               "project_name": {
                 "description": "The project name value.",
                 "type": "string"
-              },
-              "project_total_hours": {
-                "description": "The project total hours value.",
-                "nullable": true,
-                "type": "number"
               },
               "start_time": {
                 "description": "The start time value.",
@@ -65878,19 +65838,9 @@
                 "description": "The project id value.",
                 "type": "integer"
               },
-              "project_max_hours": {
-                "description": "The project max hours value.",
-                "nullable": true,
-                "type": "number"
-              },
               "project_name": {
                 "description": "The project name value.",
                 "type": "string"
-              },
-              "project_total_hours": {
-                "description": "The project total hours value.",
-                "nullable": true,
-                "type": "number"
               },
               "start_time": {
                 "description": "The start time value.",
@@ -96998,19 +96948,9 @@
                 "description": "The project id value.",
                 "type": "integer"
               },
-              "project_max_hours": {
-                "description": "The project max hours value.",
-                "nullable": true,
-                "type": "number"
-              },
               "project_name": {
                 "description": "The project name value.",
                 "type": "string"
-              },
-              "project_total_hours": {
-                "description": "The project total hours value.",
-                "nullable": true,
-                "type": "number"
               },
               "start_time": {
                 "description": "The start time value.",
@@ -97184,19 +97124,9 @@
                 "description": "The project id value.",
                 "type": "integer"
               },
-              "project_max_hours": {
-                "description": "The project max hours value.",
-                "nullable": true,
-                "type": "number"
-              },
               "project_name": {
                 "description": "The project name value.",
                 "type": "string"
-              },
-              "project_total_hours": {
-                "description": "The project total hours value.",
-                "nullable": true,
-                "type": "number"
               },
               "start_time": {
                 "description": "The start time value.",

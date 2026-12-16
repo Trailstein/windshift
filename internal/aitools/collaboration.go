@@ -36,9 +36,7 @@ func (a worklogRef) read(env *Env) (*models.Worklog, error) {
 }
 
 func worklogView(env *Env, log models.Worklog) models.Worklog {
-	result := services.RedactInaccessibleWorklogItems([]models.Worklog{log}, func(id int) (bool, error) { return env.HasWorkspaceAccess(id), nil })[0]
-	result.ProjectMaxHours, result.ProjectTotalHours = nil, nil
-	return result
+	return services.RedactInaccessibleWorklogItems([]models.Worklog{log}, func(id int) (bool, error) { return env.HasWorkspaceAccess(id), nil })[0]
 }
 
 func worklogURL(id int) string {

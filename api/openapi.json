@@ -3052,14 +3052,8 @@
           "project_id": {
             "type": "integer"
           },
-          "project_max_hours": {
-            "type": "number"
-          },
           "project_name": {
             "type": "string"
-          },
-          "project_total_hours": {
-            "type": "number"
           },
           "start_time": {
             "type": "integer"
