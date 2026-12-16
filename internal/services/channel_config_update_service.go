@@ -437,6 +437,9 @@ func (s *ChannelConfigUpdateService) prepareWebhookEnable(config *models.Channel
 	if config.WebhookAutoTrigger && !admin {
 		return channelConfigForbidden("system administrator permission is required to enable automatic webhooks")
 	}
+	if err := validateWebhookConfig(config); err != nil {
+		return channelConfigInvalid(err.Error())
+	}
 	if strings.TrimSpace(config.WebhookURL) == "" {
 		return channelConfigInvalid("A webhook URL is required before enabling this channel")
 	}
@@ -564,6 +567,9 @@ func (s *ChannelConfigUpdateService) validate(ctx context.Context, actorID int, 
 		}
 		if err := validateWebhookConfig(config); err != nil {
 			return channelConfigInvalid(err.Error())
+		}
+		if _, present := incoming["webhook_collection_ids"]; present {
+			return channelConfigInvalid("webhook_collection_ids is not supported")
 		}
 	}
 	if channel.Type == "portal" {

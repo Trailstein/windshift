@@ -81,7 +81,6 @@
     headers: [],
     scope_type: 'all',
     workspace_ids: [],
-    collection_ids: [],
     auto_trigger: false,
     subscribed_events: [],
     enabled: false
@@ -194,13 +193,13 @@
           ? Object.entries(config.webhook_headers).map(([key, value]) => ({ key, value }))
           : [];
 
+        const scope = config.webhook_scope_type ?? '';
         webhookFormData = {
           url: config.webhook_url || '',
           secret: '',
           headers: headersArray.length > 0 ? headersArray : [],
-          scope_type: config.webhook_scope_type === 'workspaces' ? 'workspaces' : 'all',
-          workspace_ids: config.webhook_workspace_ids || [],
-          collection_ids: config.webhook_collection_ids || [],
+          scope_type: scope === '' || scope === 'all' ? 'all' : 'workspaces',
+          workspace_ids: scope === 'workspaces' ? config.webhook_workspace_ids ?? [] : [],
           auto_trigger: config.webhook_auto_trigger || false,
           subscribed_events: Array.isArray(config.webhook_subscribed_events)
             ? config.webhook_subscribed_events.filter(event => supportedWebhookEventIDs.has(event))

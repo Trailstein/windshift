@@ -192,33 +192,12 @@ func (h *WebhookHandler) GetWebhooksForItem(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 
-		// Check if webhook can be triggered for this item (scope matching).
-		// Collection scope returns false here for the same reason
-		// WebhookSender.matchesScope returns false: the QL evaluator isn't
-		// wired yet, and "trust the UI to filter on the right items" was
-		// the prior heuristic — which let any item be claimed as
-		// triggerable.
-		canTrigger := false
-		switch config.WebhookScopeType {
-		case "all", "":
-			canTrigger = true
-		case "workspaces":
-			for _, wsID := range config.WebhookWorkspaceIDs {
-				if wsID == itemWorkspaceID {
-					canTrigger = true
-					break
-				}
-			}
-		case "collections":
-			canTrigger = false
-		}
-
 		webhooks = append(webhooks, WebhookInfo{
 			ID:          c.ID,
 			Name:        c.Name,
 			ScopeType:   config.WebhookScopeType,
 			AutoTrigger: config.WebhookAutoTrigger,
-			CanTrigger:  canTrigger,
+			CanTrigger:  webhook.MatchesScope(config.WebhookScopeType, config.WebhookWorkspaceIDs, itemWorkspaceID),
 		})
 	}
 

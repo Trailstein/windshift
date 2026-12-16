@@ -10,10 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -340,9 +340,8 @@ type WebhookConfig struct {
 	URL              string
 	Secret           string
 	Headers          map[string]string
-	ScopeType        string // "all", "workspaces", "collections"
+	ScopeType        string
 	WorkspaceIDs     []int
-	CollectionIDs    []int
 	AutoTrigger      bool
 	SubscribedEvents []string
 	// Plugin webhook fields
@@ -392,12 +391,7 @@ func (w *WebhookSender) GetMatchingWebhooks(ctx context.Context, event string, i
 	candidates := index.byEvent[event]
 	matching := make([]WebhookConfig, 0, len(candidates))
 	for _, webhook := range candidates {
-		config := models.ChannelConfig{
-			WebhookScopeType:     webhook.ScopeType,
-			WebhookWorkspaceIDs:  webhook.WorkspaceIDs,
-			WebhookCollectionIDs: webhook.CollectionIDs,
-		}
-		if w.matchesScope(ctx, &config, item) {
+		if MatchesScope(webhook.ScopeType, webhook.WorkspaceIDs, item.WorkspaceID) {
 			matching = append(matching, webhook)
 		}
 	}
@@ -484,7 +478,6 @@ func (w *WebhookSender) subscriptionIndex(ctx context.Context) (*subscriptionInd
 			Headers:          config.WebhookHeaders,
 			ScopeType:        config.WebhookScopeType,
 			WorkspaceIDs:     config.WebhookWorkspaceIDs,
-			CollectionIDs:    config.WebhookCollectionIDs,
 			AutoTrigger:      config.WebhookAutoTrigger,
 			SubscribedEvents: config.WebhookSubscribedEvents,
 			PluginHandler:    config.WebhookPluginHandler,
@@ -514,33 +507,16 @@ func (w *WebhookSender) subscriptionIndex(ctx context.Context) (*subscriptionInd
 	return index, nil
 }
 
-// Collection scope never matches until a QL evaluator is wired, preventing unintended delivery.
-// TODO(channel-bughunt #11): wire collection QL evaluation and restore.
-func (w *WebhookSender) matchesScope(ctx context.Context, config *models.ChannelConfig, item *models.Item) bool {
-	_ = ctx
-	switch config.WebhookScopeType {
+// MatchesScope reports whether a webhook can deliver items from workspaceID.
+func MatchesScope(scope string, workspaceIDs []int, workspaceID int) bool {
+	switch scope {
 	case "all", "":
 		return true
 	case "workspaces":
-		return w.contains(config.WebhookWorkspaceIDs, item.WorkspaceID)
-	case "collections":
-		slog.Warn("webhook collection scope is not yet evaluated; treating as no-match",
-			"item_id", item.ID,
-			"collection_ids", config.WebhookCollectionIDs,
-		)
+		return slices.Contains(workspaceIDs, workspaceID)
+	default:
 		return false
 	}
-	return false
-}
-
-// contains checks if a slice contains a value
-func (w *WebhookSender) contains(slice []int, value int) bool {
-	for _, v := range slice {
-		if v == value {
-			return true
-		}
-	}
-	return false
 }
 
 // ValidateWebhookURL checks that a webhook URL is safe to call (not targeting internal networks).
@@ -874,8 +850,7 @@ func (w *WebhookSender) TriggerManually(ctx context.Context, webhookID, itemID i
 		return fmt.Errorf("item not found: %w", err)
 	}
 
-	// Check scope matching
-	if !w.matchesScope(ctx, &config, item) {
+	if !MatchesScope(config.WebhookScopeType, config.WebhookWorkspaceIDs, item.WorkspaceID) {
 		return fmt.Errorf("item does not match webhook scope")
 	}
 

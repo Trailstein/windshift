@@ -4932,6 +4932,16 @@ END $$;
 			CREATE INDEX IF NOT EXISTS idx_time_worklogs_project_start ON time_worklogs(project_id, start_time DESC, id DESC);
 		`,
 	},
+	{
+		Version:       "20261216_remove_webhook_collection_scope",
+		Name:          "Retire collection-scoped webhooks without widening delivery",
+		CheckSQLite:   webhookCollectionScopeCheck,
+		CheckPostgres: webhookCollectionScopeCheck,
+		SQLite:        "removeWebhookCollectionScope:v1",
+		Postgres:      "removeWebhookCollectionScope:v1",
+		ApplySQLite:   removeWebhookCollectionScope,
+		ApplyPostgres: removeWebhookCollectionScope,
+	},
 }
 
 // Overrides containing only obsolete IDs inherit defaults. Adding "tests"

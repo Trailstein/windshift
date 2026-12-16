@@ -110,9 +110,8 @@ type ChannelConfig struct {
 	WebhookURL              string            `json:"webhook_url,omitempty"`
 	WebhookSecret           string            `json:"webhook_secret,omitempty"`
 	WebhookHeaders          map[string]string `json:"webhook_headers,omitempty"`
-	WebhookScopeType        string            `json:"webhook_scope_type,omitempty"`        // "all", "workspaces", "collections"
+	WebhookScopeType        string            `json:"webhook_scope_type,omitempty"`        // "all" or "workspaces"
 	WebhookWorkspaceIDs     []int             `json:"webhook_workspace_ids,omitempty"`     // Workspace IDs when scope is "workspaces"
-	WebhookCollectionIDs    []int             `json:"webhook_collection_ids,omitempty"`    // Collection IDs when scope is "collections"
 	WebhookAutoTrigger      bool              `json:"webhook_auto_trigger,omitempty"`      // Enable automatic event triggers
 	WebhookSubscribedEvents []string          `json:"webhook_subscribed_events,omitempty"` // Events to trigger on (e.g., "item.created")
 	WebhookPluginHandler    string            `json:"webhook_plugin_handler,omitempty"`    // Plugin handler function name (for plugin webhooks)

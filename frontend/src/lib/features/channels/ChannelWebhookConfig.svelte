@@ -22,7 +22,6 @@
       headers: [],
       scope_type: 'all',
       workspace_ids: [],
-      collection_ids: [],
       auto_trigger: false,
       subscribed_events: [],
       enabled: false
@@ -41,7 +40,6 @@
     formData.headers;
     formData.scope_type;
     formData.workspace_ids;
-    formData.collection_ids;
     formData.auto_trigger;
     formData.subscribed_events;
     if (webhookTestResult && !webhookTestResult.loading) {
