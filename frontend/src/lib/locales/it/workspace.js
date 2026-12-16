@@ -1380,6 +1380,8 @@ export default {
   },
 
   issueSync: {
+    repositoryFixed:
+      'Per sincronizzare un altro repository, rimuovi questa configurazione e creane una nuova. Gli elementi esistenti rimarranno in questo spazio di lavoro.',
     title: 'Sincronizzazione issue GitHub',
     subtitle: 'Sincronizza le issue GitHub in questo workspace come elementi',
     noConfig: 'La sincronizzazione delle issue non è configurata per questo workspace.',

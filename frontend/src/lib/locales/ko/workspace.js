@@ -824,6 +824,7 @@ export default {
     "enabledDescription": "활성화하면 GitHub 이슈를 이 워크스페이스로 주기적으로 동기화합니다.",
     "repository": "저장소",
     "repositoryDescription": "이슈를 동기화할 연결된 저장소를 선택하세요.",
+    "repositoryFixed": "다른 저장소를 동기화하려면 이 설정을 삭제하고 새로 만드세요. 기존 항목은 이 워크스페이스에 유지됩니다.",
     "selectRepository": "저장소 선택",
     "statusMapping": "상태 매핑",
     "statusMappingDescription": "GitHub 이슈 상태를 Windshift 상태에 매핑합니다.",

@@ -1327,6 +1327,7 @@ export default {
     "enabledDescription": "وقتی فعال باشد، GitHub مسائل به صورت دوره‌ای در این فضای کاری همگام‌سازی می‌شوند.",
     "repository": "مخزن",
     "repositoryDescription": "یک مخزن پیوندی را برای همگام‌سازی مسائل از آن انتخاب کنید.",
+    "repositoryFixed": "برای همگام‌سازی مخزنی دیگر، این پیکربندی را حذف کنید و پیکربندی جدیدی بسازید. موارد موجود در این فضای کاری باقی می‌مانند.",
     "selectRepository": "یک مخزن انتخاب کنید",
     "statusMapping": "نگاشت وضعیت",
     "statusMappingDescription": "وضعیت GitHub را به وضعیت Windshift نگاشت کنید.",

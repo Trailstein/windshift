@@ -786,6 +786,8 @@ export default {
     darkLogoFallback: 'Wird im dunklen Modus angezeigt. Fällt auf das Logo des hellen Modus zurück, wenn leer.',
   },
   issueSync: {
+    repositoryFixed:
+      'Um ein anderes Repository zu synchronisieren, entfernen Sie diese Konfiguration und erstellen Sie eine neue. Bestehende Elemente bleiben in diesem Arbeitsbereich.',
     'syncMode': 'Synchronisierungsmodus',
     'syncModeWebhook': 'Webhook + Polling',
     'syncModePolling': 'Nur Polling',

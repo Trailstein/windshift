@@ -696,6 +696,8 @@ export default {
     darkLogoFallback: 'Exibido no modo escuro. Usa o logo do modo claro quando vazio.',
   },
   issueSync: {
+    repositoryFixed:
+      'Para sincronizar outro repositório, remova esta configuração e crie uma nova. Os itens existentes permanecerão neste espaço de trabalho.',
     title: 'Sincronização de Issues do GitHub',
     subtitle: 'Sincronizar Issues do GitHub neste workspace como itens',
     noConfig: 'A sincronização de issues não está configurada para este workspace.',

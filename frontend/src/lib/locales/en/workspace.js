@@ -1439,6 +1439,8 @@ export default {
       'When enabled, remote issues are imported and then kept in sync by webhooks and periodic polling.',
     repository: 'Repository',
     repositoryDescription: 'Select a linked repository to sync issues from.',
+    repositoryFixed:
+      'To sync a different repository, remove this configuration and create a new one. Existing items stay in this workspace.',
     selectRepository: 'Select a repository',
     statusMapping: 'Status Mapping',
     statusMappingDescription: 'Map remote issue states to Windshift statuses.',

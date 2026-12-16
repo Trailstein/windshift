@@ -37,6 +37,9 @@
   let syncing = $state(false);
   let config = $state(null);
   let linkedRepos = $state([]);
+  let selectedRepoId = $state(0);
+  const repositoryId = $derived(config?.workspace_repository_id ?? selectedRepoId);
+  const activeRepository = $derived(linkedRepos.find(repo => repo.id === repositoryId));
   let statuses = $state([]);
   let itemTypes = $state([]);
   let priorities = $state([]);
@@ -47,7 +50,6 @@
 
   // Form state
   let formData = $state({
-    workspace_repository_id: 0,
     sync_enabled: false,
     status_mapping: { open: null, closed: null },
     reverse_status_mapping: {},
@@ -107,7 +109,6 @@
 
   function populateForm(cfg) {
     formData = {
-      workspace_repository_id: cfg.workspace_repository_id,
       sync_enabled: cfg.sync_enabled,
       status_mapping: safeJSON(cfg.status_mapping, { open: null, closed: null }),
       reverse_status_mapping: safeJSON(cfg.reverse_status_mapping, {}),
@@ -140,7 +141,7 @@
     saving = true;
     try {
       const payload = {
-        workspace_repository_id: formData.workspace_repository_id,
+        workspace_repository_id: repositoryId,
         sync_enabled: formData.sync_enabled,
         status_mapping: JSON.stringify({
           open: formData.status_mapping.open ?? undefined,
@@ -177,8 +178,8 @@
     try {
       await issueSync.deleteConfig(workspaceId);
       config = null;
+      selectedRepoId = 0;
       formData = {
-        workspace_repository_id: 0,
         sync_enabled: false,
         status_mapping: { open: null, closed: null },
         reverse_status_mapping: {},
@@ -254,7 +255,7 @@
   let statusError = $state('');
   let statusRetry = $state(0);
   const canSave = $derived(
-    formData.workspace_repository_id && !loadingStatuses && !statusError &&
+    activeRepository && !loadingStatuses && !statusError &&
     (!formData.sync_enabled || (formData.default_item_type_id &&
       formData.status_mapping.open && formData.status_mapping.closed))
   );
@@ -292,9 +293,17 @@
     statuses.map(s => ({ value: String(s.id), label: objectDisplayName(s, 'status') }))
   );
 
-  const repoOptions = $derived(
-    linkedRepos.map(r => ({ value: String(r.id), label: r.repository_name }))
-  );
+  const repoOptions = $derived.by(() => {
+    if (config) {
+      const label = activeRepository?.repository_name ??
+        `${config.repository_name} (${t('common.inactive')})`;
+      return [{ value: String(repositoryId), label }];
+    }
+    return [
+      { value: '0', label: t('issueSync.selectRepository') },
+      ...linkedRepos.map(repo => ({ value: String(repo.id), label: repo.repository_name })),
+    ];
+  });
 
   const priorityOptions = $derived(
     priorities.map(p => ({ value: String(p.id), label: objectDisplayName(p, 'priority') }))
@@ -304,7 +313,7 @@
 
 {#if loading}
   <StateDisplay type="loading" />
-{:else if linkedRepos.length === 0}
+{:else if !config && linkedRepos.length === 0}
   <AlertBox type="info">
     <p>{t('issueSync.noLinkedRepos')}</p>
   </AlertBox>
@@ -318,16 +327,15 @@
     <!-- Repository Selection -->
     <Card rounded="lg" padding="spacious">
       <Label>{t('issueSync.repository')}</Label>
-      <p class="text-xs mb-2" style="color: var(--ds-text-subtle);">{t('issueSync.repositoryDescription')}</p>
+      <p class="text-xs mb-2" style="color: var(--ds-text-subtle);">
+        {config ? t('issueSync.repositoryFixed') : t('issueSync.repositoryDescription')}
+      </p>
       <NativeSelect
         dataTestid="issue-sync-repository"
-        disabled={!!config}
-        value={String(formData.workspace_repository_id)}
-        onchange={(value) => formData.workspace_repository_id = Number(value)}
-        options={[
-          { value: '0', label: t('issueSync.selectRepository') },
-          ...repoOptions.map((opt) => ({ value: String(opt.value), label: opt.label }))
-        ]}
+        disabled={!!config || saving}
+        value={String(repositoryId)}
+        onchange={(value) => selectedRepoId = Number(value)}
+        options={repoOptions}
         size="medium"
       />
     </Card>
@@ -547,7 +555,7 @@
           <Label>{t('issueSync.comments')}</Label>
           <p class="text-xs" style="color: var(--ds-text-subtle);">{t('issueSync.commentsDescription')}</p>
         </div>
-        <Toggle bind:checked={formData.sync_comments} />
+        <Toggle dataTestid="issue-sync-comments" bind:checked={formData.sync_comments} />
       </div>
     </Card>
 
@@ -557,6 +565,8 @@
         <div class="flex items-center justify-between mb-3">
           <Label>{t('issueSync.syncStatus')}</Label>
           <Button
+            dataTestid="issue-sync-trigger"
+            disabled={!activeRepository}
             size="sm"
             variant="secondary"
             onclick={triggerSync}
@@ -631,7 +641,7 @@
     <div class="flex items-center justify-between">
       <div>
         {#if config}
-          <Button variant="danger" size="sm" onclick={deleteConfig}>
+          <Button dataTestid="issue-sync-delete" variant="danger" size="sm" onclick={deleteConfig}>
             <Trash2 class="w-4 h-4 mr-1" />
             {t('issueSync.deleteConfig')}
           </Button>

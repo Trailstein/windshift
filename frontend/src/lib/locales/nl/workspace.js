@@ -1428,6 +1428,8 @@ export default {
   },
 
   issueSync: {
+    repositoryFixed:
+      'Verwijder deze configuratie en maak een nieuwe aan om een andere repository te synchroniseren. Bestaande items blijven in deze werkruimte.',
     'syncMode': 'Synchronisatiemodus',
     'syncModeWebhook': 'Webhook + periodieke controle',
     'syncModePolling': 'Alleen polling',

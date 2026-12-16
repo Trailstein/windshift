@@ -1460,6 +1460,8 @@ export default {
   },
 
   issueSync: {
+    repositoryFixed:
+      'Aby synchronizować inne repozytorium, usuń tę konfigurację i utwórz nową. Istniejące elementy pozostaną w tym obszarze roboczym.',
     'syncMode': 'Tryb synchronizacji',
     'syncModeWebhook': 'Webhook + odpytywanie',
     'syncModePolling': 'Tylko odpytywanie',

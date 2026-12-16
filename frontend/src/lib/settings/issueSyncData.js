@@ -1,12 +1,13 @@
 import { issueSync, workspaceSCM } from '../api/scm.js';
-/** Load every linked repository in a workspace through one enriched list. */
+
 export async function loadIssueSyncLinkedRepositories(workspaceId) {
   const connections = await workspaceSCM.getConnectionsOverview(workspaceId, {
     includeRepositories: true,
   });
-  return (Array.isArray(connections) ? connections : []).flatMap((connection) =>
-    Array.isArray(connection?.repositories) ? connection.repositories : []
-  );
+  return (Array.isArray(connections) ? connections : []).flatMap((connection) => {
+    if (connection?.enabled === false || !Array.isArray(connection?.repositories)) return [];
+    return connection.repositories.filter((repository) => repository.is_active !== false);
+  });
 }
 
 /** Load Issue Sync setup data concurrently while reusing workspace references. */

@@ -997,6 +997,8 @@ export default {
   },
 
   issueSync: {
+    repositoryFixed:
+      'Pour synchroniser un autre dépôt, supprimez cette configuration et créez-en une nouvelle. Les éléments existants restent dans cet espace de travail.',
     'syncMode': 'Mode de synchronisation',
     'syncModeWebhook': 'Webhook + interrogation',
     'syncModePolling': 'Interrogation uniquement',

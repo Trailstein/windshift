@@ -771,6 +771,7 @@ export default {
   },
 
   issueSync: {
+    repositoryFixed: '如需同步其他仓库，请移除此配置并新建配置。现有工作项将保留在此工作区中。',
     'syncMode': '同步模式',
     'syncModeWebhook': 'Webhook + 轮询',
     'syncModePolling': '仅轮询',
