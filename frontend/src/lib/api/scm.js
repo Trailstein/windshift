@@ -209,7 +209,8 @@ export const issueSync = {
 
   getStatus: (workspaceId) => fetchAPI(`/workspaces/${workspaceId}/issue-sync/status`),
 
-  getItems: (workspaceId) => fetchAPI(`/workspaces/${workspaceId}/issue-sync/items`),
+  getItems: (workspaceId, page = 1, pageSize = 25) =>
+    fetchAPI(`/workspaces/${workspaceId}/issue-sync/items?page=${page}&page_size=${pageSize}`),
 
   getGitHubLabels: (workspaceId, repositoryId) =>
     fetchAPI(`/workspaces/${workspaceId}/issue-sync/github-labels?repository_id=${repositoryId}`),

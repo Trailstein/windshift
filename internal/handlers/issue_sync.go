@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -391,29 +392,49 @@ func (h *IssueSyncHandler) GetSyncStatus(w http.ResponseWriter, r *http.Request)
 	respondJSONOK(w, response)
 }
 
-// GetSyncedItems returns the list of synced items with GitHub links.
+// GetSyncedItems keeps the array response and reports the total in X-Total-Count.
 func (h *IssueSyncHandler) GetSyncedItems(w http.ResponseWriter, r *http.Request) {
 	_, workspaceID, ok := h.requireAuthWorkspaceID(w, r)
 	if !ok {
 		return
 	}
 
+	page, size := 1, 25
+	query := r.URL.Query()
+	if raw := query.Get("page_size"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > scm.MaxSyncedItemsPageSize {
+			respondBadRequest(w, r, "page_size must be between 1 and 100")
+			return
+		}
+		size = n
+	}
+	if raw := query.Get("page"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n-1 > math.MaxInt/size {
+			respondBadRequest(w, r, "invalid page")
+			return
+		}
+		page = n
+	}
 	config, err := h.issueSyncService.GetSyncConfigForWorkspace(r.Context(), workspaceID)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
 	}
 	if config == nil {
+		w.Header().Set("X-Total-Count", "0")
 		respondJSONOK(w, []any{})
 		return
 	}
 
-	items, err := h.issueSyncService.GetSyncedItems(r.Context(), config.ID)
+	items, err := h.issueSyncService.GetSyncedItems(r.Context(), config, size, (page-1)*size)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
 	}
 
+	w.Header().Set("X-Total-Count", strconv.Itoa(config.SyncedItemCount))
 	respondJSONOK(w, items)
 }
 

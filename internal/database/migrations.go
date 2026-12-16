@@ -4942,6 +4942,14 @@ END $$;
 		ApplySQLite:   removeWebhookCollectionScope,
 		ApplyPostgres: removeWebhookCollectionScope,
 	},
+	{
+		Version:       "20261216_issue_sync_pending_backfill_index",
+		Name:          "Index only issue links awaiting comment backfill",
+		CheckSQLite:   sqliteIndexCheck("idx_issue_sync_items_pending_backfill"),
+		CheckPostgres: pgIndexCheck("idx_issue_sync_items_pending_backfill"),
+		SQLite:        "CREATE INDEX IF NOT EXISTS idx_issue_sync_items_pending_backfill ON issue_sync_items(issue_sync_config_id) WHERE comment_backfill_pending",
+		Postgres:      "CREATE INDEX IF NOT EXISTS idx_issue_sync_items_pending_backfill ON issue_sync_items(issue_sync_config_id) WHERE comment_backfill_pending",
+	},
 }
 
 // Overrides containing only obsolete IDs inherit defaults. Adding "tests"

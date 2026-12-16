@@ -6,6 +6,7 @@
   import { workspaces } from '../api/workspaces.js';
   import Button from '../components/Button.svelte';
   import Card from '../components/Card.svelte';
+  import Pagination from '../components/Pagination.svelte';
   import Toggle from '../components/Toggle.svelte';
   import Label from '../components/Label.svelte';
   import NativeSelect from '../components/NativeSelect.svelte';
@@ -46,6 +47,9 @@
   let users = $state([]);
   let milestones = $state([]);
   let syncedItems = $state([]);
+  const itemsPerPage = 25;
+  let itemsPage = $state(1);
+  let itemsRequest = 0;
   let syncStatus = $state(null);
 
   // Form state
@@ -93,15 +97,24 @@
     }
   }
 
+  async function loadItems(page) {
+    const request = ++itemsRequest;
+    try {
+      const items = await issueSync.getItems(workspaceId, page, itemsPerPage);
+      if (request !== itemsRequest) return;
+      syncedItems = items;
+      itemsPage = page;
+    } catch (error) {
+      if (request === itemsRequest) errorToast(error.message || String(error));
+    }
+  }
+
   async function loadSyncDetails() {
     if (!config) return;
+    const current = config;
     try {
-      const [statusRes, itemsRes] = await Promise.all([
-        issueSync.getStatus(workspaceId),
-        issueSync.getItems(workspaceId),
-      ]);
-      syncStatus = statusRes;
-      syncedItems = itemsRes || [];
+      const [status] = await Promise.all([issueSync.getStatus(workspaceId), loadItems(1)]);
+      if (config === current) syncStatus = status;
     } catch (error) {
       console.error('Failed to load sync details:', error);
     }
@@ -193,6 +206,8 @@
         sync_comments: false,
       };
       syncedItems = [];
+      itemsRequest++;
+      itemsPage = 1;
       syncStatus = null;
       successToast(t('issueSync.deleted'));
     } catch (error) {
@@ -605,7 +620,7 @@
           </div>
           <div class="flex justify-between">
             <span style="color: var(--ds-text-subtle);">{t('issueSync.syncedItems')}</span>
-            <span style="color: var(--ds-text);">{syncStatus?.synced_item_count || 0}</span>
+            <span class="text-ds-text" data-testid="issue-sync-item-count">{syncStatus?.synced_item_count || 0}</span>
           </div>
         </div>
 
@@ -616,22 +631,34 @@
         {/if}
 
         <!-- Synced Items List -->
-        {#if syncedItems.length > 0}
+        {#if syncedItems.length > 0 || itemsPage > 1}
           <div class="mt-4 border-t pt-3" style="border-color: var(--ds-border);">
-            <div class="max-h-60 overflow-y-auto space-y-1">
-              {#each syncedItems as item}
-                <div class="flex items-center justify-between py-1 text-sm">
-                  <span style="color: var(--ds-text);">
-                    <span style="color: var(--ds-text-subtle);">{item.workspace_key}-{item.workspace_item_number}</span>
-                    {item.item_title}
-                  </span>
-                  <a href={safeHref(item.github_issue_url)} target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 text-xs hover:underline" style="color: var(--ds-link);">
-                    #{item.github_issue_number}
-                    <ExternalLink class="w-3 h-3" />
-                  </a>
-                </div>
-              {/each}
-            </div>
+            {#key itemsPage}
+              <div class="max-h-60 overflow-y-auto space-y-1">
+                {#each syncedItems as item}
+                  <div data-testid="issue-sync-item" class="flex items-center justify-between py-1 text-sm">
+                    <span class="text-ds-text">
+                      <span class="text-ds-text-subtle">{item.workspace_key}-{item.workspace_item_number}</span>
+                      {item.item_title}
+                    </span>
+                    <a href={safeHref(item.github_issue_url)} target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 text-xs hover:underline" style="color: var(--ds-link);">
+                      #{item.github_issue_number}
+                      <ExternalLink class="w-3 h-3" />
+                    </a>
+                  </div>
+                {/each}
+              </div>
+            {/key}
+            {#if syncStatus?.synced_item_count > itemsPerPage}
+              <Pagination
+                compact
+                currentPage={itemsPage}
+                totalItems={syncStatus.synced_item_count}
+                maxItems={syncStatus.synced_item_count}
+                {itemsPerPage}
+                onpageChange={({ detail }) => loadItems(detail.page)}
+              />
+            {/if}
           </div>
         {/if}
       </Card>

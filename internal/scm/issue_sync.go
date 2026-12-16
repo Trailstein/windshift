@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -238,17 +239,15 @@ func (s *IssueSyncService) syncConfig(ctx context.Context, provider IssueProvide
 			return runStarted, fmt.Errorf("list issues page %d: %w", page, err)
 		}
 
+		issues = latestInPage(issues, func(i Issue) (int, time.Time) { return i.Number, i.UpdatedAt })
 		for i := range issues {
-			if err := ctx.Err(); err != nil {
-				return runStarted, fmt.Errorf("sync interrupted: %w", err)
-			}
 			if eligible != nil && issueMatchesFilter(config, &issues[i]) {
 				eligible[issues[i].Number] = true
 			}
-			if err := s.syncIssue(ctx, provider, config, owner, repo, &issues[i], false, deferComments, deferBackfill); err != nil {
-				slog.Error("sync issue", "config_id", config.ID, "issue_number", issues[i].Number, "error", err)
-				issueErrs = append(issueErrs, fmt.Errorf("issue #%d: %w", issues[i].Number, err))
-			}
+		}
+		issueErrs = append(issueErrs, s.syncIssuePage(ctx, provider, config, owner, repo, issues, deferComments, deferBackfill)...)
+		if err := ctx.Err(); err != nil {
+			return runStarted, fmt.Errorf("sync interrupted: %w", err)
 		}
 
 		if !hasNext {
@@ -422,6 +421,63 @@ func issueMatchesFilter(config *models.IssueSyncConfig, issue *Issue) bool {
 	return true
 }
 
+// All rows in a page share a tracking snapshot. Reconcile each identity once,
+// keeping the latest revision in its original position even if rows repeat.
+func latestInPage[T any, K comparable](rows []T, identity func(T) (K, time.Time)) []T {
+	positions := make(map[K]int, len(rows))
+	unique := make([]T, 0, len(rows))
+	for _, row := range rows {
+		key, updated := identity(row)
+		if pos, seen := positions[key]; seen {
+			if _, previous := identity(unique[pos]); updated.After(previous) {
+				unique[pos] = row
+			}
+			continue
+		}
+		positions[key] = len(unique)
+		unique = append(unique, row)
+	}
+	return unique
+}
+
+// syncIssuePage takes the same locks as webhook deliveries before reading the
+// page's mappings. Providers requiring inline HTTP calls keep per-issue locks.
+func (s *IssueSyncService) syncIssuePage(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, owner, repo string, issues []Issue, skipComments, backfillPending bool) []error {
+	var tracked map[int]trackedSyncItem
+	if !config.SyncComments || skipComments {
+		numbers := make([]int, len(issues))
+		for i := range issues {
+			numbers[i] = issues[i].Number
+		}
+		unlock := s.lockIssues(config.ID, numbers)
+		defer unlock()
+		var err error
+		tracked, err = s.trackedSyncItems(ctx, config.ID, numbers)
+		if err != nil {
+			return []error{err}
+		}
+	}
+
+	var failures []error
+	for i := range issues {
+		if ctx.Err() != nil {
+			break
+		}
+		issue := &issues[i]
+		var err error
+		if tracked == nil {
+			err = s.syncIssue(ctx, provider, config, owner, repo, issue, false, false, backfillPending)
+		} else {
+			err = s.reconcileIssue(ctx, provider, config, owner, repo, issue, tracked[issue.Number], false, skipComments, backfillPending)
+		}
+		if err != nil {
+			slog.Error("sync issue", "config_id", config.ID, "issue_number", issue.Number, "error", err)
+			failures = append(failures, fmt.Errorf("issue #%d: %w", issue.Number, err))
+		}
+	}
+	return failures
+}
+
 // syncIssue syncs a single remote issue to a Windshift item. force ignores the
 // per-item updated_at equality check so webhook- and comment-driven runs still
 // reconcile the issue's discussion. skipComments leaves the comment thread to a
@@ -434,17 +490,16 @@ func (s *IssueSyncService) syncIssue(ctx context.Context, provider IssueProvider
 	unlock := s.lockIssue(config.ID, issue.Number)
 	defer unlock()
 
-	var syncItemID int
-	var itemID int
-	var lastGHUpdated sql.NullTime
-	var syncLock bool
+	tracked, err := s.trackedSyncItems(ctx, config.ID, []int{issue.Number})
+	if err != nil {
+		return err
+	}
+	return s.reconcileIssue(ctx, provider, config, owner, repo, issue, tracked[issue.Number], force, skipComments, backfillPending)
+}
 
-	err := s.db.QueryRowContext(ctx,
-		"SELECT id, item_id, last_github_updated_at, sync_lock FROM issue_sync_items WHERE issue_sync_config_id = ? AND github_issue_number = ?",
-		config.ID, issue.Number,
-	).Scan(&syncItemID, &itemID, &lastGHUpdated, &syncLock)
-
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *IssueSyncService) reconcileIssue(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, owner, repo string, issue *Issue, tracked trackedSyncItem, force, skipComments, backfillPending bool) error {
+	syncItemID, itemID := tracked.syncItemID, tracked.itemID
+	if syncItemID == 0 {
 		if err := s.createItemFromIssueWithBackfill(ctx, config, issue, backfillPending); err != nil {
 			return err
 		}
@@ -463,11 +518,8 @@ func (s *IssueSyncService) syncIssue(ctx context.Context, provider IssueProvider
 		}
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("lookup sync item: %w", err)
-	}
-
-	if syncLock {
+	lastGHUpdated := tracked.lastUpdated
+	if tracked.syncLock {
 		now := time.Now()
 		if err := requireSyncWrite(s.db.ExecWriteContext(ctx,
 			"UPDATE issue_sync_items SET sync_lock = ?, last_github_updated_at = ?, last_synced_at = ?, updated_at = ? WHERE id = ?",
@@ -726,11 +778,15 @@ func (s *IssueSyncService) syncComments(ctx context.Context, provider IssueProvi
 	defer func() { _ = tx.Rollback() }()
 
 	commentSvc := services.NewCommentService(s.db)
-	commentsChanged, writeErrs := reconcileComments(ctx, tx, commentSvc, provider, syncItemID, itemID, comments)
+	batch := make([]syncComment, 0, len(comments))
+	for _, comment := range comments {
+		batch = append(batch, syncComment{syncItemID, itemID, comment})
+	}
+	changed, writeErrs := reconcileComments(ctx, tx, commentSvc, provider, batch)
 	if len(writeErrs) > 0 {
 		return fmt.Errorf("sync comments for #%d: %w", issueNumber, errors.Join(writeErrs...))
 	}
-	if commentsChanged {
+	if changed[itemID] {
 		if err := repository.NewItemRepository(s.db).TouchActivity(tx, itemID, time.Now()); err != nil {
 			return fmt.Errorf("bump item activity for synced comments: %w", err)
 		}
@@ -741,39 +797,83 @@ func (s *IssueSyncService) syncComments(ctx context.Context, provider IssueProvi
 
 	// Live-update publish (WI-483): provider-sourced comments committed; refresh
 	// the item's comment list for anyone viewing it.
-	if commentsChanged {
+	if changed[itemID] {
 		services.PublishItemChange(itemID)
 	}
 	return nil
 }
 
-// reconcileComments writes a fetched comment batch for one synced issue inside
-// tx and reports whether any comment was inserted or updated. Failures are
-// returned without partial success so the caller's checkpoint stays behind
-// retryable work; replays are idempotent on the remote comment id and
-// updated_at.
-func reconcileComments(ctx context.Context, tx database.Tx, commentSvc *services.CommentService, provider Provider, syncItemID, itemID int, comments []IssueComment) (bool, []error) {
+type syncComment struct {
+	syncItemID, itemID int
+	remote             IssueComment
+}
+
+type commentKey struct {
+	syncItemID int
+	remoteID   int64
+}
+
+type trackedComment struct {
+	id        int
+	commentID sql.NullInt64
+	updated   sql.NullTime
+}
+
+func trackedComments(ctx context.Context, tx database.Tx, batch []syncComment) (map[commentKey]trackedComment, error) {
+	args := make([]any, 0, len(batch)*2)
+	for _, c := range batch {
+		args = append(args, c.syncItemID, c.remote.ID)
+	}
+	values := strings.TrimSuffix(strings.Repeat("(CAST(? AS INTEGER),CAST(? AS BIGINT)),", len(batch)), ",")
+	rows, err := tx.QueryContext(ctx, `WITH requested(item, remote) AS (VALUES `+values+`)
+		SELECT c.issue_sync_item_id, c.github_comment_id, c.id, c.comment_id, c.github_updated_at
+		FROM issue_sync_comments c JOIN requested r ON c.issue_sync_item_id = r.item AND c.github_comment_id = r.remote`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	tracked := make(map[commentKey]trackedComment, len(batch))
+	for rows.Next() {
+		var key commentKey
+		var c trackedComment
+		if err := rows.Scan(&key.syncItemID, &key.remoteID, &c.id, &c.commentID, &c.updated); err != nil {
+			return nil, err
+		}
+		tracked[key] = c
+	}
+	return tracked, rows.Err()
+}
+
+// reconcileComments uses the newest revision of each remote comment in a page.
+// A targeted thread can exceed one page, so its lookups are chunked too.
+func reconcileComments(ctx context.Context, tx database.Tx, commentSvc *services.CommentService, provider Provider, comments []syncComment) (map[int]bool, []error) {
+	changed := make(map[int]bool)
+	for batch := range slices.Chunk(comments, 100) {
+		unique := latestInPage(batch, func(c syncComment) (commentKey, time.Time) {
+			return commentKey{c.syncItemID, c.remote.ID}, c.remote.UpdatedAt
+		})
+		tracked, err := trackedComments(ctx, tx, unique)
+		if err != nil {
+			return nil, []error{fmt.Errorf("lookup synced comments: %w", err)}
+		}
+		if errs := writeSyncComments(ctx, tx, commentSvc, provider, unique, tracked, changed); len(errs) > 0 {
+			return nil, errs
+		}
+	}
+	return changed, nil
+}
+
+func writeSyncComments(ctx context.Context, tx database.Tx, commentSvc *services.CommentService, provider Provider, comments []syncComment, tracked map[commentKey]trackedComment, changed map[int]bool) []error {
 	remoteName := providerDisplayName(provider)
-	// All comment-table writes go through CommentService (the single
-	// comment-write chokepoint); the tx-aware variants keep the comment and its
-	// sync-tracking row atomic. Callers publish once after commit.
-	changed := false
 	var writeErrs []error
-	for _, remoteComment := range comments {
+	for _, c := range comments {
+		syncItemID, itemID, remoteComment := c.syncItemID, c.itemID, c.remote
 		if strings.Contains(remoteComment.Body, "commented in Windshift:") && strings.HasPrefix(remoteComment.Body, "**") {
 			continue
 		}
 
-		var trackingID int
-		var existingCommentID sql.NullInt64
-		var lastRemoteUpdated sql.NullTime
-
-		err := tx.QueryRowContext(ctx,
-			"SELECT id, comment_id, github_updated_at FROM issue_sync_comments WHERE issue_sync_item_id = ? AND github_comment_id = ?",
-			syncItemID, remoteComment.ID,
-		).Scan(&trackingID, &existingCommentID, &lastRemoteUpdated)
-
-		if errors.Is(err, sql.ErrNoRows) {
+		link, exists := tracked[commentKey{syncItemID, remoteComment.ID}]
+		if !exists {
 			body := fmt.Sprintf("**@%s** commented on %s:\n\n%s", remoteComment.User.Username, remoteName, remoteComment.Body)
 			now := time.Now()
 
@@ -791,18 +891,14 @@ func reconcileComments(ctx context.Context, tx database.Tx, commentSvc *services
 				continue
 			}
 
-			changed = true
-			continue
-		}
-		if err != nil {
-			writeErrs = append(writeErrs, fmt.Errorf("lookup synced comment %d: %w", remoteComment.ID, err))
+			changed[itemID] = true
 			continue
 		}
 
-		if !existingCommentID.Valid {
+		if !link.commentID.Valid {
 			continue // Windshift comment was deleted, skip
 		}
-		if lastRemoteUpdated.Valid && !remoteComment.UpdatedAt.After(lastRemoteUpdated.Time) {
+		if link.updated.Valid && !remoteComment.UpdatedAt.After(link.updated.Time) {
 			continue // No changes
 		}
 
@@ -815,7 +911,7 @@ func reconcileComments(ctx context.Context, tx database.Tx, commentSvc *services
 			`UPDATE issue_sync_comments SET github_updated_at = ?, updated_at = ?
 			 WHERE id = ? AND (github_updated_at IS NULL OR github_updated_at < ?)
 			 AND NOT EXISTS (SELECT 1 FROM issue_comment_outbox q WHERE q.comment_id = issue_sync_comments.comment_id)`,
-			remoteComment.UpdatedAt, now, trackingID, remoteComment.UpdatedAt)
+			remoteComment.UpdatedAt, now, link.id, remoteComment.UpdatedAt)
 		if claimErr != nil {
 			writeErrs = append(writeErrs, fmt.Errorf("claim updated comment %d: %w", remoteComment.ID, claimErr))
 			continue
@@ -828,13 +924,13 @@ func reconcileComments(ctx context.Context, tx database.Tx, commentSvc *services
 		if claimed == 0 {
 			continue
 		}
-		if updateErr := commentSvc.UpdateContentInTx(ctx, tx, int(existingCommentID.Int64), body, now); updateErr != nil {
+		if updateErr := commentSvc.UpdateContentInTx(ctx, tx, int(link.commentID.Int64), body, now); updateErr != nil {
 			writeErrs = append(writeErrs, fmt.Errorf("update synced comment %d: %w", remoteComment.ID, updateErr))
 			continue
 		}
-		changed = true
+		changed[itemID] = true
 	}
-	return changed, writeErrs
+	return writeErrs
 }
 
 // backfillPendingIssueComments reads the full thread for every mapping that
@@ -844,8 +940,8 @@ func reconcileComments(ctx context.Context, tx database.Tx, commentSvc *services
 // run that created the mapping.
 func (s *IssueSyncService) backfillPendingIssueComments(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, owner, repo string, eligible map[int]bool) error {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT github_issue_number, id, item_id FROM issue_sync_items WHERE issue_sync_config_id = ? AND comment_backfill_pending = ?",
-		config.ID, true)
+		"SELECT github_issue_number, id, item_id FROM issue_sync_items WHERE issue_sync_config_id = ? AND comment_backfill_pending",
+		config.ID)
 	if err != nil {
 		return fmt.Errorf("list pending comment backfills: %w", err)
 	}
@@ -990,23 +1086,20 @@ func (s *IssueSyncService) syncRepoCommentPage(ctx context.Context, provider Iss
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	commentSvc := services.NewCommentService(s.db)
-	changedItemIDs := make([]int, 0, len(eligibleNumbers))
-	var writeErrs []error
+	batch := make([]syncComment, 0, len(rows))
 	for _, number := range eligibleNumbers {
-		trackedItem := tracked[number]
-		changed, errs := reconcileComments(ctx, tx, commentSvc, provider, trackedItem.syncItemID, trackedItem.itemID, byIssue[number])
-		writeErrs = append(writeErrs, errs...)
-		if changed {
-			changedItemIDs = append(changedItemIDs, trackedItem.itemID)
+		item := tracked[number]
+		for _, comment := range byIssue[number] {
+			batch = append(batch, syncComment{item.syncItemID, item.itemID, comment})
 		}
 	}
+	changedItemIDs, writeErrs := reconcileComments(ctx, tx, services.NewCommentService(s.db), provider, batch)
 	if len(writeErrs) > 0 {
 		return fmt.Errorf("write repository comments: %w", errors.Join(writeErrs...))
 	}
 
 	now := time.Now()
-	for _, itemID := range changedItemIDs {
+	for itemID := range changedItemIDs {
 		if err := repository.NewItemRepository(s.db).TouchActivity(tx, itemID, now); err != nil {
 			return fmt.Errorf("bump item activity for synced comments: %w", err)
 		}
@@ -1014,7 +1107,7 @@ func (s *IssueSyncService) syncRepoCommentPage(ctx context.Context, provider Iss
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit repository comment tx: %w", err)
 	}
-	for _, itemID := range changedItemIDs {
+	for itemID := range changedItemIDs {
 		services.PublishItemChange(itemID)
 	}
 	return nil
@@ -1047,9 +1140,9 @@ func (s *IssueSyncService) issueEligible(ctx context.Context, provider IssueProv
 	return ok, nil
 }
 
-// lockIssues serializes comment writes with the targeted webhook path for every
+// lockIssues serializes page writes with the targeted webhook path for every
 // issue on a page. Locks are taken in stripe order so concurrent pages cannot
-// deadlock; the caller releases them after the page transaction commits.
+// deadlock.
 func (s *IssueSyncService) lockIssues(configID int, numbers []int) func() {
 	indices := make([]int, 0, len(numbers))
 	seen := make(map[int]struct{}, len(numbers))
@@ -1076,8 +1169,10 @@ func (s *IssueSyncService) lockIssues(configID int, numbers []int) func() {
 }
 
 type trackedSyncItem struct {
-	syncItemID int
-	itemID     int
+	syncItemID  int
+	itemID      int
+	lastUpdated sql.NullTime
+	syncLock    bool
 }
 
 // trackedSyncItems batch-resolves issue numbers to their synced items so a
@@ -1094,16 +1189,16 @@ func (s *IssueSyncService) trackedSyncItems(ctx context.Context, configID int, n
 		args = append(args, number)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT github_issue_number, id, item_id FROM issue_sync_items WHERE issue_sync_config_id = ? AND github_issue_number IN ("+placeholders+")",
+		"SELECT github_issue_number, id, item_id, last_github_updated_at, COALESCE(sync_lock, FALSE) FROM issue_sync_items WHERE issue_sync_config_id = ? AND github_issue_number IN ("+placeholders+")",
 		args...)
 	if err != nil {
-		return nil, fmt.Errorf("look up tracked issues for comment page: %w", err)
+		return nil, fmt.Errorf("look up tracked issues: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var number int
 		var item trackedSyncItem
-		if err := rows.Scan(&number, &item.syncItemID, &item.itemID); err != nil {
+		if err := rows.Scan(&number, &item.syncItemID, &item.itemID, &item.lastUpdated, &item.syncLock); err != nil {
 			return nil, fmt.Errorf("scan tracked issue: %w", err)
 		}
 		tracked[number] = item
@@ -1198,10 +1293,12 @@ func (s *IssueSyncService) GetSyncConfigForWorkspace(ctx context.Context, worksp
 	}
 	config.WorkspaceID = workspaceID
 
-	// Get synced item count
-	_ = s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM issue_sync_items WHERE issue_sync_config_id = ?", config.ID,
-	).Scan(&config.SyncedItemCount)
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM issue_sync_items isi JOIN items i ON i.id = isi.item_id
+		WHERE isi.issue_sync_config_id = ? AND i.workspace_id = ?`, config.ID, workspaceID,
+	).Scan(&config.SyncedItemCount); err != nil {
+		return nil, fmt.Errorf("count synced items: %w", err)
+	}
 
 	return &config, nil
 }
@@ -1302,24 +1399,31 @@ func (s *IssueSyncService) DeleteSyncConfig(ctx context.Context, configID int) e
 	return err
 }
 
-// GetSyncedItems returns all synced items for a config.
-func (s *IssueSyncService) GetSyncedItems(ctx context.Context, configID int) ([]models.IssueSyncItem, error) {
+const MaxSyncedItemsPageSize = 100
+
+// GetSyncedItems returns one page of links in repository issue-number order.
+func (s *IssueSyncService) GetSyncedItems(ctx context.Context, config *models.IssueSyncConfig, limit, offset int) ([]models.IssueSyncItem, error) {
+	if limit < 1 || limit > MaxSyncedItemsPageSize || offset < 0 {
+		return nil, errors.New("invalid synced items page")
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT isi.id, isi.issue_sync_config_id, isi.item_id,
 			   isi.github_issue_number, isi.github_issue_id, isi.github_issue_url,
 			   isi.last_synced_at, isi.last_github_updated_at, isi.sync_lock,
-			   isi.created_at, isi.updated_at
+			   isi.created_at, isi.updated_at, i.title, i.workspace_item_number, w.key
 		FROM issue_sync_items isi
-		WHERE isi.issue_sync_config_id = ?
+		JOIN items i ON i.id = isi.item_id
+		JOIN workspaces w ON w.id = i.workspace_id
+		WHERE isi.issue_sync_config_id = ? AND i.workspace_id = ?
 		ORDER BY isi.github_issue_number
-	`, configID)
+		LIMIT ? OFFSET ?
+	`, config.ID, config.WorkspaceID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]models.IssueSyncItem, 0)
-	itemIDs := make([]int, 0)
+	items := make([]models.IssueSyncItem, 0, limit)
 	for rows.Next() {
 		var item models.IssueSyncItem
 		var lastSync, lastGH sql.NullTime
@@ -1327,7 +1431,7 @@ func (s *IssueSyncService) GetSyncedItems(ctx context.Context, configID int) ([]
 			&item.ID, &item.IssueSyncConfigID, &item.ItemID,
 			&item.GitHubIssueNumber, &item.GitHubIssueID, &item.GitHubIssueURL,
 			&lastSync, &lastGH, &item.SyncLock,
-			&item.CreatedAt, &item.UpdatedAt,
+			&item.CreatedAt, &item.UpdatedAt, &item.ItemTitle, &item.WorkspaceItemNumber, &item.WorkspaceKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1338,25 +1442,9 @@ func (s *IssueSyncService) GetSyncedItems(ctx context.Context, configID int) ([]
 			item.LastGitHubUpdatedAt = &lastGH.Time
 		}
 		items = append(items, item)
-		itemIDs = append(itemIDs, item.ItemID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	itemDetails, err := repository.NewItemRepository(s.db).FindByIDsWithDetails(itemIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load synced item details: %w", err)
-	}
-	detailsByID := make(map[int]*models.Item, len(itemDetails))
-	for _, item := range itemDetails {
-		detailsByID[item.ID] = item
-	}
-	for i := range items {
-		if item := detailsByID[items[i].ItemID]; item != nil {
-			items[i].ItemTitle = item.Title
-			items[i].WorkspaceItemNumber = item.WorkspaceItemNumber
-			items[i].WorkspaceKey = item.WorkspaceKey
-		}
 	}
 	return items, nil
 }

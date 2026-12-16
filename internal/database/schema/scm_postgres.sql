@@ -430,6 +430,7 @@ CREATE TABLE IF NOT EXISTS issue_sync_items (
 
 CREATE INDEX IF NOT EXISTS idx_issue_sync_items_config ON issue_sync_items(issue_sync_config_id);
 CREATE INDEX IF NOT EXISTS idx_issue_sync_items_item ON issue_sync_items(item_id);
+CREATE INDEX IF NOT EXISTS idx_issue_sync_items_pending_backfill ON issue_sync_items(issue_sync_config_id) WHERE comment_backfill_pending;
 
 -- Issue Sync Comments (GitHub Comment ↔ Windshift Comment mapping)
 CREATE TABLE IF NOT EXISTS issue_sync_comments (
