@@ -53,8 +53,8 @@ func (s *IssueSyncService) flushPendingComments(ctx context.Context, provider Is
 	for {
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT q.comment_id FROM issue_comment_outbox q
-			JOIN issue_sync_items m ON m.id = q.issue_sync_item_id
-			WHERE m.issue_sync_config_id = ? AND q.comment_id > ?
+			WHERE ? = (SELECT m.issue_sync_config_id FROM issue_sync_items m WHERE m.id = q.issue_sync_item_id)
+			  AND q.comment_id > ?
 			ORDER BY q.comment_id LIMIT 100`, configID, after)
 		if err != nil {
 			return fmt.Errorf("list pending comments: %w", err)
