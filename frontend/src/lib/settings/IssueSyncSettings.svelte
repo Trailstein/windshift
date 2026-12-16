@@ -125,19 +125,27 @@
   function safeJSON(val, fallback) {
     if (!val || val === '{}' || val === '[]') return fallback;
     try {
-      return typeof val === 'string' ? JSON.parse(val) : val;
+      const parsed = typeof val === 'string' ? JSON.parse(val) : val;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== Array.isArray(fallback)) {
+        return fallback;
+      }
+      return parsed;
     } catch {
       return fallback;
     }
   }
 
   async function saveConfig() {
+    if (!canSave) return;
     saving = true;
     try {
       const payload = {
         workspace_repository_id: formData.workspace_repository_id,
         sync_enabled: formData.sync_enabled,
-        status_mapping: JSON.stringify(formData.status_mapping),
+        status_mapping: JSON.stringify({
+          open: formData.status_mapping.open ?? undefined,
+          closed: formData.status_mapping.closed ?? undefined,
+        }),
         reverse_status_mapping: JSON.stringify(formData.reverse_status_mapping),
         label_sync_mode: formData.label_sync_mode,
         label_mappings: JSON.stringify(formData.label_mappings),
@@ -243,32 +251,41 @@
   }
 
   let loadingStatuses = $state(false);
+  let statusError = $state('');
+  let statusRetry = $state(0);
+  const canSave = $derived(
+    formData.workspace_repository_id && !loadingStatuses && !statusError &&
+    (!formData.sync_enabled || (formData.default_item_type_id &&
+      formData.status_mapping.open && formData.status_mapping.closed))
+  );
 
-  // Reactively load statuses when item type changes
   $effect(() => {
     const itemTypeId = formData.default_item_type_id;
-    loadingStatuses = true;
-    workspaces.getStatuses(workspaceId, itemTypeId).then(res => {
-      statuses = res || [];
-    }).catch(() => {
-      statuses = [];
-    }).finally(() => {
-      loadingStatuses = false;
-    });
-  });
+    statusRetry;
+    statuses = [];
+    statusError = '';
+    loadingStatuses = !!itemTypeId;
+    if (!itemTypeId) return;
 
-  // Clear stale status mappings when statuses change
-  $effect(() => {
-    const validIds = new Set(statuses.map(s => s.id));
-    // Only reset if we have statuses loaded and current mappings reference invalid IDs
-    if (statuses.length > 0) {
-      const openValid = formData.status_mapping.open == null || validIds.has(formData.status_mapping.open);
-      const closedValid = formData.status_mapping.closed == null || validIds.has(formData.status_mapping.closed);
-      if (!openValid || !closedValid) {
-        formData.status_mapping = { open: null, closed: null };
-        formData.reverse_status_mapping = {};
-      }
-    }
+    let current = true;
+    workspaces.getStatuses(workspaceId, itemTypeId).then(res => {
+      if (!current) return;
+      statuses = res || [];
+      const validIds = new Set(statuses.map(status => status.id));
+      const { open, closed } = formData.status_mapping;
+      formData.status_mapping = {
+        open: validIds.has(open) ? open : null,
+        closed: validIds.has(closed) ? closed : null,
+      };
+      formData.reverse_status_mapping = Object.fromEntries(
+        Object.entries(formData.reverse_status_mapping).filter(([id]) => validIds.has(Number(id)))
+      );
+    }).catch(error => {
+      if (current) statusError = error?.message || t('components.errorState.title');
+    }).finally(() => {
+      if (current) loadingStatuses = false;
+    });
+    return () => { current = false; };
   });
 
   const statusOptions = $derived(
@@ -304,6 +321,7 @@
       <p class="text-xs mb-2" style="color: var(--ds-text-subtle);">{t('issueSync.repositoryDescription')}</p>
       <NativeSelect
         dataTestid="issue-sync-repository"
+        disabled={!!config}
         value={String(formData.workspace_repository_id)}
         onchange={(value) => formData.workspace_repository_id = Number(value)}
         options={[
@@ -330,13 +348,20 @@
       <Label>{t('issueSync.itemType')}</Label>
       <p class="text-xs mb-2" style="color: var(--ds-text-subtle);">{t('issueSync.itemTypeDescription')}</p>
       <ChipPicker
+        testId="issue-sync-type"
+        disabled={saving}
         value={formData.default_item_type_id}
         items={itemTypes}
         getValue={(t) => t.id}
         getLabel={(t) => t.name}
         icon={Layers}
         placeholder={t('issueSync.selectItemType')}
-        onSelect={(itemType) => formData.default_item_type_id = itemType.id}
+        onSelect={(itemType) => {
+          if (itemType.id === formData.default_item_type_id) return;
+          formData.default_item_type_id = itemType.id;
+          formData.status_mapping = { open: null, closed: null };
+          formData.reverse_status_mapping = {};
+        }}
       >
         {#snippet triggerSnippet({ item })}
           <ItemTypeIcon itemType={item} />
@@ -356,12 +381,15 @@
         <AlertBox type="warning" class="mb-4" message={t('issueSync.workflowBypassWarning')} />
         {#if loadingStatuses}
           <StateDisplay type="loading" inline message="Loading statuses..." class="py-2" />
+        {:else if statusError}
+          <StateDisplay type="error" message={statusError} onRetry={() => statusRetry++} />
         {:else}
           <div class="space-y-3">
             <div class="flex items-center gap-3">
               <span class="text-sm w-32" style="color: var(--ds-text);">{t('issueSync.githubOpen')}</span>
               <span class="text-xs" style="color: var(--ds-text-subtle);">{t('issueSync.mapsTo')}</span>
               <NativeSelect
+                dataTestid="issue-sync-open"
                 value={formData.status_mapping.open ? String(formData.status_mapping.open) : ''}
                 onchange={(value) => formData.status_mapping = { ...formData.status_mapping, open: value ? Number(value) : null }}
                 class="flex-1 px-3 py-1.5 rounded-md border text-sm"
@@ -372,6 +400,7 @@
               <span class="text-sm w-32" style="color: var(--ds-text);">{t('issueSync.githubClosed')}</span>
               <span class="text-xs" style="color: var(--ds-text-subtle);">{t('issueSync.mapsTo')}</span>
               <NativeSelect
+                dataTestid="issue-sync-closed"
                 value={formData.status_mapping.closed ? String(formData.status_mapping.closed) : ''}
                 onchange={(value) => formData.status_mapping = { ...formData.status_mapping, closed: value ? Number(value) : null }}
                 class="flex-1 px-3 py-1.5 rounded-md border text-sm"
@@ -613,7 +642,7 @@
         variant="primary"
         onclick={saveConfig}
         loading={saving}
-        disabled={!formData.workspace_repository_id}
+        disabled={!canSave}
       >
         {t('issueSync.save')}
       </Button>

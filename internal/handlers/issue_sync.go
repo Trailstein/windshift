@@ -11,9 +11,9 @@ import (
 
 	"windshift/internal/logger"
 	"windshift/internal/models"
-	"windshift/internal/sanitize"
 	"windshift/internal/scm"
 	"windshift/internal/services"
+	"windshift/internal/validation"
 )
 
 // issueSyncWebhookProvisioner provisions the managed inbound webhook for a
@@ -52,46 +52,40 @@ func (h *IssueSyncHandler) SetWebhookProvisioner(provisioner issueSyncWebhookPro
 	h.webhookProvisioner = provisioner
 }
 
-// validateSyncConfigRequest gates the user-supplied fields on a sync-config
-// payload. The six mapping fields are JSON blobs unmarshaled downstream, so
-// HTML stripping would corrupt valid payloads — bound them by size and
-// require well-formed JSON instead. LabelSyncMode is enum-shaped; empty is
-// allowed (create defaults to "none", update keeps the stored mode). Writes
-// a validation error and returns false on the first offending field.
-func validateSyncConfigRequest(w http.ResponseWriter, r *http.Request, req *models.IssueSyncConfigRequest) bool {
-	blobs := []struct {
-		name  string
-		value string
-	}{
-		{"status_mapping", req.StatusMapping},
-		{"reverse_status_mapping", req.ReverseStatusMapping},
-		{"label_mappings", req.LabelMappings},
-		{"filter_labels", req.FilterLabels},
-		{"assignee_mappings", req.AssigneeMappings},
-		{"milestone_mappings", req.MilestoneMappings},
-	}
-	for _, blob := range blobs {
-		if blob.value == "" {
-			continue
-		}
-		if len(blob.value) > sanitize.LongTextMaxBytes {
-			respondValidationError(w, r, blob.name+" exceeds the maximum size")
-			return false
-		}
-		if !json.Valid([]byte(blob.value)) {
-			respondValidationError(w, r, blob.name+" must be valid JSON")
-			return false
-		}
-	}
-
-	switch req.LabelSyncMode {
-	case "", models.IssueSyncLabelMirror, models.IssueSyncLabelMapped, models.IssueSyncLabelNone:
-	default:
-		respondValidationError(w, r, "label_sync_mode must be one of: mirror, mapped, none")
+func decodeSyncConfig(w http.ResponseWriter, r *http.Request, req *models.IssueSyncConfigRequest) bool {
+	body, fields, ok := decodeJSONWithFields[json.RawMessage](w, r)
+	if !ok {
 		return false
 	}
-
+	if err := json.Unmarshal(body, req); err != nil {
+		var fieldErr *json.UnmarshalTypeError
+		if errors.As(err, &fieldErr) && fieldErr.Field != "" {
+			respondValidationError(w, r, fieldErr.Field+": invalid value type")
+		} else {
+			respondBadRequest(w, r, "Invalid request body")
+		}
+		return false
+	}
+	if _, present := fields["workspace_repository_id"]; present && req.WorkspaceRepositoryID <= 0 {
+		respondValidationError(w, r, "workspace_repository_id must be positive")
+		return false
+	}
+	for _, field := range []string{"status_mapping", "reverse_status_mapping", "label_mappings", "filter_labels", "assignee_mappings", "milestone_mappings"} {
+		if string(fields[field]) == "null" {
+			respondValidationError(w, r, field+": expected a JSON string")
+			return false
+		}
+	}
 	return true
+}
+
+func respondSyncConfigError(w http.ResponseWriter, r *http.Request, err error) {
+	var invalid *validation.ValidationError
+	if errors.As(err, &invalid) {
+		respondValidationError(w, r, invalid.Error())
+		return
+	}
+	respondInternalError(w, r, err)
 }
 
 // requireAuthWorkspaceID authenticates the request and parses the "id" path
@@ -163,36 +157,16 @@ func (h *IssueSyncHandler) CreateSyncConfig(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req models.IssueSyncConfigRequest
-	if err := newJSONDecoder(w, r).Decode(&req); err != nil {
-		respondBadRequest(w, r, "Invalid request body")
+	if !decodeSyncConfig(w, r, &req) {
 		return
 	}
 
-	if !validateSyncConfigRequest(w, r, &req) {
-		return
-	}
-
-	if req.WorkspaceRepositoryID == 0 {
-		respondValidationError(w, r, "workspace_repository_id is required")
-		return
-	}
-
-	belongs, err := h.issueSyncService.VerifyRepositoryInWorkspace(r.Context(), req.WorkspaceRepositoryID, workspaceID)
-	if err != nil {
-		respondInternalError(w, r, err)
-		return
-	}
-	if !belongs {
-		respondNotFound(w, r, "repository")
-		return
-	}
-
-	if _, err := h.issueSyncService.CreateSyncConfig(r.Context(), user.ID, req); err != nil {
+	if _, err := h.issueSyncService.CreateSyncConfig(r.Context(), workspaceID, user.ID, req); err != nil {
 		if errors.Is(err, scm.ErrSyncConfigExists) {
 			respondConflict(w, r, "issue sync config already exists for this workspace")
 			return
 		}
-		respondInternalError(w, r, err)
+		respondSyncConfigError(w, r, err)
 		return
 	}
 
@@ -219,12 +193,7 @@ func (h *IssueSyncHandler) UpdateSyncConfig(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req models.IssueSyncConfigRequest
-	if err := newJSONDecoder(w, r).Decode(&req); err != nil {
-		respondBadRequest(w, r, "Invalid request body")
-		return
-	}
-
-	if !validateSyncConfigRequest(w, r, &req) {
+	if !decodeSyncConfig(w, r, &req) {
 		return
 	}
 
@@ -239,31 +208,8 @@ func (h *IssueSyncHandler) UpdateSyncConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Set defaults for empty values
-	if req.StatusMapping == "" {
-		req.StatusMapping = config.StatusMapping
-	}
-	if req.ReverseStatusMapping == "" {
-		req.ReverseStatusMapping = config.ReverseStatusMapping
-	}
-	if req.LabelSyncMode == "" {
-		req.LabelSyncMode = config.LabelSyncMode
-	}
-	if req.LabelMappings == "" {
-		req.LabelMappings = config.LabelMappings
-	}
-	if req.FilterLabels == "" {
-		req.FilterLabels = config.FilterLabels
-	}
-	if req.AssigneeMappings == "" {
-		req.AssigneeMappings = config.AssigneeMappings
-	}
-	if req.MilestoneMappings == "" {
-		req.MilestoneMappings = config.MilestoneMappings
-	}
-
-	if err := h.issueSyncService.UpdateSyncConfig(r.Context(), config.ID, req); err != nil {
-		respondInternalError(w, r, err)
+	if err := h.issueSyncService.UpdateSyncConfig(r.Context(), config, req); err != nil {
+		respondSyncConfigError(w, r, err)
 		return
 	}
 
@@ -384,7 +330,7 @@ func (h *IssueSyncHandler) TriggerSync(w http.ResponseWriter, r *http.Request) {
 			respondConflict(w, r, "Issue sync is already running for this workspace")
 			return
 		}
-		respondInternalError(w, r, err)
+		respondSyncConfigError(w, r, err)
 		return
 	}
 

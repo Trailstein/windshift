@@ -24,15 +24,20 @@ import (
 // IssueSyncService reconciles remote issues into Windshift items. It is
 // provider-agnostic; GitHub and Forgejo/Gitea implement the issue surface.
 type IssueSyncService struct {
-	httpClients *HTTPClientPool
-	db          database.Database
-	encryption  *sso.SecretEncryption
-	issueLocks  [issueLockCount]sync.Mutex
-	configMu    sync.Mutex
-	configLocks map[int]*sync.Mutex
-	userService interface {
+	workspaceUsers *services.WorkspaceUserResolver
+	httpClients    *HTTPClientPool
+	db             database.Database
+	encryption     *sso.SecretEncryption
+	issueLocks     [issueLockCount]sync.Mutex
+	configMu       sync.Mutex
+	configLocks    map[int]*sync.Mutex
+	userService    interface {
 		GetByID(int) (*models.User, error)
 	}
+}
+
+func (s *IssueSyncService) SetWorkspaceUsers(users *services.WorkspaceUserResolver) {
+	s.workspaceUsers = users
 }
 
 // SetUserService sets the user service for looking up comment authors.
@@ -306,6 +311,9 @@ func (s *IssueSyncService) SyncIssueByNumber(ctx context.Context, workspaceRepos
 	if config == nil {
 		return nil
 	}
+	if err := s.validateSyncRun(ctx, config); err != nil {
+		return s.recordSyncError(config.ID, err)
+	}
 
 	parts := strings.SplitN(repoName, "/", 2)
 	if len(parts) != 2 {
@@ -505,7 +513,10 @@ func (s *IssueSyncService) lockIssue(configID, issueNumber int) func() {
 // issue. backfillPending records that the full comment thread still has to be
 // read, so a failed thread fetch survives the run that created the mapping.
 func (s *IssueSyncService) createItemFromIssueWithBackfill(ctx context.Context, config *models.IssueSyncConfig, issue *Issue, backfillPending bool) error {
-	statusID := s.resolveStatusID(config, issue.State)
+	statusID, err := resolveStatusID(config, issue.State)
+	if err != nil {
+		return err
+	}
 
 	assigneeID := s.resolveAssigneeID(config, issue)
 
@@ -516,7 +527,7 @@ func (s *IssueSyncService) createItemFromIssueWithBackfill(ctx context.Context, 
 		ItemTypeID:  config.DefaultItemTypeID,
 		Title:       issue.Title,
 		Description: issue.Body,
-		StatusID:    statusID,
+		StatusID:    &statusID,
 		PriorityID:  config.DefaultPriorityID,
 		AssigneeID:  assigneeID,
 	}
@@ -563,7 +574,10 @@ func (s *IssueSyncService) createItemFromIssueWithBackfill(ctx context.Context, 
 
 // updateItemFromIssue updates an existing Windshift item from a changed remote issue.
 func (s *IssueSyncService) updateItemFromIssue(ctx context.Context, config *models.IssueSyncConfig, issue *Issue, itemID, syncItemID int) error {
-	statusID := s.resolveStatusID(config, issue.State)
+	statusID, err := resolveStatusID(config, issue.State)
+	if err != nil {
+		return err
+	}
 	assigneeID := s.resolveAssigneeID(config, issue)
 	milestoneID := s.resolveMilestoneID(config, issue)
 
@@ -571,21 +585,17 @@ func (s *IssueSyncService) updateItemFromIssue(ctx context.Context, config *mode
 	if milestoneID != nil {
 		milestoneIDs = append(milestoneIDs, *milestoneID)
 	}
-	var statusValue any
-	if statusID != nil {
-		statusValue = *statusID
-	}
 	var assigneeValue any
 	if assigneeID != nil {
 		assigneeValue = *assigneeID
 	}
-	_, err := services.NewExternalItemReconciliationService(s.db).Update(ctx, services.ExternalItemUpdateRequest{
+	_, err = services.NewExternalItemReconciliationService(s.db).Update(ctx, services.ExternalItemUpdateRequest{
 		Policy: services.GitHubIssueSyncReconciliationPolicy(),
 		ItemID: itemID,
 		UpdateData: map[string]any{
 			"title":         issue.Title,
 			"description":   issue.Body,
-			"status_id":     statusValue,
+			"status_id":     statusID,
 			"assignee_id":   assigneeValue,
 			"milestone_ids": milestoneIDs,
 		},
@@ -1216,50 +1226,25 @@ func (s *IssueSyncService) VerifyRepositoryInWorkspace(ctx context.Context, work
 
 // CreateSyncConfig inserts a new issue sync configuration row, applying the
 // caller-supplied request defaults. Returns the new config ID.
-func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, createdByUserID int, req models.IssueSyncConfigRequest) (int, error) {
-	// Enforce one config per workspace. The workspace-scoped Get/Update/Delete
-	// endpoints assume a single config; the schema's UNIQUE is only per repo,
-	// so without this guard a workspace could end up with multiple configs and
-	// GetSyncConfigForWorkspace's LIMIT 1 would silently pick whichever the DB
-	// returned first. Look up the target workspace via the requested repo.
+func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, workspaceID, createdByUserID int, req models.IssueSyncConfigRequest) (int, error) {
+	req = syncConfigDefaults(req, &models.IssueSyncConfig{})
+	if err := s.validateSyncConfig(ctx, workspaceID, req); err != nil {
+		return 0, err
+	}
 	var existingID int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT isc.id
 		FROM issue_sync_configs isc
 		JOIN workspace_repositories wr_existing ON wr_existing.id = isc.workspace_repository_id
 		JOIN workspace_scm_connections wsc_existing ON wsc_existing.id = wr_existing.workspace_scm_connection_id
-		JOIN workspace_repositories wr_target ON wr_target.id = ?
-		JOIN workspace_scm_connections wsc_target ON wsc_target.id = wr_target.workspace_scm_connection_id
-		WHERE wsc_existing.workspace_id = wsc_target.workspace_id
+		WHERE wsc_existing.workspace_id = ?
 		LIMIT 1
-	`, req.WorkspaceRepositoryID).Scan(&existingID)
+	`, workspaceID).Scan(&existingID)
 	if err == nil {
 		return 0, ErrSyncConfigExists
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("check existing sync config: %w", err)
-	}
-
-	if req.StatusMapping == "" {
-		req.StatusMapping = "{}"
-	}
-	if req.ReverseStatusMapping == "" {
-		req.ReverseStatusMapping = "{}"
-	}
-	if req.LabelSyncMode == "" {
-		req.LabelSyncMode = models.IssueSyncLabelNone
-	}
-	if req.LabelMappings == "" {
-		req.LabelMappings = "[]"
-	}
-	if req.FilterLabels == "" {
-		req.FilterLabels = "[]"
-	}
-	if req.AssigneeMappings == "" {
-		req.AssigneeMappings = "{}"
-	}
-	if req.MilestoneMappings == "" {
-		req.MilestoneMappings = "{}"
 	}
 
 	var configID int
@@ -1285,23 +1270,29 @@ func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, createdByUserID
 }
 
 // UpdateSyncConfig updates the writable fields on a sync config row.
-func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, configID int, req models.IssueSyncConfigRequest) error {
-	_, err := s.db.ExecWriteContext(ctx, `
+func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, config *models.IssueSyncConfig, req models.IssueSyncConfigRequest) error {
+	req = syncConfigDefaults(req, config)
+	if req.WorkspaceRepositoryID != config.WorkspaceRepositoryID {
+		return invalidSyncField("workspace_repository_id", "cannot change the repository of an existing sync")
+	}
+	if err := s.validateSyncConfig(ctx, config.WorkspaceID, req); err != nil {
+		return err
+	}
+	return requireSyncWrite(s.db.ExecWriteContext(ctx, `
 		UPDATE issue_sync_configs SET
 			sync_enabled = ?, status_mapping = ?, reverse_status_mapping = ?,
 			label_sync_mode = ?, label_mappings = ?, filter_labels = ?,
 			assignee_mappings = ?, milestone_mappings = ?,
 			default_item_type_id = ?, default_priority_id = ?,
 			sync_comments = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?
+		WHERE id = ? AND workspace_repository_id = ?
 	`,
 		req.SyncEnabled, req.StatusMapping, req.ReverseStatusMapping,
 		req.LabelSyncMode, req.LabelMappings, req.FilterLabels,
 		req.AssigneeMappings, req.MilestoneMappings,
 		req.DefaultItemTypeID, req.DefaultPriorityID,
-		req.SyncComments, configID,
-	)
-	return err
+		req.SyncComments, config.ID, config.WorkspaceRepositoryID,
+	))
 }
 
 // DeleteSyncConfig removes a sync config row. Cascades clean up linked
@@ -1438,6 +1429,9 @@ func (s *IssueSyncService) runConfig(ctx context.Context, config *models.IssueSy
 	}
 	defer unlock()
 
+	if err := s.validateSyncRun(ctx, config); err != nil {
+		return s.recordSyncError(config.ID, err)
+	}
 	provider, err := s.issueProvider(ctx, connectionID)
 	if err != nil {
 		return s.recordSyncError(config.ID, err)
@@ -1460,15 +1454,12 @@ func (s *IssueSyncService) runConfig(ctx context.Context, config *models.IssueSy
 
 // Helper methods
 
-func (s *IssueSyncService) resolveStatusID(config *models.IssueSyncConfig, ghState string) *int {
+func resolveStatusID(config *models.IssueSyncConfig, ghState string) (int, error) {
 	var mapping map[string]int
-	if err := json.Unmarshal([]byte(config.StatusMapping), &mapping); err != nil {
-		return nil
+	if err := json.Unmarshal([]byte(config.StatusMapping), &mapping); err != nil || mapping[ghState] <= 0 || !validIssueState(ghState) {
+		return 0, invalidSyncField("status_mapping", "missing or invalid mapping for remote issue state")
 	}
-	if id, ok := mapping[ghState]; ok {
-		return &id
-	}
-	return nil
+	return mapping[ghState], nil
 }
 
 func (s *IssueSyncService) resolveAssigneeID(config *models.IssueSyncConfig, issue *Issue) *int {
