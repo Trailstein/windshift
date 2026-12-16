@@ -14,7 +14,7 @@ import (
 
 // Item list totals are shared by the many authenticated readers of the same
 // workspace. A short TTL absorbs the thundering herd caused by a page refresh
-// while mutation invalidation keeps local writes immediately observable.
+// while committed creates advance a warm total without extending its lifetime.
 const (
 	itemListCountCacheTTL         = 2 * time.Second
 	itemListCountCacheLoadTimeout = 12 * time.Second
@@ -23,28 +23,22 @@ const (
 	// when a burst of distinct workspaces arrives inside one TTL window.
 	itemListCountCacheSweepInterval = time.Minute
 	itemListCountCacheMaxEntries    = 4096
-	// A generation tombstone is only dropped once it has been expired for
-	// longer than a load can still be in flight, so an invalidated in-flight
-	// load can never store its stale count after the tombstone is gone.
-	itemListCountCacheSweepGrace = itemListCountCacheLoadTimeout + 18*time.Second
+	itemListCountCacheSweepGrace    = itemListCountCacheLoadTimeout + 18*time.Second
 )
 
+// Each SQL load owns a distinct entry. An invalidation or eviction detaches
+// it, so a stale result cannot overwrite a new entry for the same workspace.
 type itemListCountCacheEntry struct {
-	count     int
-	expiresAt time.Time
-	// generation is bumped by invalidation. A load captures it before querying
-	// and only stores when it is unchanged, so a mutation that lands mid-flight
-	// wins. The entry is kept as a tombstone after invalidation so the
-	// generation survives until the sweep prunes it.
-	generation uint64
+	count    int
+	loadedAt time.Time
 }
 
 var itemListCountCache = struct {
 	sync.Mutex
-	entries   map[string]itemListCountCacheEntry
+	entries   map[string]*itemListCountCacheEntry
 	lastSweep time.Time
 }{
-	entries: make(map[string]itemListCountCacheEntry),
+	entries: make(map[string]*itemListCountCacheEntry),
 }
 
 var itemListCountFlights singleflight.Group
@@ -75,34 +69,35 @@ func cachedItemListCount(ctx context.Context, db database.Database, workspaceID 
 
 	key := itemListCountCacheKey(db, workspaceID)
 	load := func() (any, error) {
-		now := time.Now()
 		itemListCountCache.Lock()
+		now := time.Now()
 		entry, ok := itemListCountCache.entries[key]
-		if ok && now.Before(entry.expiresAt) {
+		if ok && now.Before(entry.loadedAt.Add(itemListCountCacheTTL)) {
+			count := entry.count
 			itemListCountCache.Unlock()
-			return entry.count, nil
+			return count, nil
 		}
-		generation := entry.generation
 		sweepItemListCountCacheLocked(now)
+		entry = &itemListCountCacheEntry{}
+		itemListCountCache.entries[key] = entry
 		itemListCountCache.Unlock()
 
 		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), itemListCountCacheLoadTimeout)
 		defer cancel()
 		var count int
-		if err := db.QueryRowReadContext(loadCtx, query, args...).Scan(&count); err != nil {
-			return 0, err
-		}
+		err := db.QueryRowReadContext(loadCtx, query, args...).Scan(&count)
 
 		itemListCountCache.Lock()
-		if itemListCountCache.entries[key].generation == generation {
-			itemListCountCache.entries[key] = itemListCountCacheEntry{
-				count:      count,
-				expiresAt:  time.Now().Add(itemListCountCacheTTL),
-				generation: generation,
+		if itemListCountCache.entries[key] == entry {
+			if err != nil {
+				delete(itemListCountCache.entries, key)
+			} else {
+				entry.count = count
+				entry.loadedAt = time.Now()
 			}
 		}
 		itemListCountCache.Unlock()
-		return count, nil
+		return count, err
 	}
 
 	result := itemListCountFlights.DoChan(key, load)
@@ -131,9 +126,9 @@ func sweepItemListCountCacheLocked(now time.Time) {
 	}
 	itemListCountCache.lastSweep = now
 
-	cutoff := now.Add(-itemListCountCacheSweepGrace)
+	cutoff := now.Add(-itemListCountCacheSweepGrace - itemListCountCacheTTL)
 	for key, entry := range itemListCountCache.entries {
-		if entry.expiresAt.Before(cutoff) {
+		if !entry.loadedAt.IsZero() && entry.loadedAt.Before(cutoff) {
 			delete(itemListCountCache.entries, key)
 		}
 	}
@@ -147,19 +142,21 @@ func sweepItemListCountCacheLocked(now time.Time) {
 	}
 }
 
-// invalidateItemListCountCache drops one workspace total after a committed
-// membership change. Other replicas are bounded by the short TTL above.
-func invalidateItemListCountCache(db database.Database, workspaceID int) {
+// updateItemListCountCache advances a snapshot known to predate a single insert.
+// A load published during commit may already include that insert, so discard it.
+// Other membership changes pass a zero time to force a reload.
+func updateItemListCountCache(db database.Database, workspaceID int, createCommitStart time.Time) {
 	if workspaceID <= 0 {
 		return
 	}
 	key := itemListCountCacheKey(db, workspaceID)
 	itemListCountCache.Lock()
 	entry := itemListCountCache.entries[key]
-	entry.generation++
-	// Keep the tombstone but force the next read to reload.
-	entry.expiresAt = time.Time{}
-	itemListCountCache.entries[key] = entry
+	if entry != nil && !entry.loadedAt.IsZero() && entry.loadedAt.Before(createCommitStart) {
+		entry.count++
+	} else {
+		delete(itemListCountCache.entries, key)
+	}
 	itemListCountFlights.Forget(key)
 	itemListCountCache.Unlock()
 }
@@ -167,5 +164,5 @@ func invalidateItemListCountCache(db database.Database, workspaceID int) {
 // InvalidateItemListCountCache makes a committed item mutation immediately
 // visible to the unfiltered workspace-list total cache.
 func InvalidateItemListCountCache(db database.Database, workspaceID int) {
-	invalidateItemListCountCache(db, workspaceID)
+	updateItemListCountCache(db, workspaceID, time.Time{})
 }

@@ -270,7 +270,7 @@ func (c *itemCreation) defaultPriorityID() *int {
 }
 
 func (c *itemCreation) insert() (int, error) {
-	return repository.WithItemCreateTransaction(c.ctx, c.db, func(tx database.Tx) (int, error) {
+	return repository.WithItemCreateTransaction(c.ctx, c.db, c.params.WorkspaceID, func(tx database.Tx) (int, error) {
 		fracIndex, err := repository.GenerateFracIndexForNewItem(tx, c.db.GetDriverName())
 		if err != nil {
 			return 0, fmt.Errorf("failed to generate frac_index: %w", err)
@@ -441,7 +441,6 @@ func (c *itemCreation) finish(itemID int) {
 		}
 		maybeTriggerAssigneeRun(p.WorkspaceID, itemID, nil, p.AssigneeID, triggeredBy)
 	}
-	repository.InvalidateItemListCountCache(c.db, p.WorkspaceID)
 	if p.SkipPublish {
 		return
 	}

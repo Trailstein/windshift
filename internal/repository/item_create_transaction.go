@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"windshift/internal/database"
 	"windshift/internal/models"
@@ -16,12 +17,13 @@ func IsItemCreateRetryable(err error) bool {
 		IsSerializationAbort(err)
 }
 
-// WithItemCreateTransaction runs one complete item creation transaction and
+// WithItemCreateTransaction inserts one active item in the given workspace and
 // retries conflicts that require a fresh snapshot. The callback must allocate
 // ranks and workspace item numbers inside the supplied transaction.
 func WithItemCreateTransaction(
 	ctx context.Context,
 	db database.Database,
+	workspaceID int,
 	create func(tx database.Tx) (int, error),
 ) (int, error) {
 	if ctx == nil {
@@ -47,12 +49,13 @@ func WithItemCreateTransaction(
 
 		itemID, err := create(tx)
 		if err == nil {
+			commitStart := time.Now()
 			if commitErr := tx.Commit(); commitErr != nil {
 				err = fmt.Errorf("commit item creation transaction: %w", commitErr)
+			} else {
+				updateItemListCountCache(db, workspaceID, commitStart)
+				return itemID, nil
 			}
-		}
-		if err == nil {
-			return itemID, nil
 		}
 		_ = tx.Rollback()
 
@@ -76,7 +79,7 @@ func (r *ItemRepository) CreateWithRetry(
 		return 0, fmt.Errorf("item creation requires an item")
 	}
 
-	itemID, err := WithItemCreateTransaction(ctx, r.db, func(tx database.Tx) (int, error) {
+	return WithItemCreateTransaction(ctx, r.db, item.WorkspaceID, func(tx database.Tx) (int, error) {
 		attempt := *item
 		nextNumber, err := r.GetNextWorkspaceItemNumber(tx, attempt.WorkspaceID)
 		if err != nil {
@@ -96,9 +99,4 @@ func (r *ItemRepository) CreateWithRetry(
 		}
 		return itemID, nil
 	})
-	if err != nil {
-		return 0, err
-	}
-	InvalidateItemListCountCache(r.db, item.WorkspaceID)
-	return itemID, nil
 }
