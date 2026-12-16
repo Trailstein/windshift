@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"windshift/internal/database"
@@ -132,101 +131,56 @@ func (r *TestSetRepository) findWithStats(workspaceID, limit, offset int) ([]mod
 // workspaceIDs exclude all test sets) and milestone rows are filtered to the
 // caller's visibility (global milestones plus own workspace).
 func (r *TestSetRepository) FindStatsByMilestoneIDs(milestoneIDs, workspaceIDs []int) (map[int]models.MilestoneTestStats, error) {
-	uniqueIDs := make([]int, 0, len(milestoneIDs))
-	seen := make(map[int]struct{}, len(milestoneIDs))
-	for _, milestoneID := range milestoneIDs {
-		if milestoneID <= 0 {
-			continue
-		}
-		if _, exists := seen[milestoneID]; exists {
-			continue
-		}
-		seen[milestoneID] = struct{}{}
-		uniqueIDs = append(uniqueIDs, milestoneID)
-	}
+	uniqueIDs := uniquePositiveInts(milestoneIDs)
 	result := make(map[int]models.MilestoneTestStats, len(uniqueIDs))
 	if len(uniqueIDs) == 0 {
 		return result, nil
 	}
 
-	milestonePlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(uniqueIDs)), ",")
-	testSetWorkspaceClause := " AND 1=0"
-	var testSetWorkspaceArgs []any
-	if len(workspaceIDs) > 0 {
-		workspacePlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(workspaceIDs)), ",")
-		testSetWorkspaceClause = " AND ts.workspace_id IN (" + workspacePlaceholders + ")"
-		testSetWorkspaceArgs = make([]any, len(workspaceIDs))
-		for i, workspaceID := range workspaceIDs {
-			testSetWorkspaceArgs[i] = workspaceID
-		}
-	}
+	milestonePlaceholders, queryArgs := inPlaceholders(uniqueIDs)
 	visibilityClause := "m.is_global = true"
-	visibilityArgs := []any{}
+	testSetWorkspaceClause := "FALSE"
 	if len(workspaceIDs) > 0 {
-		workspacePlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(workspaceIDs)), ",")
+		workspacePlaceholders, workspaceArgs := inPlaceholders(workspaceIDs)
 		visibilityClause += " OR m.workspace_id IN (" + workspacePlaceholders + ")"
-		visibilityArgs = make([]any, len(workspaceIDs))
-		for i, workspaceID := range workspaceIDs {
-			visibilityArgs[i] = workspaceID
-		}
+		testSetWorkspaceClause = "ts.workspace_id IN (" + workspacePlaceholders + ")"
+		queryArgs = append(queryArgs, workspaceArgs...)
+		queryArgs = append(queryArgs, workspaceArgs...)
 	}
-	queryArgs := make([]any, 0, len(testSetWorkspaceArgs)+len(uniqueIDs)+len(visibilityArgs))
-	queryArgs = append(queryArgs, testSetWorkspaceArgs...)
-	for _, milestoneID := range uniqueIDs {
-		queryArgs = append(queryArgs, milestoneID)
-	}
-	queryArgs = append(queryArgs, visibilityArgs...)
 
 	rows, err := r.db.Query(`
-		SELECT
-			m.id,
-			COUNT(DISTINCT ts.id) as total_test_plans,
-			COALESCE(SUM(run_stats.total_runs), 0) as total_test_runs,
-			COALESCE(SUM(run_stats.successful_runs), 0) as successful_test_runs,
-			COALESCE(SUM(run_stats.failed_runs), 0) as failed_test_runs,
-			COALESCE(SUM(run_stats.in_progress_runs), 0) as in_progress_test_runs,
-			COALESCE(SUM(tc_counts.test_case_count), 0) as total_test_cases
-		FROM milestones m
-		LEFT JOIN test_sets ts ON ts.milestone_id = m.id`+testSetWorkspaceClause+`
-		LEFT JOIN (
-			SELECT
-				runs.set_id,
-				COUNT(*) as total_runs,
-				SUM(CASE
-					WHEN runs.ended_at IS NOT NULL
-					 AND COALESCE(results.result_count, 0) > 0
-					 AND COALESCE(results.non_success_count, 0) = 0
-					THEN 1 ELSE 0
-				END) as successful_runs,
-				SUM(CASE
-					WHEN runs.ended_at IS NOT NULL
-					 AND (
-						COALESCE(results.result_count, 0) = 0
-						OR COALESCE(results.non_success_count, 0) > 0
-					 )
-					THEN 1 ELSE 0
-				END) as failed_runs,
-				SUM(CASE WHEN runs.ended_at IS NULL THEN 1 ELSE 0 END) as in_progress_runs
-			FROM test_runs runs
-			LEFT JOIN (
-				SELECT
-					run_id,
-					COUNT(*) as result_count,
-					SUM(CASE WHEN status IN ('passed', 'skipped') THEN 0 ELSE 1 END) as non_success_count
-				FROM test_results
-				GROUP BY run_id
-			) results ON results.run_id = runs.id
-			GROUP BY runs.set_id
-		) run_stats ON ts.id = run_stats.set_id
-		LEFT JOIN (
-			SELECT
-				stc.set_id,
-				COUNT(stc.test_case_id) as test_case_count
-			FROM set_test_cases stc
-			GROUP BY stc.set_id
-		) tc_counts ON ts.id = tc_counts.set_id
-		WHERE m.id IN (`+milestonePlaceholders+`)
-		  AND (`+visibilityClause+`)
+		WITH selected_milestones AS (
+			SELECT m.id FROM milestones m
+			WHERE m.id IN (`+milestonePlaceholders+`) AND (`+visibilityClause+`)
+		),
+		selected_sets AS (
+			SELECT ts.id, ts.workspace_id, ts.milestone_id
+			FROM test_sets ts
+			JOIN selected_milestones m ON m.id = ts.milestone_id
+			WHERE `+testSetWorkspaceClause+`
+		),
+		set_stats AS (
+			SELECT s.id, s.milestone_id,
+				(SELECT COUNT(*) FROM set_test_cases WHERE set_id = s.id) AS test_case_count,
+				COUNT(r.id) AS total_runs,
+				COUNT(r.ended_at) AS ended_runs,
+				SUM(CASE WHEN r.ended_at IS NOT NULL AND (
+					SELECT MIN(CASE WHEN status IN ('passed', 'skipped') THEN 1 ELSE 0 END)
+					FROM test_results WHERE run_id = r.id
+				) = 1 THEN 1 ELSE 0 END) AS successful_runs
+			FROM selected_sets s
+			LEFT JOIN test_runs r ON r.set_id = s.id AND r.workspace_id = s.workspace_id
+			GROUP BY s.id, s.milestone_id
+		)
+		SELECT m.id,
+			COUNT(stats.id) AS total_test_plans,
+			COALESCE(SUM(stats.total_runs), 0) AS total_test_runs,
+			COALESCE(SUM(stats.successful_runs), 0) AS successful_test_runs,
+			COALESCE(SUM(stats.ended_runs - stats.successful_runs), 0) AS failed_test_runs,
+			COALESCE(SUM(stats.total_runs - stats.ended_runs), 0) AS in_progress_test_runs,
+			COALESCE(SUM(stats.test_case_count), 0) AS total_test_cases
+		FROM selected_milestones m
+		LEFT JOIN set_stats stats ON stats.milestone_id = m.id
 		GROUP BY m.id
 	`, queryArgs...)
 	if err != nil {
