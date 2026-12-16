@@ -406,15 +406,25 @@ func (h *ReviewHandler) GetCompletedItems(w http.ResponseWriter, r *http.Request
 			JOIN status_categories sc ON sc.id = s.category_id
 			WHERE COALESCE(sc.is_completed, FALSE) = TRUE
 		),
-		completion_events AS (
-			SELECT ih.item_id,
-			       MAX(ih.changed_at) AS completed_at
-			FROM item_history ih
-			JOIN completed_statuses cs ON cs.id = CAST(NULLIF(ih.new_value, '') AS INTEGER)
-			LEFT JOIN completed_statuses prev_cs ON prev_cs.id = CAST(NULLIF(ih.old_value, '') AS INTEGER)
-			WHERE ih.field_name = 'status_id'
-			  AND prev_cs.id IS NULL
-			GROUP BY ih.item_id
+		review_items AS (
+			SELECT id, workspace_id FROM items WHERE assignee_id = ?
+			UNION
+			SELECT i.id, i.workspace_id
+			FROM workspaces w
+			JOIN items i ON i.workspace_id = w.id
+			WHERE w.is_personal = true AND w.owner_id = ?
+		),
+		completion_events AS MATERIALIZED (
+			SELECT r.id AS item_id, (
+				SELECT MAX(ih.changed_at)
+				FROM item_history ih
+				JOIN completed_statuses cs ON cs.id = CAST(NULLIF(ih.new_value, '') AS INTEGER)
+				LEFT JOIN completed_statuses prev_cs ON prev_cs.id = CAST(NULLIF(ih.old_value, '') AS INTEGER)
+				WHERE ih.item_id = r.id AND ih.field_name = 'status_id'
+				  AND prev_cs.id IS NULL
+			) AS completed_at
+			FROM review_items r
+			WHERE r.workspace_id IN (%s)
 		)
 		SELECT i.id, i.workspace_id, i.title, i.description,
 		       i.created_at, i.updated_at,
@@ -424,9 +434,7 @@ func (h *ReviewHandler) GetCompletedItems(w http.ResponseWriter, r *http.Request
 		FROM completion_events ce
 		JOIN items i ON i.id = ce.item_id
 		JOIN workspaces w ON i.workspace_id = w.id
-		WHERE (i.assignee_id = ? OR (w.is_personal = true AND w.owner_id = ?))
-		  AND i.workspace_id IN (%s)
-		  AND DATE(ce.completed_at) >= ?
+		WHERE DATE(ce.completed_at) >= ?
 		  AND DATE(ce.completed_at) <= ?
 		ORDER BY ce.completed_at DESC`, workspacePlaceholders)
 
