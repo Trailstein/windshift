@@ -54,6 +54,7 @@ type GitHubProvider struct {
 	installationID          int64
 	installationToken       string
 	installationTokenExpiry *time.Time
+	installationPermissions map[string]string
 }
 
 // NewGitHubProvider creates a new GitHub provider instance
@@ -307,13 +308,15 @@ func (g *GitHubProvider) GetInstallationAccessToken(ctx context.Context, install
 	}
 
 	var tokenResp struct {
-		Token     string    `json:"token"`
-		ExpiresAt time.Time `json:"expires_at"`
+		Token       string            `json:"token"`
+		ExpiresAt   time.Time         `json:"expires_at"`
+		Permissions map[string]string `json:"permissions"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
 		return "", nil, err
 	}
 
+	g.installationPermissions = tokenResp.Permissions
 	return tokenResp.Token, &tokenResp.ExpiresAt, nil
 }
 

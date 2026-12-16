@@ -103,6 +103,7 @@ func RegisterSCMRoutes(deps *Deps) {
 	if deps.SCM.IssueSync != nil {
 		api.HandleH("GET /workspaces/{id}/issue-sync", auth(wsView(http.HandlerFunc(deps.SCM.IssueSync.GetSyncConfig))))
 		api.HandleH("POST /workspaces/{id}/issue-sync", auth(wsAdmin(http.HandlerFunc(deps.SCM.IssueSync.CreateSyncConfig))))
+		api.HandleH("POST /workspaces/{id}/issue-sync/preflight", auth(wsAdmin(http.HandlerFunc(deps.SCM.IssueSync.Preflight))))
 		api.HandleH("PUT /workspaces/{id}/issue-sync", auth(wsAdmin(http.HandlerFunc(deps.SCM.IssueSync.UpdateSyncConfig))))
 		api.HandleH("DELETE /workspaces/{id}/issue-sync", auth(wsAdmin(http.HandlerFunc(deps.SCM.IssueSync.DeleteSyncConfig))))
 		api.HandleH("POST /workspaces/{id}/issue-sync/trigger", auth(wsAdmin(http.HandlerFunc(deps.SCM.IssueSync.TriggerSync))))

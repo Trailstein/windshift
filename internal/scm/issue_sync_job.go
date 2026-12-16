@@ -27,6 +27,14 @@ type syncJob struct {
 
 const sweepInterval = 24 * time.Hour
 
+type syncSource int
+
+const (
+	initialSync syncSource = iota
+	manualSync
+	scheduledSync
+)
+
 func newSyncJob(s *IssueSyncService, provider IssueProvider, cfg *models.IssueSyncConfig, name string, scheduled bool) (*syncJob, error) {
 	owner, repo, ok := strings.Cut(name, "/")
 	if !ok {
@@ -57,7 +65,8 @@ func newSyncJob(s *IssueSyncService, provider IssueProvider, cfg *models.IssueSy
 // Each config stays locked from loading its cursor to committing or yielding
 // on failure. A short rate-limit delay only stalls the loop if nobody else
 // can make progress. Longer delays belong to the next eligible poll.
-func (s *IssueSyncService) runSyncJobs(ctx context.Context, ids []int, scheduled bool) error {
+func (s *IssueSyncService) runSyncJobs(ctx context.Context, ids []int, source syncSource) error {
+	scheduled := source == scheduledSync
 	var jobs []*syncJob
 	var failures []error
 	for _, id := range ids {
@@ -71,7 +80,7 @@ func (s *IssueSyncService) runSyncJobs(ctx context.Context, ids []int, scheduled
 			}
 			return ErrSyncInProgress
 		}
-		job, err := s.loadSyncJob(ctx, id, scheduled)
+		job, err := s.loadSyncJob(ctx, id, source)
 		if err != nil {
 			unlock()
 			if !scheduled || !errors.Is(err, ErrRateLimited) {

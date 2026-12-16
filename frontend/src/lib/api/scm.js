@@ -184,6 +184,11 @@ export const itemSCMLinks = {
 // GitHub issue-sync configuration and status.
 export const issueSync = {
   getConfig: (workspaceId) => fetchAPI(`/workspaces/${workspaceId}/issue-sync`),
+  preflight: (workspaceId, repositoryId) =>
+    fetchAPI(`/workspaces/${workspaceId}/issue-sync/preflight`, {
+      method: 'POST',
+      body: JSON.stringify({ workspace_repository_id: repositoryId }),
+    }),
 
   createConfig: (workspaceId, data) =>
     fetchAPI(`/workspaces/${workspaceId}/issue-sync`, {

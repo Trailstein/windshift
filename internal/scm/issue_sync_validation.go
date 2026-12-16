@@ -85,17 +85,28 @@ func (s *IssueSyncService) validateSyncRun(ctx context.Context, cfg *models.Issu
 		DefaultItemTypeID: cfg.DefaultItemTypeID,
 		DefaultPriorityID: cfg.DefaultPriorityID,
 	}, cfg)
-	return s.validateSyncConfig(ctx, cfg.WorkspaceID, req)
-}
-
-func (s *IssueSyncService) validateSyncConfig(ctx context.Context, workspaceID int, req models.IssueSyncConfigRequest) error {
 	owner, err := repository.NewSCMWorkspaceRepository(s.db).GetActiveRepositoryWorkspaceID(req.WorkspaceRepositoryID)
-	if errors.Is(err, repository.ErrNotFound) || (err == nil && owner != workspaceID) {
+	if errors.Is(err, repository.ErrNotFound) || (err == nil && owner != cfg.WorkspaceID) {
 		return invalidSyncField("workspace_repository_id", "select an active repository in this workspace")
 	}
 	if err != nil {
 		return err
 	}
+	return s.validateSyncMappings(ctx, cfg.WorkspaceID, req)
+}
+
+func (s *IssueSyncService) checkSyncSave(ctx context.Context, workspaceID int, req models.IssueSyncConfigRequest) (*models.IssueSyncCapabilities, error) {
+	target, err := s.syncTarget(ctx, workspaceID, req.WorkspaceRepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateSyncMappings(ctx, workspaceID, req); err != nil || !req.SyncEnabled {
+		return nil, err
+	}
+	return s.checkSyncAccess(ctx, target, req)
+}
+
+func (s *IssueSyncService) validateSyncMappings(ctx context.Context, workspaceID int, req models.IssueSyncConfigRequest) error {
 	var mappings issueSyncMappings
 	if err := mappings.decode(req); err != nil {
 		return err

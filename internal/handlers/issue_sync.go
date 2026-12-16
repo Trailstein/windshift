@@ -81,6 +81,10 @@ func decodeSyncConfig(w http.ResponseWriter, r *http.Request, req *models.IssueS
 }
 
 func respondSyncConfigError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, scm.ErrRateLimited) {
+		respondTooManyRequests(w, r, "The provider rate limit was reached. Retry after the limit resets.")
+		return
+	}
 	var invalid *validation.ValidationError
 	if errors.As(err, &invalid) {
 		respondValidationError(w, r, invalid.Error())
@@ -150,6 +154,21 @@ func (h *IssueSyncHandler) GetSyncConfig(w http.ResponseWriter, r *http.Request)
 	respondJSONOK(w, config)
 }
 
+// Preflight checks a draft without saving it or provisioning hooks.
+func (h *IssueSyncHandler) Preflight(w http.ResponseWriter, r *http.Request) {
+	_, workspaceID, ok := h.requireAuthWorkspaceID(w, r)
+	var req models.IssueSyncConfigRequest
+	if !ok || !decodeSyncConfig(w, r, &req) {
+		return
+	}
+	capabilities, err := h.issueSyncService.PreflightIssueSync(r.Context(), workspaceID, req)
+	if err != nil {
+		respondSyncConfigError(w, r, err)
+		return
+	}
+	respondJSONOK(w, capabilities)
+}
+
 // CreateSyncConfig creates a new issue sync configuration.
 func (h *IssueSyncHandler) CreateSyncConfig(w http.ResponseWriter, r *http.Request) {
 	user, workspaceID, ok := h.requireAuthWorkspaceID(w, r)
@@ -162,19 +181,13 @@ func (h *IssueSyncHandler) CreateSyncConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if _, err := h.issueSyncService.CreateSyncConfig(r.Context(), workspaceID, user.ID, req); err != nil {
+	config, err := h.issueSyncService.CreateSyncConfig(r.Context(), workspaceID, user.ID, req)
+	if err != nil {
 		if errors.Is(err, scm.ErrSyncConfigExists) {
 			respondConflict(w, r, "issue sync config already exists for this workspace")
 			return
 		}
 		respondSyncConfigError(w, r, err)
-		return
-	}
-
-	// Fetch and return the created config
-	config, err := h.issueSyncService.GetSyncConfigForWorkspace(r.Context(), workspaceID)
-	if err != nil {
-		respondInternalError(w, r, err)
 		return
 	}
 
@@ -209,14 +222,9 @@ func (h *IssueSyncHandler) UpdateSyncConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := h.issueSyncService.UpdateSyncConfig(r.Context(), config, req); err != nil {
-		respondSyncConfigError(w, r, err)
-		return
-	}
-
-	updated, err := h.issueSyncService.GetSyncConfigForWorkspace(r.Context(), workspaceID)
+	updated, err := h.issueSyncService.UpdateSyncConfig(r.Context(), config, req)
 	if err != nil {
-		respondInternalError(w, r, err)
+		respondSyncConfigError(w, r, err)
 		return
 	}
 
@@ -241,19 +249,28 @@ func (h *IssueSyncHandler) afterSyncConfigSaved(ctx context.Context, config *mod
 	if config == nil || !config.SyncEnabled {
 		return
 	}
-	if h.webhookProvisioner != nil {
-		err := h.webhookProvisioner.EnsureManagedWebhook(ctx, config.WorkspaceRepositoryID)
-		switch {
-		case err == nil:
-		case errors.Is(err, ErrManagedWebhookUnsupported), errors.Is(err, ErrWebhookCallbackUnavailable):
-			// Polling-only mode; not a failure and not retried automatically.
-		default:
-			slog.Warn("issue sync webhook provisioning failed",
-				slog.Int("workspace_repository_id", config.WorkspaceRepositoryID), slog.Any("error", err))
+	if caps := config.Capabilities; h.webhookProvisioner != nil && caps != nil {
+		if caps.Webhook == scm.AccessAllowed || caps.Webhook == scm.AccessUnknown {
+			err := h.webhookProvisioner.EnsureManagedWebhook(ctx, config.WorkspaceRepositoryID)
+			switch {
+			case err == nil:
+				caps.Webhook = scm.AccessAllowed
+			case errors.Is(err, ErrWebhookCallbackUnavailable):
+				caps.Webhook = scm.NoWebhookCallback
+			case errors.Is(err, scm.ErrForbidden), errors.Is(err, scm.ErrNotFound), errors.Is(err, ErrManagedWebhookUnsupported):
+				caps.Webhook = scm.AccessDenied
+			default:
+				caps.Webhook = scm.WebhookUnavailable
+			}
 		}
-		recordedErr := err
-		if errors.Is(err, ErrManagedWebhookUnsupported) {
-			recordedErr = nil
+		var recordedErr error
+		switch caps.Webhook {
+		case scm.NoWebhookCallback:
+			recordedErr = ErrWebhookCallbackUnavailable
+		case scm.AccessDenied:
+			recordedErr = errors.New("polling only: grant the workspace connection permission to manage repository webhooks, then save again")
+		case scm.WebhookUnavailable:
+			recordedErr = errors.New("polling only: webhook setup was unavailable. Check the provider and callback URL, then save again")
 		}
 		if provisionErr := h.issueSyncService.RecordWebhookProvisioning(ctx, config.WorkspaceRepositoryID, recordedErr); provisionErr != nil {
 			slog.Warn("record issue sync webhook provisioning", slog.Any("error", provisionErr))
@@ -326,7 +343,7 @@ func (h *IssueSyncHandler) TriggerSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.issueSyncService.TriggerSync(r.Context(), config.ID); err != nil {
+	if err := h.issueSyncService.TriggerManualSync(r.Context(), config.ID); err != nil {
 		if errors.Is(err, scm.ErrRateLimited) {
 			respondTooManyRequests(w, r, "The provider rate limit was reached. Check sync status for the retry time.")
 			return

@@ -25,14 +25,15 @@ import (
 // IssueSyncService reconciles remote issues into Windshift items. It is
 // provider-agnostic; GitHub and Forgejo/Gitea implement the issue surface.
 type IssueSyncService struct {
-	workspaceUsers *services.WorkspaceUserResolver
-	httpClients    *HTTPClientPool
-	db             database.Database
-	encryption     *sso.SecretEncryption
-	issueLocks     [issueLockCount]sync.Mutex
-	configMu       sync.Mutex
-	configLocks    map[int]bool
-	userService    interface {
+	workspaceUsers    *services.WorkspaceUserResolver
+	httpClients       *HTTPClientPool
+	callbackAvailable bool
+	db                database.Database
+	encryption        *sso.SecretEncryption
+	issueLocks        [issueLockCount]sync.Mutex
+	configMu          sync.Mutex
+	configLocks       map[int]bool
+	userService       interface {
 		GetByID(int) (*models.User, error)
 	}
 }
@@ -128,7 +129,7 @@ func (s *IssueSyncService) SyncAll(ctx context.Context) error {
 		return fmt.Errorf("iterate issue sync configs: %w", err)
 	}
 
-	return s.runSyncJobs(ctx, ids, true)
+	return s.runSyncJobs(ctx, ids, scheduledSync)
 }
 
 // issueSyncOverlap widens the incremental window so records whose remote
@@ -572,16 +573,9 @@ func (s *IssueSyncService) PushStatusToGitHub(ctx context.Context, itemID, newSt
 	// is the signal to the next inbound sync to skip one cycle (loopback
 	// prevention), so we only set it if we actually issue the GitHub PATCH.
 	// Setting it earlier and bailing on preflight would wedge the item.
-	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
-	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
+	issueProvider, err := s.issueProvider(ctx, connectionID)
 	if err != nil {
 		slog.Error("resolve provider for status pushback", "config_id", configID, "error", err)
-		return
-	}
-
-	issueProvider, ok := provider.(IssueProvider)
-	if !ok {
-		slog.Error("provider does not support issues for pushback", "config_id", configID)
 		return
 	}
 
@@ -1146,13 +1140,9 @@ func (s *IssueSyncService) VerifyRepositoryInWorkspace(ctx context.Context, work
 	return repoWorkspaceID == workspaceID, nil
 }
 
-// CreateSyncConfig inserts a new issue sync configuration row, applying the
-// caller-supplied request defaults. Returns the new config ID.
-func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, workspaceID, createdByUserID int, req models.IssueSyncConfigRequest) (int, error) {
+// CreateSyncConfig validates the draft before enabling any provider operations.
+func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, workspaceID, createdByUserID int, req models.IssueSyncConfigRequest) (*models.IssueSyncConfig, error) {
 	req = syncConfigDefaults(req, &models.IssueSyncConfig{})
-	if err := s.validateSyncConfig(ctx, workspaceID, req); err != nil {
-		return 0, err
-	}
 	var existingID int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT isc.id
@@ -1163,14 +1153,16 @@ func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, workspaceID, cr
 		LIMIT 1
 	`, workspaceID).Scan(&existingID)
 	if err == nil {
-		return 0, ErrSyncConfigExists
+		return nil, ErrSyncConfigExists
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("check existing sync config: %w", err)
+		return nil, fmt.Errorf("check existing sync config: %w", err)
 	}
-
-	var configID int
-	err = s.db.QueryRowWriteContext(ctx, `
+	capabilities, err := s.checkSyncSave(ctx, workspaceID, req)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.db.ExecWriteContext(ctx, `
 		INSERT INTO issue_sync_configs (
 			workspace_repository_id, sync_enabled,
 			status_mapping, reverse_status_mapping,
@@ -1179,7 +1171,6 @@ func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, workspaceID, cr
 			default_item_type_id, default_priority_id,
 			sync_comments, created_by
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id
 	`,
 		req.WorkspaceRepositoryID, req.SyncEnabled,
 		req.StatusMapping, req.ReverseStatusMapping,
@@ -1187,20 +1178,24 @@ func (s *IssueSyncService) CreateSyncConfig(ctx context.Context, workspaceID, cr
 		req.AssigneeMappings, req.MilestoneMappings,
 		req.DefaultItemTypeID, req.DefaultPriorityID,
 		req.SyncComments, createdByUserID,
-	).Scan(&configID)
-	return configID, err
+	)
+	if err != nil {
+		return nil, err
+	}
+	return s.savedConfig(ctx, workspaceID, capabilities)
 }
 
 // UpdateSyncConfig updates the writable fields on a sync config row.
-func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, config *models.IssueSyncConfig, req models.IssueSyncConfigRequest) error {
+func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, config *models.IssueSyncConfig, req models.IssueSyncConfigRequest) (*models.IssueSyncConfig, error) {
 	req = syncConfigDefaults(req, config)
 	if req.WorkspaceRepositoryID != config.WorkspaceRepositoryID {
-		return invalidSyncField("workspace_repository_id", "cannot change the repository of an existing sync")
+		return nil, invalidSyncField("workspace_repository_id", "cannot change the repository of an existing sync")
 	}
-	if err := s.validateSyncConfig(ctx, config.WorkspaceID, req); err != nil {
-		return err
+	capabilities, err := s.checkSyncSave(ctx, config.WorkspaceID, req)
+	if err != nil {
+		return nil, err
 	}
-	return requireSyncWrite(s.db.ExecWriteContext(ctx, `
+	err = requireSyncWrite(s.db.ExecWriteContext(ctx, `
 		UPDATE issue_sync_configs SET
 			sync_progress = CASE WHEN filter_labels = ? AND sync_comments = ? THEN sync_progress ELSE '{}' END,
 			sync_enabled = ?, status_mapping = ?, reverse_status_mapping = ?,
@@ -1216,6 +1211,22 @@ func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, config *models.
 		req.DefaultItemTypeID, req.DefaultPriorityID,
 		req.SyncComments, config.ID, config.WorkspaceRepositoryID,
 	))
+	if err != nil {
+		return nil, err
+	}
+	return s.savedConfig(ctx, config.WorkspaceID, capabilities)
+}
+
+func (s *IssueSyncService) savedConfig(ctx context.Context, workspaceID int, capabilities *models.IssueSyncCapabilities) (*models.IssueSyncConfig, error) {
+	cfg, err := s.GetSyncConfigForWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, sql.ErrNoRows
+	}
+	cfg.Capabilities = capabilities
+	return cfg, nil
 }
 
 // DeleteSyncConfig removes a sync config row. Cascades clean up linked
@@ -1277,13 +1288,18 @@ func (s *IssueSyncService) GetSyncedItems(ctx context.Context, config *models.Is
 
 // TriggerSync runs a single sync for a specific config.
 func (s *IssueSyncService) TriggerSync(ctx context.Context, configID int) error {
-	return s.runSyncJobs(ctx, []int{configID}, false)
+	return s.runSyncJobs(ctx, []int{configID}, initialSync)
 }
 
-func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, scheduled bool) (*syncJob, error) {
-	var repoName string
+// TriggerManualSync checks the live connection within the same lock as the import.
+func (s *IssueSyncService) TriggerManualSync(ctx context.Context, configID int) error {
+	return s.runSyncJobs(ctx, []int{configID}, manualSync)
+}
+
+func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, source syncSource) (*syncJob, error) {
+	scheduled := source == scheduledSync
+	var target issueSyncTarget
 	var progress string
-	var connectionID int
 	var config models.IssueSyncConfig
 	var lastSync sql.NullTime
 	var defaultItemType, defaultPriority sql.NullInt64
@@ -1294,7 +1310,7 @@ func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, schedu
 			   isc.assignee_mappings, isc.milestone_mappings,
 			   isc.default_item_type_id, isc.default_priority_id, isc.sync_comments,
 			   isc.last_full_sync_at, isc.sync_progress,
-			   wr.repository_name, wr.workspace_scm_connection_id,
+			   wr.repository_name, wr.repository_external_id, wr.workspace_scm_connection_id,
 			   wsc.workspace_id
 		FROM issue_sync_configs isc
 		JOIN workspace_repositories wr ON wr.id = isc.workspace_repository_id
@@ -1307,7 +1323,7 @@ func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, schedu
 		&config.AssigneeMappings, &config.MilestoneMappings,
 		&defaultItemType, &defaultPriority, &config.SyncComments,
 		&lastSync, &progress,
-		&repoName, &connectionID, &config.WorkspaceID,
+		&target.name, &target.externalID, &target.connectionID, &config.WorkspaceID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
@@ -1333,18 +1349,42 @@ func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, schedu
 	if err := s.validateSyncRun(ctx, &config); err != nil {
 		return nil, s.recordSyncError(config.ID, err)
 	}
-	provider, err := s.issueProvider(ctx, connectionID)
+	provider, err := s.issueProvider(ctx, target.connectionID)
 	if err != nil {
 		return nil, s.recordSyncError(config.ID, err)
 	}
-	return newSyncJob(s, provider, &config, repoName, scheduled)
+	if source == manualSync {
+		if _, err = s.probeSyncAccess(ctx, provider, target, config.ReverseStatusMapping, config.SyncComments); err != nil {
+			return nil, err
+		}
+	}
+	return newSyncJob(s, provider, &config, target.name, scheduled)
 }
 
 func (s *IssueSyncService) issueProvider(ctx context.Context, connectionID int) (IssueProvider, error) {
-	resolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
-	provider, err := resolver.GetProviderForConnection(ctx, connectionID)
+	resolver := NewCredentialResolver(s.db, s.encryption, s.httpClients).WithoutProviderPAT()
+	creds, err := resolver.GetCredentialsByConnectionID(ctx, connectionID)
 	if err != nil {
-		return nil, fmt.Errorf("resolve provider: %w", err)
+		return nil, invalidSyncField("connection", "configure a workspace token or reconnect the workspace account in Source Control")
+	}
+	if creds.ProviderType != models.SCMProviderTypeGitHub && creds.ProviderType != models.SCMProviderTypeGitea {
+		return nil, unsupportedIssueSync()
+	}
+	switch creds.AuthMethod {
+	case models.SCMAuthMethodGitHubApp:
+		if creds.ProviderType != models.SCMProviderTypeGitHub || creds.GitHubAppID == "" || creds.GitHubAppPrivateKey == "" || creds.GitHubAppInstallationID == "" || creds.GitHubAppInstallationID == "0" {
+			return nil, invalidSyncField("connection", "complete the GitHub App installation in Source Control")
+		}
+	case models.SCMAuthMethodPAT, models.SCMAuthMethodOAuth:
+		if creds.PersonalAccessToken == "" && creds.OAuthAccessToken == "" {
+			return nil, invalidSyncField("connection", "connect a workspace account or configure a workspace token in Source Control")
+		}
+	default:
+		return nil, invalidSyncField("connection", "choose a workspace token, OAuth account or GitHub App installation")
+	}
+	provider, err := resolver.CreateProvider(creds)
+	if err != nil {
+		return nil, invalidSyncField("connection", "check the provider URL and credentials in Source Control")
 	}
 	issues, ok := provider.(IssueProvider)
 	if !ok {
@@ -1540,8 +1580,7 @@ func (s *IssueSyncService) resolveProviderForRepo(ctx context.Context, workspace
 		return nil, "", fmt.Errorf("lookup repo: %w", err)
 	}
 
-	credResolver := NewCredentialResolver(s.db, s.encryption, s.httpClients)
-	provider, err := credResolver.GetProviderForConnection(ctx, connectionID)
+	provider, err := s.issueProvider(ctx, connectionID)
 	if err != nil {
 		return nil, "", err
 	}

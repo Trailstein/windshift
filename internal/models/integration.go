@@ -248,28 +248,36 @@ const (
 
 // IssueSyncConfig represents a per-workspace-repository issue sync configuration
 type IssueSyncConfig struct {
-	ID                    int                `json:"id"`
-	WorkspaceRepositoryID int                `json:"workspace_repository_id"`
-	SyncEnabled           bool               `json:"sync_enabled"`
-	StatusMapping         string             `json:"status_mapping"`
-	ReverseStatusMapping  string             `json:"reverse_status_mapping"`
-	LabelSyncMode         IssueSyncLabelMode `json:"label_sync_mode"`
-	LabelMappings         string             `json:"label_mappings"`
-	FilterLabels          string             `json:"filter_labels"`
-	AssigneeMappings      string             `json:"assignee_mappings"`
-	MilestoneMappings     string             `json:"milestone_mappings"`
-	DefaultItemTypeID     *int               `json:"default_item_type_id,omitempty"`
-	DefaultPriorityID     *int               `json:"default_priority_id,omitempty"`
-	SyncComments          bool               `json:"sync_comments"`
-	LastFullSyncAt        *time.Time         `json:"last_full_sync_at,omitempty"`
-	Progress              IssueSyncProgress  `json:"-"`
-	LastSyncError         string             `json:"last_sync_error,omitempty"`
-	CreatedBy             *int               `json:"created_by,omitempty"`
-	CreatedAt             time.Time          `json:"created_at"`
-	UpdatedAt             time.Time          `json:"updated_at"`
-	RepositoryName        string             `json:"repository_name,omitempty"`
-	WorkspaceID           int                `json:"workspace_id,omitempty"`
-	SyncedItemCount       int                `json:"synced_item_count,omitempty"`
+	ID                    int                    `json:"id"`
+	WorkspaceRepositoryID int                    `json:"workspace_repository_id"`
+	SyncEnabled           bool                   `json:"sync_enabled"`
+	StatusMapping         string                 `json:"status_mapping"`
+	ReverseStatusMapping  string                 `json:"reverse_status_mapping"`
+	LabelSyncMode         IssueSyncLabelMode     `json:"label_sync_mode"`
+	LabelMappings         string                 `json:"label_mappings"`
+	FilterLabels          string                 `json:"filter_labels"`
+	AssigneeMappings      string                 `json:"assignee_mappings"`
+	MilestoneMappings     string                 `json:"milestone_mappings"`
+	DefaultItemTypeID     *int                   `json:"default_item_type_id,omitempty"`
+	DefaultPriorityID     *int                   `json:"default_priority_id,omitempty"`
+	SyncComments          bool                   `json:"sync_comments"`
+	LastFullSyncAt        *time.Time             `json:"last_full_sync_at,omitempty"`
+	Progress              IssueSyncProgress      `json:"-"`
+	Capabilities          *IssueSyncCapabilities `json:"capabilities,omitempty"`
+	LastSyncError         string                 `json:"last_sync_error,omitempty"`
+	CreatedBy             *int                   `json:"created_by,omitempty"`
+	CreatedAt             time.Time              `json:"created_at"`
+	UpdatedAt             time.Time              `json:"updated_at"`
+	RepositoryName        string                 `json:"repository_name,omitempty"`
+	WorkspaceID           int                    `json:"workspace_id,omitempty"`
+	SyncedItemCount       int                    `json:"synced_item_count,omitempty"`
+}
+
+// IssueSyncCapabilities reports what the connection disclosed without a test write.
+type IssueSyncCapabilities struct {
+	IssueRead  bool   `json:"issue_read"`
+	IssueWrite string `json:"issue_write"`
+	Webhook    string `json:"webhook"`
 }
 
 // IssueSyncProgress is the durable cursor for one repository. RemainingPages

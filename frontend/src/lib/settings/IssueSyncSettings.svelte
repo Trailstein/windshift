@@ -41,6 +41,8 @@
   let selectedRepoId = $state(0);
   const repositoryId = $derived(config?.workspace_repository_id ?? selectedRepoId);
   const activeRepository = $derived(linkedRepos.find(repo => repo.id === repositoryId));
+  const unsupported = $derived(activeRepository?.provider_type &&
+    !['github', 'gitea'].includes(activeRepository.provider_type));
   let statuses = $state([]);
   let itemTypes = $state([]);
   let priorities = $state([]);
@@ -88,6 +90,30 @@
   });
 
   let filterLabelInput = $state('');
+  let capabilities = $state(null);
+  let accessError = $state('');
+  let saveError = $state('');
+  let checkingAccess = $state(false);
+  let accessRequest = 0;
+  const needsWrite = $derived(formData.sync_comments || Object.keys(formData.reverse_status_mapping).length > 0);
+  const writeDenied = $derived(needsWrite && capabilities?.issue_write === 'denied');
+
+  async function checkAccess() {
+    const request = ++accessRequest;
+    capabilities = null;
+    accessError = '';
+    saveError = '';
+    checkingAccess = formData.sync_enabled && !!activeRepository && !unsupported;
+    if (!checkingAccess) return;
+    try {
+      const result = await issueSync.preflight(workspaceId, repositoryId);
+      if (request === accessRequest) capabilities = result;
+    } catch (error) {
+      if (request === accessRequest) accessError = error.message || String(error);
+    } finally {
+      if (request === accessRequest) checkingAccess = false;
+    }
+  }
   let newAssigneeGH = $state('');
   let newAssigneeWS = $state(null);
 
@@ -172,6 +198,7 @@
   async function saveConfig() {
     if (!canSave) return;
     saving = true;
+    saveError = '';
     try {
       const payload = {
         workspace_repository_id: repositoryId,
@@ -197,11 +224,17 @@
         config = await issueSync.createConfig(workspaceId, payload);
       }
       if (config) {
+        capabilities = config.capabilities;
+        accessError = '';
         populateForm(config);
         await loadSyncDetails();
       }
       successToast(t('issueSync.saved'));
     } catch (error) {
+      if (formData.sync_enabled && error.status === 400) {
+        capabilities = null;
+        saveError = error.message || String(error);
+      }
       errorToast('Failed to save: ' + (error.message || error));
     } finally {
       saving = false;
@@ -215,6 +248,10 @@
       await issueSync.deleteConfig(workspaceId);
       config = null;
       selectedRepoId = 0;
+      accessRequest++;
+      capabilities = null;
+      accessError = '';
+      checkingAccess = false;
       formData = {
         sync_enabled: false,
         status_mapping: { open: null, closed: null },
@@ -290,8 +327,8 @@
   let statusError = $state('');
   let statusRetry = $state(0);
   const canSave = $derived(
-    activeRepository && !loadingStatuses && !statusError &&
-    (!formData.sync_enabled || (formData.default_item_type_id &&
+    activeRepository && !unsupported && !loadingStatuses && !statusError &&
+    (!formData.sync_enabled || (!checkingAccess && !writeDenied && !accessError && formData.default_item_type_id &&
       formData.status_mapping.open && formData.status_mapping.closed))
   );
 
@@ -369,10 +406,16 @@
         dataTestid="issue-sync-repository"
         disabled={!!config || saving}
         value={String(repositoryId)}
-        onchange={(value) => selectedRepoId = Number(value)}
+        onchange={(value) => {
+          selectedRepoId = Number(value);
+          checkAccess();
+        }}
         options={repoOptions}
         size="medium"
       />
+      {#if unsupported}
+        <AlertBox class="mt-3" variant="warning" message={t('issueSync.unsupported')} />
+      {/if}
     </Card>
 
     <!-- Enable/Disable Toggle -->
@@ -382,8 +425,35 @@
           <Label>{t('issueSync.enabled')}</Label>
           <p class="text-xs" style="color: var(--ds-text-subtle);">{t('issueSync.enabledDescription')}</p>
         </div>
-        <Toggle dataTestid="issue-sync-enabled" bind:checked={formData.sync_enabled} />
+        <Toggle dataTestid="issue-sync-enabled" disabled={saving} bind:checked={formData.sync_enabled} onchange={checkAccess} />
       </div>
+      {#if formData.sync_enabled && activeRepository && !unsupported}
+        <div class="mt-3 space-y-2" aria-live="polite" data-testid="issue-sync-access">
+          <Button dataTestid="issue-sync-check" size="sm" variant="secondary" loading={checkingAccess} disabled={saving || checkingAccess} onclick={checkAccess}>
+            {t('issueSync.checkAccess')}
+          </Button>
+          {#if accessError || saveError}
+            <AlertBox message={accessError || saveError} />
+          {:else if capabilities}
+            {#if writeDenied}
+              <AlertBox message={t('issueSync.writeRequired')} />
+            {:else if needsWrite && capabilities.issue_write === 'unknown'}
+              <AlertBox variant="warning" message={t('issueSync.writeUnknown')} />
+            {/if}
+            {#if capabilities.webhook === 'no_callback'}
+              <AlertBox variant="warning" message={t('issueSync.noCallback')} />
+            {:else if capabilities.webhook === 'denied'}
+              <AlertBox variant="warning" message={t('issueSync.noHookAccess')} />
+            {:else if capabilities.webhook === 'unavailable'}
+              <AlertBox variant="warning" message={t('issueSync.hookUnavailable')} />
+            {:else if capabilities.webhook === 'unknown'}
+              <AlertBox variant="info" message={t('issueSync.hookUnknown')} />
+            {:else if !writeDenied}
+              <AlertBox variant="success" message={t('issueSync.accessReady')} />
+            {/if}
+          {/if}
+        </div>
+      {/if}
     </Card>
 
     <!-- Item Type Selection -->
@@ -601,7 +671,7 @@
           <Label>{t('issueSync.syncStatus')}</Label>
           <Button
             dataTestid="issue-sync-trigger"
-            disabled={!activeRepository || syncStatus?.running}
+            disabled={!activeRepository || unsupported || syncStatus?.running}
             size="sm"
             variant="secondary"
             onclick={triggerSync}

@@ -6,7 +6,9 @@ export async function loadIssueSyncLinkedRepositories(workspaceId) {
   });
   return (Array.isArray(connections) ? connections : []).flatMap((connection) => {
     if (connection?.enabled === false || !Array.isArray(connection?.repositories)) return [];
-    return connection.repositories.filter((repository) => repository.is_active !== false);
+    return connection.repositories
+      .filter((repository) => repository.is_active !== false)
+      .map((repository) => ({ ...repository, provider_type: connection.provider_type }));
   });
 }
 

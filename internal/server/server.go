@@ -1186,6 +1186,7 @@ func (s *Server) initialize() error {
 	scmSyncService := scm.NewSyncService(s.db, scmProviderHandler.GetEncryption(), s.scmHTTPClients)
 
 	issueSyncService := scm.NewIssueSyncService(s.db, scmProviderHandler.GetEncryption(), s.scmHTTPClients)
+	issueSyncService.SetWebhookBaseURL(scmBaseURL)
 	issueSyncService.SetWorkspaceUsers(workspaceUsers)
 	issueSyncService.SetUserService(services.NewUserReadService(s.db))
 	scmItemLinksHandler.SetIssueSync(issueSyncService)

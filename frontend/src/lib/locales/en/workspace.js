@@ -1483,6 +1483,16 @@ export default {
     comments: 'Comment Sync',
     commentsDescription: 'Sync issue comments in both directions with the linked remote issue.',
     syncStatus: 'Sync Status',
+    checkAccess: 'Check repository access',
+    unsupported:
+      'Issue sync supports GitHub and Forgejo/Gitea only. A manual webhook cannot enable issue sync for this connection.',
+    writeRequired: 'Grant issue write access or clear reverse status mappings and turn off comment sync to import only.',
+    writeUnknown: 'The provider did not confirm write access. Sending status changes or comments may fail.',
+    noCallback: 'Polling only. Set BASE_URL to a public Windshift URL to receive webhooks.',
+    noHookAccess: 'Polling only. To receive webhooks, grant permission to manage repository webhooks and save again.',
+    hookUnavailable: 'Polling only. Check the provider and callback URL, then save again.',
+    hookUnknown: 'Windshift will try to set up webhooks when you save. If access is denied, polling will continue.',
+    accessReady: 'Issues are readable and webhook setup is available.',
     phase: 'Sync stage',
     phases: {
       issues: 'Issues',
