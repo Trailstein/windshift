@@ -126,6 +126,9 @@ func RunAgent(ctx context.Context, client Client, cfg AgentConfig, userMessage s
 	forceFinalWithoutTools := false
 
 	for i := 0; i < maxIter; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		tools := cfg.Tools
 		if cfg.ToolsFunc != nil {
 			tools = cfg.ToolsFunc()
@@ -169,11 +172,7 @@ func RunAgent(ctx context.Context, client Client, cfg AgentConfig, userMessage s
 
 		choice := resp.Choices[0]
 
-		// A response with no tool calls ends the loop. Classify why it ended so a
-		// truncated, filtered, or empty response is not mistaken for a real
-		// answer. Trust the presence of tool calls over the reported finish
-		// reason: providers disagree on the latter.
-		if len(choice.Message.ToolCalls) == 0 {
+		if len(choice.Message.ToolCalls) == 0 || suppressToolCalls(choice.FinishReason) {
 			answer := choice.Message.Content
 			stopReason := finalStopReason(choice.FinishReason, answer)
 			// A mutation already succeeded this run, so the model's summary is
@@ -213,6 +212,9 @@ func RunAgent(ctx context.Context, client Client, cfg AgentConfig, userMessage s
 		terminalCompletedThisTurn := false
 		freshExecutions := 0
 		for _, tc := range choice.Message.ToolCalls {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			start := time.Now()
 			isTerminalTool := cfg.TerminalTools != nil && cfg.TerminalTools[tc.Function.Name]
 			if !isTerminalTool && cfg.TerminalToolFunc != nil {
@@ -247,6 +249,9 @@ func RunAgent(ctx context.Context, client Client, cfg AgentConfig, userMessage s
 					result, execErr = executeTool(ctx, tc.Function.Name, tc.Function.Arguments)
 					freshExecutions++
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			if execErr != nil {
 				result = fmt.Sprintf(`{"error": "%s"}`, execErr.Error()) //nolint:gocritic // JSON string, not Go quoting
@@ -388,7 +393,16 @@ func wrapUntrustedToolResult(toolName, payload string) string {
 	return fmt.Sprintf(`<tool_result name=%q trust="untrusted">%s</tool_result>`, toolName, payload)
 }
 
-// finalStopReason classifies a no-tool-call response. Only an explicit stop
+func suppressToolCalls(finishReason string) bool {
+	switch finishReason {
+	case "length", "content_filter", "error", "unknown":
+		return true
+	default:
+		return false
+	}
+}
+
+// finalStopReason classifies a final response. Only an explicit stop
 // with text is a clean completion; everything else is surfaced to the caller so
 // it can fail, retry, or flag the run instead of presenting a partial answer.
 func finalStopReason(finishReason, content string) StopReason {

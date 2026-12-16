@@ -36,9 +36,13 @@ type providerHeaderTransport struct {
 	next          http.RoundTripper
 	userAgent     string
 	sessionHeader string
+	stripHeaders  []string
 }
 
 func (t *providerHeaderTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	for _, header := range t.stripHeaders {
+		request.Header.Del(header)
+	}
 	if t.userAgent != "" {
 		// Override the SDK's generic User-Agent: the provider asked the client
 		// to identify itself rather than impersonate an SDK or HTTP library.

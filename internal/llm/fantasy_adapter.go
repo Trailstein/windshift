@@ -16,7 +16,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openai"
 	fantasyschema "charm.land/fantasy/schema"
-	sdkoption "github.com/openai/openai-go/v3/option"
+	sdkoption "github.com/charmbracelet/openai-go/option"
 
 	"windshift/internal/toolschema"
 	"windshift/internal/utils"
@@ -122,11 +122,12 @@ func newFantasyClientWithHTTPClient(opts fantasyClientOptions, httpClient *http.
 	if transport == nil {
 		transport = utils.NewSSRFSafeTransport(opts.timeout)
 	}
-	httpClient.Transport = &providerHeaderTransport{
+	headers := &providerHeaderTransport{
 		next:          &reasoningReplayTransport{next: transport, state: client.replay},
 		userAgent:     opts.userAgent,
 		sessionHeader: opts.sessionHeader,
 	}
+	httpClient.Transport = headers
 
 	var provider fantasy.Provider
 	var err error
@@ -134,6 +135,13 @@ func newFantasyClientWithHTTPClient(opts fantasyClientOptions, httpClient *http.
 	case APIContractAnthropic:
 		endpoint, _ := url.Parse(opts.baseURL)
 		client.officialAnthropic = isOfficialAnthropicEndpoint(endpoint)
+		if !client.officialAnthropic {
+			headers.stripHeaders = []string{"Authorization"}
+			if opts.apiKey == "" {
+				opts.apiKey = "keyless"
+				headers.stripHeaders = append(headers.stripHeaders, "X-Api-Key")
+			}
+		}
 		provider, err = anthropic.New(
 			anthropic.WithBaseURL(strings.TrimRight(opts.baseURL, "/")),
 			anthropic.WithAPIKey(opts.apiKey),
