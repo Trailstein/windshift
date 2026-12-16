@@ -20,7 +20,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import X from '@lucide/svelte/icons/x';
   import Layers from '@lucide/svelte/icons/layers';
-  import { successToast, errorToast } from '../stores/toasts.svelte.js';
+  import { successToast, errorToast, surfaceError } from '../stores/toasts.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
   import ChipPicker from '../pickers/ChipPicker.svelte';
@@ -51,6 +51,26 @@
   let itemsPage = $state(1);
   let itemsRequest = 0;
   let syncStatus = $state(null);
+  const progress = $derived(syncStatus?.progress);
+
+  $effect(() => {
+    if (!config || (!syncing && !syncStatus?.running)) return;
+    const current = config;
+    const previous = syncStatus;
+    const timer = setTimeout(async () => {
+      try {
+        const status = await issueSync.getStatus(workspaceId);
+        if (config !== current || syncStatus !== previous) return;
+        syncStatus = status;
+        if (!status.running && !syncing) await loadItems(itemsPage);
+      } catch (error) {
+        if (config !== current || syncStatus !== previous) return;
+        syncStatus = { ...previous, running: false };
+        surfaceError(error, { context: 'Refresh issue sync status' });
+      }
+    }, 5000);
+    return () => clearTimeout(timer);
+  });
 
   // Form state
   let formData = $state({
@@ -176,7 +196,10 @@
       } else {
         config = await issueSync.createConfig(workspaceId, payload);
       }
-      if (config) populateForm(config);
+      if (config) {
+        populateForm(config);
+        await loadSyncDetails();
+      }
       successToast(t('issueSync.saved'));
     } catch (error) {
       errorToast('Failed to save: ' + (error.message || error));
@@ -220,13 +243,10 @@
     try {
       await issueSync.triggerSync(workspaceId);
       successToast(t('issueSync.syncTriggered'));
-      // Reload status after a brief delay
-      setTimeout(async () => {
-        await loadSyncDetails();
-        syncing = false;
-      }, 2000);
     } catch (error) {
       errorToast('Sync failed: ' + (error.message || error));
+    } finally {
+      await loadSyncDetails();
       syncing = false;
     }
   }
@@ -581,14 +601,14 @@
           <Label>{t('issueSync.syncStatus')}</Label>
           <Button
             dataTestid="issue-sync-trigger"
-            disabled={!activeRepository}
+            disabled={!activeRepository || syncStatus?.running}
             size="sm"
             variant="secondary"
             onclick={triggerSync}
             loading={syncing}
             icon={RefreshCw}
           >
-            {syncing ? t('issueSync.syncing') : t('issueSync.syncNow')}
+            {syncing || syncStatus?.running ? t('issueSync.syncing') : t('issueSync.syncNow')}
           </Button>
         </div>
         <div class="space-y-2 text-sm">
@@ -612,9 +632,39 @@
             <span style="color: var(--ds-text-subtle);">{t('issueSync.lastSync')}</span>
             <span style="color: var(--ds-text);">{formatDate(syncStatus?.last_sync_at)}</span>
           </div>
+          {#if progress}
+            <div class="space-y-2" aria-live="polite" data-testid="issue-sync-progress">
+              <div class="flex justify-between gap-2">
+                <span class="text-ds-text-subtle">{t('issueSync.phase')}</span>
+                <span>{t(`issueSync.phases.${progress.phase}`)}</span>
+              </div>
+              <div class="flex justify-between gap-2">
+                <span class="text-ds-text-subtle">{t('issueSync.completedPages')}</span>
+                <span>{progress.pages_completed}</span>
+              </div>
+              {#if progress.phase === 'issues' || progress.phase === 'comments'}
+                <div class="flex justify-between gap-2">
+                  <span class="text-ds-text-subtle">{t('issueSync.remainingPages')}</span>
+                  <span>{progress.remaining_pages ?? t('issueSync.unknownPages')}</span>
+                </div>
+              {/if}
+              {#if progress.failures}
+                <div class="flex justify-between gap-2">
+                  <span class="text-ds-text-subtle">{t('issueSync.failedAttempts')}</span>
+                  <span>{progress.failures}</span>
+                </div>
+              {/if}
+              {#if progress.retry_at}
+                <div class="flex justify-between gap-2">
+                  <span class="text-ds-text-subtle">{t('issueSync.retryAt')}</span>
+                  <span>{formatDate(progress.retry_at)}</span>
+                </div>
+              {/if}
+            </div>
+          {/if}
           <div class="flex justify-between">
             <span style="color: var(--ds-text-subtle);">{t('issueSync.lastSyncError')}</span>
-            <span style="color: {syncStatus?.last_sync_error ? 'var(--ds-text-danger)' : 'var(--ds-text-success)'};">
+            <span class="min-w-0 break-words text-right" style="color: {syncStatus?.last_sync_error ? 'var(--ds-text-danger)' : 'var(--ds-text-success)'};">
               {syncStatus?.last_sync_error || t('issueSync.noErrors')}
             </span>
           </div>

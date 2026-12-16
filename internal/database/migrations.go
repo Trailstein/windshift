@@ -4950,6 +4950,14 @@ END $$;
 		SQLite:        "CREATE INDEX IF NOT EXISTS idx_issue_sync_items_pending_backfill ON issue_sync_items(issue_sync_config_id) WHERE comment_backfill_pending",
 		Postgres:      "CREATE INDEX IF NOT EXISTS idx_issue_sync_items_pending_backfill ON issue_sync_items(issue_sync_config_id) WHERE comment_backfill_pending",
 	},
+	{
+		Version:       "20261216_issue_sync_progress",
+		Name:          "Resume issue sync from the last completed batch",
+		CheckSQLite:   sqliteColumnCheck("issue_sync_configs", "sync_progress"),
+		CheckPostgres: pgColumnCheck("issue_sync_configs", "sync_progress"),
+		SQLite:        "ALTER TABLE issue_sync_configs ADD COLUMN sync_progress TEXT NOT NULL DEFAULT '{}'",
+		Postgres:      "ALTER TABLE issue_sync_configs ADD COLUMN sync_progress TEXT NOT NULL DEFAULT '{}'",
+	},
 }
 
 // Overrides containing only obsolete IDs inherit defaults. Adding "tests"

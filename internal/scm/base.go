@@ -164,23 +164,64 @@ func paginationNext(header http.Header) (next, hasLink bool) {
 	return false, hasLink
 }
 
-// pagedResponseHasNext reports whether a paged collection has more rows. It
+// pageInfo reports whether a paged collection has more rows. It
 // compares the total with page*pageRows rather than a caller-tracked
 // accumulation because providers cap page sizes below the requested limit; a
 // short final page can cost one extra request but never drops rows. An empty
 // page is terminal: rows written during the sweep are read by the next run
 // from its run-start checkpoint.
-func pagedResponseHasNext(header http.Header, page, pageRows, requestedLimit int) bool {
+func pageInfo(header http.Header, page, pageRows, requestedLimit int) PageInfo {
 	if pageRows == 0 {
-		return false
+		return PageInfo{}
+	}
+	info := PageInfo{HasNext: pageRows == requestedLimit}
+	if total, ok := totalCount(header); ok {
+		remaining := max(0, (total-1)/pageRows+1-page)
+		info.Remaining = &remaining
+		info.HasNext = remaining > 0
 	}
 	if next, hasLink := paginationNext(header); hasLink {
-		return next
+		info.HasNext = next
+		for _, value := range header.Values("Link") {
+			for _, link := range strings.Split(value, ",") {
+				if raw, _, ok := strings.Cut(link, ">"); ok && strings.Contains(link, `rel="last"`) {
+					if u, err := url.Parse(strings.TrimLeft(raw, " <")); err == nil {
+						if last, err := strconv.Atoi(u.Query().Get("page")); err == nil && last > page {
+							remaining := last - page
+							info.Remaining = &remaining
+						}
+					}
+				}
+			}
+		}
 	}
-	if total, ok := totalCount(header); ok {
-		return page*pageRows < total
+	return info
+}
+
+// A rate limit is distinct from a permanent permission denial. Preserve the
+// provider's earliest safe retry time through wrapping and across restarts.
+type rateLimitError struct{ retryAt time.Time }
+
+func (e *rateLimitError) Error() string { return ErrRateLimited.Error() }
+func (e *rateLimitError) Unwrap() error { return ErrRateLimited }
+
+func providerRateLimit(h http.Header) error {
+	now := time.Now().UTC()
+	raw := h.Get("Retry-After")
+	retry, _ := http.ParseTime(raw)
+	if seconds, err := strconv.ParseUint(raw, 10, 32); err == nil {
+		retry = now.Add(time.Duration(seconds) * time.Second)
 	}
-	return pageRows == requestedLimit
+	if reset, err := strconv.ParseUint(h.Get("X-RateLimit-Reset"), 10, 32); err == nil {
+		when := time.Unix(int64(reset), 0).UTC()
+		if when.After(retry) && when.After(now) {
+			retry = when
+		}
+	}
+	if retry.Before(now) {
+		retry = now.Add(time.Minute)
+	}
+	return &rateLimitError{retryAt: retry}
 }
 
 // issueNumberFromURL extracts the issue number from a provider issue URL such

@@ -262,6 +262,7 @@ type IssueSyncConfig struct {
 	DefaultPriorityID     *int               `json:"default_priority_id,omitempty"`
 	SyncComments          bool               `json:"sync_comments"`
 	LastFullSyncAt        *time.Time         `json:"last_full_sync_at,omitempty"`
+	Progress              IssueSyncProgress  `json:"-"`
 	LastSyncError         string             `json:"last_sync_error,omitempty"`
 	CreatedBy             *int               `json:"created_by,omitempty"`
 	CreatedAt             time.Time          `json:"created_at"`
@@ -269,6 +270,22 @@ type IssueSyncConfig struct {
 	RepositoryName        string             `json:"repository_name,omitempty"`
 	WorkspaceID           int                `json:"workspace_id,omitempty"`
 	SyncedItemCount       int                `json:"synced_item_count,omitempty"`
+}
+
+// IssueSyncProgress is the durable cursor for one repository. RemainingPages
+// is an estimate for the current feed only, absent when no total was supplied.
+type IssueSyncProgress struct {
+	StartedAt      time.Time  `json:"started_at"`
+	Phase          string     `json:"phase"`
+	NextPage       int        `json:"next_page,omitempty"`
+	AfterID        int        `json:"after_id,omitempty"`
+	PagesCompleted int        `json:"pages_completed"`
+	RemainingPages *int       `json:"remaining_pages,omitempty"`
+	Failures       int        `json:"failures"`
+	RetryAt        *time.Time `json:"retry_at,omitempty"`
+	Denied         bool       `json:"denied,omitempty"`
+	LastSweep      *time.Time `json:"last_sweep,omitempty"`
+	Widen          bool       `json:"widen,omitempty"`
 }
 
 // IssueSyncConfigRequest represents the API request for creating/updating an issue sync config

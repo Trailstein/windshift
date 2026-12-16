@@ -149,6 +149,8 @@ func (g *GiteaProvider) handleErrorResponse(resp *http.Response) error {
 	bodyStr := string(body)
 
 	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return providerRateLimit(resp.Header)
 	case http.StatusUnauthorized:
 		return ErrInvalidCredentials
 	case http.StatusForbidden:
@@ -483,8 +485,8 @@ func (g *GiteaProvider) ListIssueComments(ctx context.Context, owner, repo strin
 
 // ListRepoCommentsPage reads one page of the repository's issue comments.
 // Forgejo caps response rows below the requested limit and reports the total
-// with X-Total-Count, which pagedResponseHasNext uses for paging.
-func (g *GiteaProvider) ListRepoCommentsPage(ctx context.Context, owner, repo string, since *time.Time, page, perPage int) ([]RepoComment, bool, error) {
+// with X-Total-Count, which pageInfo uses for paging.
+func (g *GiteaProvider) ListRepoCommentsPage(ctx context.Context, owner, repo string, since *time.Time, page, perPage int) ([]RepoComment, PageInfo, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -504,7 +506,7 @@ func (g *GiteaProvider) ListRepoCommentsPage(ctx context.Context, owner, repo st
 	var rows []giteaComment
 	headers, err := g.doJSONWithHeaders(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &rows)
 	if err != nil {
-		return nil, false, err
+		return nil, PageInfo{}, err
 	}
 
 	comments := make([]RepoComment, 0, len(rows))
@@ -516,11 +518,11 @@ func (g *GiteaProvider) ListRepoCommentsPage(ctx context.Context, owner, repo st
 		}
 		number, ok := issueNumberFromURL(row.IssueURL)
 		if !ok {
-			return nil, false, fmt.Errorf("comment %d has unusable issue URL %q", row.ID, row.IssueURL)
+			return nil, PageInfo{}, fmt.Errorf("comment %d has unusable issue URL %q", row.ID, row.IssueURL)
 		}
 		comments = append(comments, RepoComment{IssueNumber: number, Comment: row.toIssueComment()})
 	}
-	return comments, pagedResponseHasNext(headers, page, len(rows), limit), nil
+	return comments, pageInfo(headers, page, len(rows), limit), nil
 }
 
 // ListPullRequestReviewEvents normalizes Gitea review bodies and their inline
@@ -627,7 +629,7 @@ func (g *GiteaProvider) ListIssues(ctx context.Context, owner, repo string, opts
 // X-Total-Count, and only falls back to a full-page comparison when the server
 // sends neither. Total-count termination counts rows actually received, so a
 // server-side cap never looks like the end of the collection.
-func (g *GiteaProvider) ListIssuesPage(ctx context.Context, owner, repo string, opts ListIssueOptions) ([]Issue, bool, error) {
+func (g *GiteaProvider) ListIssuesPage(ctx context.Context, owner, repo string, opts ListIssueOptions) ([]Issue, PageInfo, error) {
 	page := opts.Page
 	if page == 0 {
 		page = 1
@@ -658,7 +660,7 @@ func (g *GiteaProvider) ListIssuesPage(ctx context.Context, owner, repo string, 
 	var giteaIssues []giteaIssue
 	headers, err := g.doJSONWithHeaders(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &giteaIssues)
 	if err != nil {
-		return nil, false, err
+		return nil, PageInfo{}, err
 	}
 
 	issues := make([]Issue, 0, len(giteaIssues))
@@ -668,7 +670,7 @@ func (g *GiteaProvider) ListIssuesPage(ctx context.Context, owner, repo string, 
 		}
 		issues = append(issues, gi.toIssue())
 	}
-	return issues, pagedResponseHasNext(headers, page, len(giteaIssues), limit), nil
+	return issues, pageInfo(headers, page, len(giteaIssues), limit), nil
 }
 
 // GetIssue gets details about a specific issue.

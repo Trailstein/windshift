@@ -417,9 +417,8 @@ type RepositoryCommentProvider interface {
 	Provider
 
 	// ListRepoCommentsPage returns comments updated at or after since (nil for
-	// the whole history) for one page. hasNext reports whether the feed has
-	// more rows for the caller's page loop.
-	ListRepoCommentsPage(ctx context.Context, owner, repo string, since *time.Time, page, perPage int) ([]RepoComment, bool, error)
+	// the whole history) for one page.
+	ListRepoCommentsPage(ctx context.Context, owner, repo string, since *time.Time, page, perPage int) ([]RepoComment, PageInfo, error)
 }
 
 // IssueCommentProvider is the narrow slice of issue operations that the
@@ -482,7 +481,13 @@ type IssueProvider interface {
 // are filtered out, the number of issues alone cannot determine whether the
 // remote page was full.
 type PaginatedIssueProvider interface {
-	ListIssuesPage(ctx context.Context, owner, repo string, opts ListIssueOptions) (issues []Issue, hasNext bool, err error)
+	ListIssuesPage(ctx context.Context, owner, repo string, opts ListIssueOptions) ([]Issue, PageInfo, error)
+}
+
+// PageInfo describes the raw provider page, including filtered pull requests.
+type PageInfo struct {
+	HasNext   bool
+	Remaining *int
 }
 
 // ListIssueOptions contains options for listing issues

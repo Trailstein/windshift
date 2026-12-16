@@ -398,6 +398,7 @@ CREATE TABLE IF NOT EXISTS issue_sync_configs (
 	sync_comments BOOLEAN DEFAULT FALSE,
 	-- Sync state
 	last_full_sync_at TIMESTAMPTZ,
+	sync_progress TEXT NOT NULL DEFAULT '{}',
 	last_sync_error TEXT,
 	-- Audit
 	created_by INTEGER,

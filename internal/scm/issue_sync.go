@@ -31,7 +31,7 @@ type IssueSyncService struct {
 	encryption     *sso.SecretEncryption
 	issueLocks     [issueLockCount]sync.Mutex
 	configMu       sync.Mutex
-	configLocks    map[int]*sync.Mutex
+	configLocks    map[int]bool
 	userService    interface {
 		GetByID(int) (*models.User, error)
 	}
@@ -54,7 +54,7 @@ func NewIssueSyncService(db database.Database, encryption *sso.SecretEncryption,
 		db:          db,
 		encryption:  encryption,
 		httpClients: clientPoolOrNew(pools),
-		configLocks: make(map[int]*sync.Mutex),
+		configLocks: make(map[int]bool),
 	}
 }
 
@@ -63,17 +63,23 @@ func NewIssueSyncService(db database.Database, encryption *sso.SecretEncryption,
 // lock was acquired.
 func (s *IssueSyncService) tryLockConfig(configID int) (func(), bool) {
 	s.configMu.Lock()
-	lock, ok := s.configLocks[configID]
-	if !ok {
-		lock = &sync.Mutex{}
-		s.configLocks[configID] = lock
-	}
-	s.configMu.Unlock()
-
-	if !lock.TryLock() {
+	defer s.configMu.Unlock()
+	if s.configLocks[configID] {
 		return nil, false
 	}
-	return lock.Unlock, true
+	s.configLocks[configID] = true
+	return func() {
+		s.configMu.Lock()
+		delete(s.configLocks, configID)
+		s.configMu.Unlock()
+	}, true
+}
+
+// SyncRunning distinguishes a live poll from a persisted, resumable cursor.
+func (s *IssueSyncService) SyncRunning(configID int) bool {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	return s.configLocks[configID]
 }
 
 func (s *IssueSyncService) HasEnabledSyncConfig(ctx context.Context) (bool, error) {
@@ -93,193 +99,36 @@ func (s *IssueSyncService) HasEnabledSyncConfig(ctx context.Context) (bool, erro
 	return enabled, nil
 }
 
-// SyncAll finds all enabled issue sync configs and syncs each one.
+// SyncAll takes one turn per repository before returning to the first.
 func (s *IssueSyncService) SyncAll(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT isc.id, isc.workspace_repository_id, isc.status_mapping, isc.reverse_status_mapping,
-			   isc.label_sync_mode, isc.label_mappings, isc.filter_labels,
-			   isc.assignee_mappings, isc.milestone_mappings,
-			   isc.default_item_type_id, isc.default_priority_id, isc.sync_comments,
-			   isc.last_full_sync_at,
-			   wr.repository_name, wr.workspace_scm_connection_id,
-			   wsc.scm_provider_id, wsc.workspace_id
+		SELECT isc.id
 		FROM issue_sync_configs isc
 		JOIN workspace_repositories wr ON wr.id = isc.workspace_repository_id
 		JOIN workspace_scm_connections wsc ON wsc.id = wr.workspace_scm_connection_id
 		WHERE isc.sync_enabled = ?
 		  AND wr.is_active = ?
 		  AND wsc.enabled = ?
+		ORDER BY isc.id
 	`, true, true, true)
 	if err != nil {
 		return fmt.Errorf("query issue sync configs: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	type syncJob struct {
-		config       models.IssueSyncConfig
-		repoName     string
-		connectionID int
-		providerID   int
-		workspaceID  int
-	}
-
-	var jobs []syncJob
-	var failures []error
+	var ids []int
 	for rows.Next() {
-		var j syncJob
-		var lastSync sql.NullTime
-		var defaultItemType, defaultPriority sql.NullInt64
-		if err := rows.Scan(
-			&j.config.ID, &j.config.WorkspaceRepositoryID,
-			&j.config.StatusMapping, &j.config.ReverseStatusMapping,
-			&j.config.LabelSyncMode, &j.config.LabelMappings, &j.config.FilterLabels,
-			&j.config.AssigneeMappings, &j.config.MilestoneMappings,
-			&defaultItemType, &defaultPriority, &j.config.SyncComments,
-			&lastSync,
-			&j.repoName, &j.connectionID, &j.providerID, &j.workspaceID,
-		); err != nil {
-			failures = append(failures, fmt.Errorf("scan issue sync config: %w", err))
-			continue
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("scan issue sync config: %w", err)
 		}
-		if lastSync.Valid {
-			j.config.LastFullSyncAt = &lastSync.Time
-		}
-		if defaultItemType.Valid {
-			v := int(defaultItemType.Int64)
-			j.config.DefaultItemTypeID = &v
-		}
-		if defaultPriority.Valid {
-			v := int(defaultPriority.Int64)
-			j.config.DefaultPriorityID = &v
-		}
-		j.config.WorkspaceID = j.workspaceID
-		jobs = append(jobs, j)
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate issue sync configs: %w", err)
 	}
 
-	for _, j := range jobs {
-		err := s.runConfig(ctx, &j.config, j.repoName, j.connectionID)
-		if errors.Is(err, ErrSyncInProgress) {
-			slog.Info("issue sync skipped: configuration already running", "config_id", j.config.ID)
-			continue
-		}
-		if err != nil {
-			failures = append(failures, fmt.Errorf("issue sync config %d: %w", j.config.ID, err))
-		}
-	}
-	return errors.Join(failures...)
-}
-
-// syncConfig syncs a single issue sync configuration and returns the safe
-// checkpoint for the next incremental run: the timestamp captured before the
-// first remote request. Storing the run start instead of the completion time
-// guarantees that a remote edit made while later pages were processed is read
-// again on the next run.
-func (s *IssueSyncService) syncConfig(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, repoName string) (time.Time, error) {
-	runStarted := time.Now()
-	parts := strings.SplitN(repoName, "/", 2)
-	if len(parts) != 2 {
-		return runStarted, fmt.Errorf("invalid repository name: %s", repoName)
-	}
-	owner, repo := parts[0], parts[1]
-
-	var filterLabels []string
-	if config.FilterLabels != "" && config.FilterLabels != "[]" {
-		_ = json.Unmarshal([]byte(config.FilterLabels), &filterLabels)
-	}
-
-	opts := ListIssueOptions{
-		State:   "all",
-		Since:   sinceCutoff(config.LastFullSyncAt),
-		PerPage: 100,
-	}
-	if len(filterLabels) > 0 {
-		opts.Labels = filterLabels
-	}
-
-	// Comment sync is deferred to a repository-level pass when the provider can
-	// page repository comments, so a cold import reads comments in repo pages
-	// instead of one thread request per issue.
-	repoComments, hasRepoComments := provider.(RepositoryCommentProvider)
-	deferComments := config.SyncComments && hasRepoComments
-
-	// Incremental runs must backfill the full thread for issues they map for the
-	// first time: the repository feed only returns comments updated since the
-	// checkpoint, so an issue that just entered the filter would lose its older
-	// discussion. filtered caches current label eligibility for comment rows.
-	deferBackfill := deferComments && opts.Since != nil
-	var eligible map[int]bool
-	if deferComments && len(filterLabels) > 0 {
-		eligible = make(map[int]bool)
-	}
-
-	// Paginate through all issues. Per-issue errors are collected and returned
-	// together so callers do NOT advance last_full_sync_at when any issue fails
-	// — otherwise a broken issue would be silently skipped forever (the next
-	// pull uses last_full_sync_at as the "since" cutoff).
-	var issueErrs []error
-	page := 1
-	for {
-		opts.Page = page
-		var issues []Issue
-		var hasNext bool
-		var err error
-		if paginated, ok := provider.(PaginatedIssueProvider); ok {
-			issues, hasNext, err = paginated.ListIssuesPage(ctx, owner, repo, opts)
-		} else {
-			// Compatibility fallback for providers that only expose the original
-			// issue-list contract. Such providers must not remove entries before
-			// returning the page if they rely on the length pagination signal.
-			issues, err = provider.ListIssues(ctx, owner, repo, opts)
-			hasNext = len(issues) == opts.PerPage
-		}
-		if err != nil {
-			return runStarted, fmt.Errorf("list issues page %d: %w", page, err)
-		}
-
-		issues = latestInPage(issues, func(i Issue) (int, time.Time) { return i.Number, i.UpdatedAt })
-		for i := range issues {
-			if eligible != nil && issueMatchesFilter(config, &issues[i]) {
-				eligible[issues[i].Number] = true
-			}
-		}
-		issueErrs = append(issueErrs, s.syncIssuePage(ctx, provider, config, owner, repo, issues, deferComments, deferBackfill)...)
-		if err := ctx.Err(); err != nil {
-			return runStarted, fmt.Errorf("sync interrupted: %w", err)
-		}
-
-		if !hasNext {
-			break
-		}
-		page++
-	}
-
-	var commentErrs []error
-	if deferComments {
-		if err := s.backfillPendingIssueComments(ctx, provider, config, owner, repo, eligible); err != nil {
-			slog.Error("backfill pending issue comments", "config_id", config.ID, "error", err)
-			commentErrs = append(commentErrs, err)
-		}
-		if err := s.syncRepoComments(ctx, provider, repoComments, config, owner, repo, opts.Since, eligible); err != nil {
-			slog.Error("sync repository comments", "config_id", config.ID, "error", err)
-			commentErrs = append(commentErrs, err)
-		}
-	}
-
-	if config.SyncComments {
-		if err := s.flushPendingComments(ctx, provider, config.ID); err != nil {
-			commentErrs = append(commentErrs, err)
-		}
-	}
-	if len(issueErrs) > 0 {
-		return runStarted, fmt.Errorf("sync config %d: %d issue(s) failed: %w", config.ID, len(issueErrs), errors.Join(append(issueErrs, commentErrs...)...))
-	}
-	if len(commentErrs) > 0 {
-		return runStarted, fmt.Errorf("sync config %d: %w", config.ID, errors.Join(commentErrs...))
-	}
-	return runStarted, nil
+	return s.runSyncJobs(ctx, ids, true)
 }
 
 // issueSyncOverlap widens the incremental window so records whose remote
@@ -442,7 +291,7 @@ func latestInPage[T any, K comparable](rows []T, identity func(T) (K, time.Time)
 
 // syncIssuePage takes the same locks as webhook deliveries before reading the
 // page's mappings. Providers requiring inline HTTP calls keep per-issue locks.
-func (s *IssueSyncService) syncIssuePage(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, owner, repo string, issues []Issue, skipComments, backfillPending bool) []error {
+func (s *IssueSyncService) syncIssuePage(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, owner, repo string, issues []Issue, skipComments bool, backfillSince *time.Time) []error {
 	var tracked map[int]trackedSyncItem
 	if !config.SyncComments || skipComments {
 		numbers := make([]int, len(issues))
@@ -464,6 +313,7 @@ func (s *IssueSyncService) syncIssuePage(ctx context.Context, provider IssueProv
 			break
 		}
 		issue := &issues[i]
+		backfillPending := skipComments && backfillSince != nil && !issue.UpdatedAt.Before(*backfillSince)
 		var err error
 		if tracked == nil {
 			err = s.syncIssue(ctx, provider, config, owner, repo, issue, false, false, backfillPending)
@@ -933,15 +783,16 @@ func writeSyncComments(ctx context.Context, tx database.Tx, commentSvc *services
 	return writeErrs
 }
 
-// backfillPendingIssueComments reads the full thread for every mapping that
+// backfillPendingIssueComments reads a bounded set of threads for mappings that
 // still owes one. The marker is written when an incremental run creates the
 // mapping and is cleared only after the thread commits, so a transient fetch
 // failure is retried by the next scheduled run instead of being lost with the
 // run that created the mapping.
 func (s *IssueSyncService) backfillPendingIssueComments(ctx context.Context, provider IssueProvider, config *models.IssueSyncConfig, owner, repo string, eligible map[int]bool) error {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT github_issue_number, id, item_id FROM issue_sync_items WHERE issue_sync_config_id = ? AND comment_backfill_pending",
-		config.ID)
+		`SELECT github_issue_number, id, item_id FROM issue_sync_items
+		 WHERE issue_sync_config_id = ? AND comment_backfill_pending AND id > ? ORDER BY id LIMIT 10`,
+		config.ID, config.Progress.AfterID)
 	if err != nil {
 		return fmt.Errorf("list pending comment backfills: %w", err)
 	}
@@ -965,7 +816,6 @@ func (s *IssueSyncService) backfillPendingIssueComments(ctx context.Context, pro
 	}
 	_ = rows.Close()
 
-	var backfillErrs []error
 	for _, row := range pending {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("backfill interrupted: %w", err)
@@ -973,13 +823,12 @@ func (s *IssueSyncService) backfillPendingIssueComments(ctx context.Context, pro
 		issue, issueErr := provider.GetIssue(ctx, owner, repo, row.number)
 		if errors.Is(issueErr, ErrNotFound) {
 			if clearErr := s.clearCommentBackfillPending(ctx, row.syncItemID); clearErr != nil {
-				backfillErrs = append(backfillErrs, fmt.Errorf("issue #%d: %w", row.number, clearErr))
+				return fmt.Errorf("issue #%d: %w", row.number, clearErr)
 			}
 			continue
 		}
 		if issueErr != nil {
-			backfillErrs = append(backfillErrs, fmt.Errorf("issue #%d: %w", row.number, issueErr))
-			continue
+			return fmt.Errorf("issue #%d: %w", row.number, issueErr)
 		}
 		matches := !issue.IsPullRequest && issueMatchesFilter(config, issue)
 		if eligible != nil {
@@ -995,11 +844,12 @@ func (s *IssueSyncService) backfillPendingIssueComments(ctx context.Context, pro
 		}
 		unlock()
 		if err != nil {
-			backfillErrs = append(backfillErrs, fmt.Errorf("issue #%d: %w", row.number, err))
+			return fmt.Errorf("backfill pending issue comments for #%d: %w", row.number, err)
 		}
 	}
-	if len(backfillErrs) > 0 {
-		return fmt.Errorf("backfill pending issue comments: %w", errors.Join(backfillErrs...))
+	config.Progress.AfterID = 0
+	if len(pending) == 10 {
+		config.Progress.AfterID = pending[len(pending)-1].syncItemID
 	}
 	return nil
 }
@@ -1010,35 +860,6 @@ func (s *IssueSyncService) clearCommentBackfillPending(ctx context.Context, sync
 		"UPDATE issue_sync_items SET comment_backfill_pending = ?, updated_at = ? WHERE id = ? AND comment_backfill_pending = ?",
 		false, time.Now(), syncItemID, true); err != nil {
 		return fmt.Errorf("clear comment backfill pending: %w", err)
-	}
-	return nil
-}
-
-// syncRepoComments pages the provider's repository-level comment feed and
-// reconciles only comments whose issue is already tracked by this config. Since
-// is the run-start checkpoint, so rows that arrive late are read on the next run.
-func (s *IssueSyncService) syncRepoComments(ctx context.Context, provider IssueProvider, repoComments RepositoryCommentProvider, config *models.IssueSyncConfig, owner, repo string, since *time.Time, eligible map[int]bool) error {
-	const perPage = 100
-	var pageErrs []error
-	for page := 1; ; page++ {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("sync interrupted: %w", err)
-		}
-		rows, hasNext, err := repoComments.ListRepoCommentsPage(ctx, owner, repo, since, page, perPage)
-		if err != nil {
-			return fmt.Errorf("list repository comments page %d: %w", page, err)
-		}
-		if len(rows) > 0 {
-			if err := s.syncRepoCommentPage(ctx, provider, config, owner, repo, rows, eligible); err != nil {
-				pageErrs = append(pageErrs, fmt.Errorf("page %d: %w", page, err))
-			}
-		}
-		if !hasNext {
-			break
-		}
-	}
-	if len(pageErrs) > 0 {
-		return fmt.Errorf("sync repository comments for %s/%s: %w", owner, repo, errors.Join(pageErrs...))
 	}
 	return nil
 }
@@ -1237,6 +1058,7 @@ func providerIntegrationRef(provider Provider) string {
 // GetSyncConfigForWorkspace returns the sync config for a workspace, if any.
 func (s *IssueSyncService) GetSyncConfigForWorkspace(ctx context.Context, workspaceID int) (*models.IssueSyncConfig, error) {
 	var config models.IssueSyncConfig
+	var progress string
 	var lastSync sql.NullTime
 	var lastError sql.NullString
 	var defaultItemType, defaultPriority sql.NullInt64
@@ -1248,7 +1070,7 @@ func (s *IssueSyncService) GetSyncConfigForWorkspace(ctx context.Context, worksp
 			   isc.label_sync_mode, isc.label_mappings, isc.filter_labels,
 			   isc.assignee_mappings, isc.milestone_mappings,
 			   isc.default_item_type_id, isc.default_priority_id, isc.sync_comments,
-			   isc.last_full_sync_at, isc.last_sync_error,
+			   isc.last_full_sync_at, isc.last_sync_error, isc.sync_progress,
 			   isc.created_by, isc.created_at, isc.updated_at,
 			   wr.repository_name
 		FROM issue_sync_configs isc
@@ -1262,7 +1084,7 @@ func (s *IssueSyncService) GetSyncConfigForWorkspace(ctx context.Context, worksp
 		&config.LabelSyncMode, &config.LabelMappings, &config.FilterLabels,
 		&config.AssigneeMappings, &config.MilestoneMappings,
 		&defaultItemType, &defaultPriority, &config.SyncComments,
-		&lastSync, &lastError,
+		&lastSync, &lastError, &progress,
 		&createdBy, &config.CreatedAt, &config.UpdatedAt,
 		&config.RepositoryName,
 	)
@@ -1278,6 +1100,9 @@ func (s *IssueSyncService) GetSyncConfigForWorkspace(ctx context.Context, worksp
 	}
 	if lastError.Valid {
 		config.LastSyncError = lastError.String
+	}
+	if err := json.Unmarshal([]byte(progress), &config.Progress); err != nil {
+		return nil, fmt.Errorf("read sync progress: %w", err)
 	}
 	if defaultItemType.Valid {
 		v := int(defaultItemType.Int64)
@@ -1377,6 +1202,7 @@ func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, config *models.
 	}
 	return requireSyncWrite(s.db.ExecWriteContext(ctx, `
 		UPDATE issue_sync_configs SET
+			sync_progress = CASE WHEN filter_labels = ? AND sync_comments = ? THEN sync_progress ELSE '{}' END,
 			sync_enabled = ?, status_mapping = ?, reverse_status_mapping = ?,
 			label_sync_mode = ?, label_mappings = ?, filter_labels = ?,
 			assignee_mappings = ?, milestone_mappings = ?,
@@ -1384,7 +1210,7 @@ func (s *IssueSyncService) UpdateSyncConfig(ctx context.Context, config *models.
 			sync_comments = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND workspace_repository_id = ?
 	`,
-		req.SyncEnabled, req.StatusMapping, req.ReverseStatusMapping,
+		req.FilterLabels, req.SyncComments, req.SyncEnabled, req.StatusMapping, req.ReverseStatusMapping,
 		req.LabelSyncMode, req.LabelMappings, req.FilterLabels,
 		req.AssigneeMappings, req.MilestoneMappings,
 		req.DefaultItemTypeID, req.DefaultPriorityID,
@@ -1451,7 +1277,12 @@ func (s *IssueSyncService) GetSyncedItems(ctx context.Context, config *models.Is
 
 // TriggerSync runs a single sync for a specific config.
 func (s *IssueSyncService) TriggerSync(ctx context.Context, configID int) error {
+	return s.runSyncJobs(ctx, []int{configID}, false)
+}
+
+func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, scheduled bool) (*syncJob, error) {
 	var repoName string
+	var progress string
 	var connectionID int
 	var config models.IssueSyncConfig
 	var lastSync sql.NullTime
@@ -1462,24 +1293,24 @@ func (s *IssueSyncService) TriggerSync(ctx context.Context, configID int) error 
 			   isc.label_sync_mode, isc.label_mappings, isc.filter_labels,
 			   isc.assignee_mappings, isc.milestone_mappings,
 			   isc.default_item_type_id, isc.default_priority_id, isc.sync_comments,
-			   isc.last_full_sync_at,
+			   isc.last_full_sync_at, isc.sync_progress,
 			   wr.repository_name, wr.workspace_scm_connection_id,
 			   wsc.workspace_id
 		FROM issue_sync_configs isc
 		JOIN workspace_repositories wr ON wr.id = isc.workspace_repository_id
 		JOIN workspace_scm_connections wsc ON wsc.id = wr.workspace_scm_connection_id
-		WHERE isc.id = ?
-	`, configID).Scan(
+		WHERE isc.id = ? AND (NOT ? OR (isc.sync_enabled AND wr.is_active AND wsc.enabled))
+	`, configID, scheduled).Scan(
 		&config.ID, &config.WorkspaceRepositoryID,
 		&config.StatusMapping, &config.ReverseStatusMapping,
 		&config.LabelSyncMode, &config.LabelMappings, &config.FilterLabels,
 		&config.AssigneeMappings, &config.MilestoneMappings,
 		&defaultItemType, &defaultPriority, &config.SyncComments,
-		&lastSync,
+		&lastSync, &progress,
 		&repoName, &connectionID, &config.WorkspaceID,
 	)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if lastSync.Valid {
 		config.LastFullSyncAt = &lastSync.Time
@@ -1493,7 +1324,20 @@ func (s *IssueSyncService) TriggerSync(ctx context.Context, configID int) error 
 		config.DefaultPriorityID = &v
 	}
 
-	return s.runConfig(ctx, &config, repoName, connectionID)
+	if err := json.Unmarshal([]byte(progress), &config.Progress); err != nil {
+		return nil, fmt.Errorf("read sync progress: %w", err)
+	}
+	if retry := config.Progress.RetryAt; retry != nil && time.Now().Before(*retry) && (scheduled || !config.Progress.Denied) {
+		return nil, fmt.Errorf("%w until %s", ErrRateLimited, retry.Format(time.RFC3339))
+	}
+	if err := s.validateSyncRun(ctx, &config); err != nil {
+		return nil, s.recordSyncError(config.ID, err)
+	}
+	provider, err := s.issueProvider(ctx, connectionID)
+	if err != nil {
+		return nil, s.recordSyncError(config.ID, err)
+	}
+	return newSyncJob(s, provider, &config, repoName, scheduled)
 }
 
 func (s *IssueSyncService) issueProvider(ctx context.Context, connectionID int) (IssueProvider, error) {
@@ -1507,37 +1351,6 @@ func (s *IssueSyncService) issueProvider(ctx context.Context, connectionID int) 
 		return nil, errors.New("provider does not support issue sync")
 	}
 	return issues, nil
-}
-
-// runConfig holds the config lock until the checkpoint or failure is durable.
-func (s *IssueSyncService) runConfig(ctx context.Context, config *models.IssueSyncConfig, repoName string, connectionID int) error {
-	unlock, acquired := s.tryLockConfig(config.ID)
-	if !acquired {
-		return ErrSyncInProgress
-	}
-	defer unlock()
-
-	if err := s.validateSyncRun(ctx, config); err != nil {
-		return s.recordSyncError(config.ID, err)
-	}
-	provider, err := s.issueProvider(ctx, connectionID)
-	if err != nil {
-		return s.recordSyncError(config.ID, err)
-	}
-	checkpoint, err := s.syncConfig(ctx, provider, config, repoName)
-	if err != nil {
-		return s.recordSyncError(config.ID, err)
-	}
-	err = requireSyncWrite(s.db.ExecWriteContext(ctx, `
-		UPDATE issue_sync_configs SET last_full_sync_at = ?, last_sync_error = NULL, updated_at = ?
-		WHERE id = ? AND (NOT sync_comments OR NOT EXISTS (
-			SELECT 1 FROM issue_comment_outbox q JOIN issue_sync_items m ON m.id = q.issue_sync_item_id
-			WHERE m.issue_sync_config_id = issue_sync_configs.id
-		))`, checkpoint, time.Now(), config.ID))
-	if err != nil {
-		return s.recordSyncError(config.ID, fmt.Errorf("save checkpoint with no pending comments: %w", err))
-	}
-	return nil
 }
 
 // Helper methods

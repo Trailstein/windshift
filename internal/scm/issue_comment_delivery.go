@@ -47,44 +47,40 @@ func (s *IssueSyncService) PushPendingComment(ctx context.Context, configID, com
 	return nil
 }
 
-func (s *IssueSyncService) flushPendingComments(ctx context.Context, provider IssueProvider, configID int) error {
-	var failures []error
-	after := 0
-	for {
-		rows, err := s.db.QueryContext(ctx, `
+func (s *IssueSyncService) flushPendingComments(ctx context.Context, provider IssueProvider, configID, after int) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `
 			SELECT q.comment_id FROM issue_comment_outbox q
 			WHERE ? = (SELECT m.issue_sync_config_id FROM issue_sync_items m WHERE m.id = q.issue_sync_item_id)
 			  AND q.comment_id > ?
-			ORDER BY q.comment_id LIMIT 100`, configID, after)
-		if err != nil {
-			return fmt.Errorf("list pending comments: %w", err)
+			ORDER BY q.comment_id LIMIT 10`, configID, after)
+	if err != nil {
+		return 0, fmt.Errorf("list pending comments: %w", err)
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("read pending comment: %w", err)
 		}
-		var ids []int
-		for rows.Next() {
-			var id int
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("read pending comment: %w", err)
-			}
-			ids = append(ids, id)
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate pending comments: %w", err)
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("iterate pending comments: %w", err)
-		}
-		for _, id := range ids {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := s.deliverComment(ctx, provider, configID, id); err != nil {
-				failures = append(failures, fmt.Errorf("push comment %d: %w", id, err))
-			}
-			after = id
-		}
-		if len(ids) < 100 {
-			return errors.Join(failures...)
+		if err := s.deliverComment(ctx, provider, configID, id); err != nil {
+			return 0, fmt.Errorf("push comment %d: %w", id, err)
 		}
 	}
+	if len(ids) == 10 {
+		return ids[len(ids)-1], nil
+	}
+	return 0, nil
 }
 
 type commentDelivery struct {

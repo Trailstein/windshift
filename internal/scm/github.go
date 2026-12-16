@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -1057,9 +1056,9 @@ func (g *GitHubProvider) ListIssues(ctx context.Context, owner, repo string, opt
 // the returned entities, and separately reports whether the raw page was full.
 // GitHub's issues endpoint includes pull requests, so len(filteredIssues) is
 // not a valid pagination signal.
-func (g *GitHubProvider) ListIssuesPage(ctx context.Context, owner, repo string, opts ListIssueOptions) ([]Issue, bool, error) {
+func (g *GitHubProvider) ListIssuesPage(ctx context.Context, owner, repo string, opts ListIssueOptions) ([]Issue, PageInfo, error) {
 	if err := g.ensureInstallationToken(ctx); err != nil {
-		return nil, false, err
+		return nil, PageInfo{}, err
 	}
 
 	page := opts.Page
@@ -1086,12 +1085,13 @@ func (g *GitHubProvider) ListIssuesPage(ctx context.Context, owner, repo string,
 	}
 
 	var ghIssues []githubIssue
-	if err := g.doJSON(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &ghIssues); err != nil {
-		return nil, false, err
+	headers, err := g.doJSONWithHeaders(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &ghIssues)
+	if err != nil {
+		return nil, PageInfo{}, err
 	}
 
-	issues, hasNext := filterGitHubIssuePage(ghIssues, perPage)
-	return issues, hasNext, nil
+	issues, _ := filterGitHubIssuePage(ghIssues, perPage)
+	return issues, pageInfo(headers, page, len(ghIssues), perPage), nil
 }
 
 func filterGitHubIssuePage(ghIssues []githubIssue, perPage int) ([]Issue, bool) {
@@ -1238,9 +1238,9 @@ func (g *GitHubProvider) ListIssueComments(ctx context.Context, owner, repo stri
 // ListRepoCommentsPage reads one page of the repository's issue comments. The
 // repository feed lets a sync run reconcile comments without fetching every
 // issue thread.
-func (g *GitHubProvider) ListRepoCommentsPage(ctx context.Context, owner, repo string, since *time.Time, page, perPage int) ([]RepoComment, bool, error) {
+func (g *GitHubProvider) ListRepoCommentsPage(ctx context.Context, owner, repo string, since *time.Time, page, perPage int) ([]RepoComment, PageInfo, error) {
 	if err := g.ensureInstallationToken(ctx); err != nil {
-		return nil, false, err
+		return nil, PageInfo{}, err
 	}
 	if page < 1 {
 		page = 1
@@ -1260,18 +1260,18 @@ func (g *GitHubProvider) ListRepoCommentsPage(ctx context.Context, owner, repo s
 	var rows []githubIssueComment
 	headers, err := g.doJSONWithHeaders(ctx, "GET", reqURL, http.NoBody, http.StatusOK, &rows)
 	if err != nil {
-		return nil, false, err
+		return nil, PageInfo{}, err
 	}
 
 	comments := make([]RepoComment, 0, len(rows))
 	for _, row := range rows {
 		number, ok := issueNumberFromURL(row.IssueURL)
 		if !ok {
-			return nil, false, fmt.Errorf("comment %d has unusable issue URL %q", row.ID, row.IssueURL)
+			return nil, PageInfo{}, fmt.Errorf("comment %d has unusable issue URL %q", row.ID, row.IssueURL)
 		}
 		comments = append(comments, RepoComment{IssueNumber: number, Comment: row.toIssueComment()})
 	}
-	return comments, pagedResponseHasNext(headers, page, len(rows), perPage), nil
+	return comments, pageInfo(headers, page, len(rows), perPage), nil
 }
 
 // ListPullRequestReviewEvents returns submitted review bodies and inline
@@ -1592,11 +1592,11 @@ func (g *GitHubProvider) handleErrorResponse(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
 		return ErrInvalidCredentials
+	case http.StatusTooManyRequests:
+		return providerRateLimit(resp.Header)
 	case http.StatusForbidden:
-		if strings.Contains(bodyStr, "rate limit") || resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			resetAt := resp.Header.Get("X-RateLimit-Reset")
-			slog.Warn("GitHub rate limit hit", "reset_at", resetAt)
-			return ErrRateLimited
+		if strings.Contains(strings.ToLower(bodyStr), "rate limit") || resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
+			return providerRateLimit(resp.Header)
 		}
 		if bodyStr != "" {
 			return fmt.Errorf("%w: %s", ErrForbidden, bodyStr)

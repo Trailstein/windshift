@@ -327,6 +327,10 @@ func (h *IssueSyncHandler) TriggerSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.issueSyncService.TriggerSync(r.Context(), config.ID); err != nil {
+		if errors.Is(err, scm.ErrRateLimited) {
+			respondTooManyRequests(w, r, "The provider rate limit was reached. Check sync status for the retry time.")
+			return
+		}
 		if errors.Is(err, scm.ErrSyncInProgress) {
 			respondConflict(w, r, "Issue sync is already running for this workspace")
 			return
@@ -373,12 +377,16 @@ func (h *IssueSyncHandler) GetSyncStatus(w http.ResponseWriter, r *http.Request)
 
 	response := map[string]any{
 		"configured":               true,
+		"running":                  h.issueSyncService.SyncRunning(config.ID),
 		"sync_enabled":             config.SyncEnabled,
 		"last_sync_at":             config.LastFullSyncAt,
 		"last_sync_error":          config.LastSyncError,
 		"synced_item_count":        config.SyncedItemCount,
 		"polling_interval_seconds": int(scm.IssueSyncPollInterval.Seconds()),
 		"sync_mode":                "polling",
+	}
+	if config.Progress.Phase != "" {
+		response["progress"] = config.Progress
 	}
 	if state, err := h.issueSyncService.GetWebhookState(r.Context(), config.WorkspaceRepositoryID); err == nil {
 		response["provider_type"] = state.ProviderType
