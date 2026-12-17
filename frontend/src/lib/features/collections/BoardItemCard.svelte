@@ -379,6 +379,7 @@
           >
             {#each visibleCardUsers as user (user.id ?? user.name)}
               <Avatar
+                dataTestid={`board-card-avatar-${user.id}`}
                 src={user.avatar_url || (user.id === item.assignee_id ? item.assignee_avatar : null)}
                 firstName={user.first_name}
                 lastName={user.last_name}

@@ -106,6 +106,7 @@
           {#each types as type, i (i)}
             <button
               id={`requirement-type-${i}`}
+              data-testid={`requirement-type-select-${type.id}`}
               type="button"
               class="flex w-full items-center justify-between gap-2 rounded px-3 py-2 text-left text-sm hover:bg-ds-background-neutral-hovered"
               class:bg-ds-surface-selected={i === index}

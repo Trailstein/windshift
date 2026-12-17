@@ -928,14 +928,14 @@
 
           <div class="flex flex-wrap gap-2 justify-end">
             {#if currentStep === 4}
-              <Button variant="ghost" onclick={skipSourceControl} disabled={submitting || githubBusy}>
+              <Button variant="ghost" onclick={skipSourceControl} disabled={submitting || githubBusy} dataTestid="setup-skip-source-control">
                 {t('setup.skipForNow')}
               </Button>
               <Button variant="primary" onclick={handleNext} disabled={submitting || repositoriesLoading} loading={submitting} keyboardHint="↵" dataTestid="setup-next">
                 {t('setup.continue')}
               </Button>
             {:else if currentStep === 5}
-              <Button variant="ghost" onclick={skipWorkspace} disabled={workspaceBusy}>
+              <Button variant="ghost" onclick={skipWorkspace} disabled={workspaceBusy} dataTestid="setup-skip-workspace">
                 {t('setup.skipForNow')}
               </Button>
               <Button variant="primary" onclick={finishSetup} disabled={workspaceBusy || !wizardStateLoaded || repositoriesLoading || (selectedRepoIds.length > 0 && (unresolvedRepoIds.length > 0 || !repositoriesLoaded))} loading={workspaceBusy} title={t('setup.completeSetupEnter')} keyboardHint={workspaceBusy ? null : '↵'} dataTestid="setup-complete">

@@ -1217,6 +1217,7 @@
       <button
         class="flex items-center justify-between w-full mb-2"
         onclick={toggleScheduling}
+        data-testid="sidebar-scheduling-toggle"
         disabled={schedulingForcedOpen}
         style="cursor: {schedulingForcedOpen ? 'default' : 'pointer'};"
       >

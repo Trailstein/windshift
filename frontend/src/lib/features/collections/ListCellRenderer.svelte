@@ -184,6 +184,7 @@
         {#if titleLink && itemHref}
           <Link
             href={itemHref}
+            data-testid={`list-cell-title-link-${item.id}`}
             onClick={openItem}
             class="text-sm line-clamp-2 hover:underline text-ds-text"
             title={item.title}

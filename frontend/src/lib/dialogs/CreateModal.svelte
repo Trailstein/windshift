@@ -785,7 +785,7 @@
                   <Building size={10} style="color: #fff;" />
                 </div>
               {/if}
-              <span class="truncate">{item.name}</span>
+              <span class="truncate" data-testid={`create-workspace-name-${item.id}`}>{item.name}</span>
               {#if item.key}
                 <span
                   class="text-xs px-1.5 py-0.5 rounded flex-shrink-0"

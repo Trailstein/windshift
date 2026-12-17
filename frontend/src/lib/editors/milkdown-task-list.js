@@ -74,6 +74,7 @@ function buildDecorations(doc) {
     decorations.push(
       Decoration.node(pos, pos + node.nodeSize, {
         class: 'task-list-item',
+        'data-testid': 'milkdown-task-marker',
         role: 'checkbox',
         'aria-checked': node.attrs.checked ? 'true' : 'false',
         tabindex: '0',

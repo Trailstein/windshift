@@ -506,6 +506,7 @@
             type="button"
             class="type-option"
             data-testid={`coverage-${source}-type`}
+            id={`coverage-${source}-type-${typeValue}`}
             aria-pressed={selectedRequirementTypes.includes(typeValue)}
             class:selected={selectedRequirementTypes.includes(typeValue)}
             onclick={() => toggleRequirementType(typeValue)}

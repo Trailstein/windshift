@@ -59,7 +59,7 @@
     editorProviders={true}
   />
   {#if (item.description ?? '') !== original}
-    <AlertBox variant="warning" role="alert" message={t('items.descriptionChangedElsewhere')} />
+    <AlertBox id="item-description-conflict" variant="warning" role="alert" message={t('items.descriptionChangedElsewhere')} />
   {/if}
   <div class="flex items-center gap-2">
     <Button variant="primary" onclick={save} disabled={saving} keyboardHint={getDisplayString(saveShortcut)} dataTestid="item-description-save">

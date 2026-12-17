@@ -483,6 +483,7 @@
       {#snippet children()}
         <button
           onclick={() => portalStore.activeSection = 'request-types'}
+          data-testid="portal-customize-request-types-section"
           aria-label={t('portal.customize.requestTypes')}
           class="w-10 h-10 rounded flex items-center justify-center cursor-pointer transition-all mb-1"
           style="background-color: {portalStore.activeSection === 'request-types' ? 'var(--ds-background-neutral)' : 'transparent'};"
@@ -681,6 +682,7 @@
                       {:else}
                         <button
                           onclick={() => expandedRequestTypeForFields = isExpanded ? null : requestType}
+                          data-testid="portal-customize-request-fields"
                           class="text-xs hover:underline text-right"
                           style="color: {hasNoFields ? '#f59e0b' : 'var(--ds-text-link)'};"
                         >

@@ -36,6 +36,7 @@
     {#each tasks as task (task.id)}
       <li>
         <DashboardItemRow
+          dataTestid={`dashboard-task-row-${task.id}`}
           title={task.title}
           itemKey={`${task.workspace_key}-${task.workspace_item_number}`}
           itemTypeName={task.item_type_name}

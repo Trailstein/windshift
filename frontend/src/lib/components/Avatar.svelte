@@ -8,6 +8,7 @@
     firstName = '',      // First name (alternative to name)
     lastName = '',       // Last name (alternative to name)
     title = undefined,   // Optional native tooltip
+    dataTestid = undefined,
     size = 'md',         // '2xs' (w-5), 'xs' (w-6), 'sm' (w-8), 'md' (w-10), 'lg' (w-12), 'xl' (w-16), '2xl' (w-20)
     variant = 'primary', // 'primary', 'neutral', 'blue', 'green', 'purple', 'teal', 'orange'
     rounded = 'full',    // 'full', 'lg', 'md', 'sm'
@@ -86,7 +87,7 @@
 
 {#if src}
   {#if onclick}
-    <button type="button" class="p-0 border-0 bg-transparent cursor-pointer" onclick={onclick}>
+    <button type="button" data-testid={dataTestid} class="p-0 border-0 bg-transparent cursor-pointer" onclick={onclick}>
       <img
         {src}
         alt={computedAlt}
@@ -100,6 +101,7 @@
     </button>
   {:else}
     <img
+      data-testid={dataTestid}
       {src}
       alt={computedAlt}
       {title}
@@ -112,11 +114,11 @@
   {/if}
 {:else}
   {#if onclick}
-    <button type="button" class="appearance-none bg-transparent border-none p-0 m-0 font-[inherit] text-[inherit] cursor-pointer {baseClasses}" style={variantStyles[variant]} {title} onclick={onclick}>
+    <button type="button" data-testid={dataTestid} class="appearance-none bg-transparent border-none p-0 m-0 font-[inherit] text-[inherit] cursor-pointer {baseClasses}" style={variantStyles[variant]} {title} onclick={onclick}>
       {initials}
     </button>
   {:else}
-    <div class={baseClasses} style={variantStyles[variant]} {title}>
+    <div data-testid={dataTestid} class={baseClasses} style={variantStyles[variant]} {title}>
       {initials}
     </div>
   {/if}

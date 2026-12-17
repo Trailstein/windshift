@@ -908,6 +908,7 @@
             editable: () => !readonly,
             attributes: {
               class: 'milkdown-editor-content',
+              'data-testid': 'milkdown-content',
               'data-placeholder': effectivePlaceholder
             },
             // Handle DOM events for mention detection

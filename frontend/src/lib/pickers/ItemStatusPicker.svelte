@@ -171,6 +171,7 @@
   <ItemPicker
     value={statusId}
     items={pickerItems}
+    optionTestid={(option) => `item-status-option-${option.value}`}
     loading={pickerLoading}
     config={statusConfig}
     placeholder="Set status"
