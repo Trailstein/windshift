@@ -12,7 +12,11 @@
   import Zap from '@lucide/svelte/icons/zap';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import Maximize2 from '@lucide/svelte/icons/maximize-2';
+  import Minimize2 from '@lucide/svelte/icons/minimize-2';
+  import X from '@lucide/svelte/icons/x';
   import Button from '../../../components/Button.svelte';
+  import SidebarResizeHandle from '../../../layout/SidebarResizeHandle.svelte';
   import ActionEdge from '../edges/ActionEdge.svelte';
   import { t } from '../../../stores/i18n.svelte.js';
   import { errorToast } from '../../../stores/toasts.svelte.js';
@@ -173,6 +177,25 @@
   $effect(() => { saving = flowStore.saving; });
 
   let selectedNode = $derived(flowStore.selectedNode);
+  const defaultConfigWidth = 320;
+  const minCanvasWidth = 320;
+  let editorWidth = $state(0);
+  let paletteWidth = $state(0);
+  let configWidth = $state(defaultConfigWidth);
+  let expanded = $state(false);
+  let maxConfigWidth = $derived(Math.max(defaultConfigWidth, Math.min(600, editorWidth - paletteWidth - minCanvasWidth)));
+  let panelWidth = $derived(expanded ? maxConfigWidth : Math.min(configWidth, maxConfigWidth));
+  let atMax = $derived(panelWidth === maxConfigWidth);
+
+  function resizeConfig(width) {
+    expanded = false;
+    configWidth = width;
+  }
+
+  function toggleConfigWidth() {
+    if (atMax) resizeConfig(configWidth < maxConfigWidth ? configWidth : defaultConfigWidth);
+    else expanded = true;
+  }
 
   let nodeTypes = $derived(Object.fromEntries(
     [...new Set([...Object.keys(actionNodeDefinitions), ...nodes.map((node) => node.type)])]
@@ -300,9 +323,9 @@
 
 <svelte:window onkeydown={handleDeleteKey} />
 
-<div bind:this={editorRoot} class="flex h-full w-full min-w-0 action-flow-editor">
+<div bind:this={editorRoot} bind:clientWidth={editorWidth} class="flex h-full w-full min-w-0 action-flow-editor">
   <!-- Node Palette -->
-  <div class="action-palette sidebar border-r flex flex-col py-4 overflow-y-auto flex-shrink-0">
+  <div bind:offsetWidth={paletteWidth} class="action-palette sidebar border-r flex flex-col py-4 overflow-y-auto flex-shrink-0">
     <div class="px-4 mb-4 pb-4 border-b" style="border-color: var(--ds-border);">
       <div class="flex items-center gap-3">
         <div class="flex items-center justify-center w-10 h-10 flex-shrink-0">
@@ -355,7 +378,7 @@
 
   <!-- Svelte Flow Canvas -->
   <div
-    class="flex-1 min-w-0 relative overflow-hidden"
+    class="action-canvas flex-1 min-w-0 relative overflow-hidden"
     bind:this={flowContainer}
     data-testid="action-editor-canvas"
   >
@@ -400,7 +423,7 @@
     </div>
 
     <!-- Action info header -->
-    <div class="absolute top-4 left-4 right-64 z-10 flex min-w-0 items-start gap-2">
+    <div class="action-info absolute top-4 left-4 right-64 z-10 flex min-w-0 items-start gap-2">
       <div class="action-header min-w-0 px-3 py-2 rounded-lg border">
         <div class="truncate text-sm" title={action?.name || newActionLabel}>{action?.name || newActionLabel}</div>
         <div class="truncate text-xs sidebar-subtitle">
@@ -424,45 +447,63 @@
 
   <!-- Config Panel (shown when node is selected) -->
   {#if selectedNode}
-    {#key selectedNode.id}
-      <div class="action-config sidebar border-l p-4 overflow-y-auto flex-shrink-0">
-        <div class="flex items-center justify-between mb-4">
-          <h3 class="text-sm sidebar-title">{nodeConfigLabel}</h3>
-          <button
-            class="text-sm text-ds-text-subtle hover:text-ds-text"
-            data-testid="action-editor-clear-selection"
-            onclick={handleClearSelection}
-          >
-            &times;
-          </button>
+    <div class="action-config relative flex-shrink-0" style:width={`${panelWidth}px`}>
+      <SidebarResizeHandle
+        width={panelWidth}
+        minWidth={defaultConfigWidth}
+        maxWidth={maxConfigWidth}
+        defaultWidth={defaultConfigWidth}
+        edge="left"
+        label={nodeConfigLabel}
+        title={t('aria.sidebarResizeHint')}
+        testId="action-config-resize"
+        onresize={resizeConfig}
+      />
+      {#key selectedNode.id}
+        <div class="sidebar h-full border-l p-4 overflow-y-auto" data-testid="action-config-panel">
+          {@render configPanel(selectedNode)}
         </div>
-
-        <div class="space-y-4">
-          {#if selectedNode.type === 'trigger' && triggerConfig}
-            {@render triggerConfig(selectedNode, flowStore)}
-          {:else if selectedNode.type !== 'trigger' && nodeConfig}
-            {@render nodeConfig(selectedNode, flowStore)}
-            {#if selectedNode.deletable !== false}
-              <Button
-                variant="danger-ghost"
-                size="small"
-                dataTestid="action-editor-delete-node"
-                disabled={saving}
-                onclick={() => handleDelete({ nodes: [selectedNode] })}
-              >
-                {t('actions.deleteNode')}
-              </Button>
-            {/if}
-          {/if}
-        </div>
-      </div>
-    {/key}
+      {/key}
+    </div>
   {/if}
 </div>
+
+{#snippet configPanel(selectedNode)}
+  <div class="flex items-center gap-1 mb-4">
+    <h3 class="text-sm sidebar-title flex-1 min-w-0">{nodeConfigLabel}</h3>
+    {#if maxConfigWidth > defaultConfigWidth}
+      <Button variant="ghost" size="small" class="p-1" icon={atMax ? Minimize2 : Maximize2}
+        title={t(atMax ? 'common.collapse' : 'common.expand')}
+        dataTestid="action-config-expand" onclick={toggleConfigWidth} />
+    {/if}
+    <Button variant="ghost" size="small" class="p-1" icon={X} title={t('common.close')}
+      dataTestid="action-editor-clear-selection" onclick={handleClearSelection} />
+  </div>
+
+  <div class="space-y-4">
+    {#if selectedNode.type === 'trigger' && triggerConfig}
+      {@render triggerConfig(selectedNode, flowStore)}
+    {:else if selectedNode.type !== 'trigger' && nodeConfig}
+      {@render nodeConfig(selectedNode, flowStore)}
+      {#if selectedNode.deletable !== false}
+        <Button
+          variant="danger-ghost"
+          size="small"
+          dataTestid="action-editor-delete-node"
+          disabled={saving}
+          onclick={() => handleDelete({ nodes: [selectedNode] })}
+        >
+          {t('actions.deleteNode')}
+        </Button>
+      {/if}
+    {/if}
+  </div>
+{/snippet}
 
 <style>
   .action-flow-editor {
     background-color: var(--ds-surface);
+    container: action-editor / inline-size;
   }
 
   .sidebar {
@@ -476,10 +517,20 @@
     max-width: 16rem;
   }
 
-  .action-config {
-    width: 20rem;
-    min-width: 20rem;
-    max-width: 20rem;
+  .action-canvas {
+    container: action-canvas / inline-size;
+  }
+
+  @container action-editor (width < 56rem) {
+    .action-palette:has(~ .action-config) {
+      display: none;
+    }
+  }
+
+  @container action-canvas (width < 24rem) {
+    .action-info {
+      display: none;
+    }
   }
 
   .sidebar-title {

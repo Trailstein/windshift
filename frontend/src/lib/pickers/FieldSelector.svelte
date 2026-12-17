@@ -238,8 +238,8 @@
       style="border-color: var(--ds-border); background-color: {disabled ? 'var(--ds-background-neutral)' : 'var(--ds-surface)'}; {disabled ? 'opacity: 0.5; cursor: not-allowed;' : ''}"
     >
       {#if selectedField}
-        <div class="flex items-center gap-2 flex-1 min-w-0">
-          <span class="truncate" data-testid="field-selector-value" style="color: var(--ds-text);">{selectedField.name}</span>
+        <div class="flex items-center gap-2 flex-1 min-w-0" class:flex-wrap={context.startsWith('action-')}>
+          <span class="truncate" title={selectedField.name} data-testid="field-selector-value" style="color: var(--ds-text);">{selectedField.name}</span>
           <span class="text-xs px-1.5 py-0.5 rounded {getFieldTypeColor(selectedField.type)}">
             {getFieldTypeLabel(selectedField.type)}
           </span>
@@ -247,7 +247,7 @@
             <span class="text-xs px-1.5 py-0.5 rounded bg-ds-accent-purple-subtle text-ds-text-accent-purple">{t('pickers.custom')}</span>
           {/if}
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onclick={(e) => { e.stopPropagation(); clearSelection(); }}
@@ -266,8 +266,8 @@
   {/snippet}
 
   {#snippet itemSnippet({ item: field })}
-    <div class="flex-1 min-w-0">
-      <div class="flex items-center gap-2">
+    <div class="flex-1 min-w-0 [overflow-wrap:anywhere]">
+      <div class="flex flex-wrap items-center gap-2">
         <span style="color: var(--ds-text);">{field.name}</span>
         <span class="text-xs px-1.5 py-0.5 rounded {getFieldTypeColor(field.type)}">
           {getFieldTypeLabel(field.type)}

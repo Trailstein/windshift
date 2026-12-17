@@ -13,6 +13,7 @@
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { workspaceSettingsRoute } from '../../navigation/workspaceNavigation.js';
   import Button from '../../components/Button.svelte';
+  import FormField from '../../components/FormField.svelte';
   import { agentBindings } from '../../api/agentBindings.js';
   import { actions } from '../../api/actions.js';
   import { iterations, milestones as milestonesApi } from '../../api/planning.js';
@@ -819,8 +820,7 @@
         />
       </div>
     {:else if selectedNode.type === 'set_field'}
-      <div>
-        <label for="config-set-field-name" class="block text-xs mb-1">{t('actions.config.fieldName')}</label>
+      <FormField id="config-set-field-name" label={t('actions.config.fieldName')} labelSize="xs">
         <FieldSelector
           customFieldItems={lookup('customFields').items}
           context="action-write"
@@ -830,7 +830,7 @@
           }}
           onClear={() => store.updateNodeConfig(selectedNode.id, { target: 'column', custom_field_id: 0, field_name: '', field_display_name: '', field_type: '', value: '', value_display_name: '' })}
         />
-      </div>
+      </FormField>
       {#key `${selectedNode.id}:${selectedNode.data.config.field_name}:${selectedNode.data.config.custom_field_id}`}
         <ActionFieldValueEditor config={selectedNode.data.config} data={getEditorData()}
           onChange={(change) => store.updateNodeConfig(selectedNode.id, change)}
@@ -859,30 +859,28 @@
         size="small"
       />
     {:else if selectedNode.type === 'condition'}
-      <div>
-        <label for="config-condition-field" class="block text-xs mb-1">{t('actions.config.fieldToCheck')}</label>
-        <div class="flex items-center gap-2">
-          <Select
-            id="config-condition-scope"
-            options={[
-              { value: 'item', label: t('actions.config.scopeThisItem') },
-              { value: 'parent', label: t('actions.config.scopeParentItem') }
-            ]}
-            value={conditionScope(selectedNode.data?.config?.field_name)}
-            onchange={(v) => store.updateNodeConfig(selectedNode.id, { field_name: applyConditionScope(selectedNode.data?.config?.field_name || '', v) })}
-            size="small"
-          />
-          <FieldSelector
-            customFieldItems={lookup('customFields').items}
-            context="action-condition"
-            selectedField={getConditionSelectorValue(selectedNode.data?.config)}
-            onSelect={(field) => store.updateNodeConfig(selectedNode.id, conditionSelection(selectedNode.data.config, field))}
-            onClear={() => store.updateNodeConfig(selectedNode.id, { field_name: '', value: '', operator: 'eq' })}
-          />
-        </div>
-      </div>
-      <div>
-        <label for="config-condition-operator" class="block text-xs mb-1">{t('actions.config.operator')}</label>
+      <FormField id="config-condition-scope" label={t('actions.preview.scope')} labelSize="xs">
+        <Select
+          id="config-condition-scope"
+          options={[
+            { value: 'item', label: t('actions.config.scopeThisItem') },
+            { value: 'parent', label: t('actions.config.scopeParentItem') }
+          ]}
+          value={conditionScope(selectedNode.data?.config?.field_name)}
+          onchange={(v) => store.updateNodeConfig(selectedNode.id, { field_name: applyConditionScope(selectedNode.data?.config?.field_name || '', v) })}
+          size="small"
+        />
+      </FormField>
+      <FormField id="config-condition-field" label={t('actions.config.fieldToCheck')} labelSize="xs">
+        <FieldSelector
+          customFieldItems={lookup('customFields').items}
+          context="action-condition"
+          selectedField={getConditionSelectorValue(selectedNode.data?.config)}
+          onSelect={(field) => store.updateNodeConfig(selectedNode.id, conditionSelection(selectedNode.data.config, field))}
+          onClear={() => store.updateNodeConfig(selectedNode.id, { field_name: '', value: '', operator: 'eq' })}
+        />
+      </FormField>
+      <FormField id="config-condition-operator" label={t('actions.config.operator')} labelSize="xs">
         <Select
           id="config-condition-operator"
           options={workspaceConditionOperators(t, actionField(selectedNode.data.config, getEditorData()), selectedNode.data.config.operator)}
@@ -890,7 +888,7 @@
           onchange={(v) => store.updateNodeConfig(selectedNode.id, { operator: v })}
           size="small"
         />
-      </div>
+      </FormField>
       {#if !['is_empty', 'is_not_empty'].includes(selectedNode.data.config.operator)}
         {#key `${selectedNode.id}:${selectedNode.data.config.field_name}`}
           <ActionFieldValueEditor condition config={selectedNode.data.config} data={getEditorData()}
