@@ -13,43 +13,55 @@ import (
 	"windshift/internal/repository"
 )
 
+func (s *ApprovalService) lockStep(ctx context.Context, tx database.Tx, id int) (*models.ApprovalRequest, *models.ApprovalStepInstance, error) {
+	requestID, err := s.runtimeRepo.GetRequestIDForStep(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := s.runtimeRepo.LoadRequestByIDInTx(ctx, tx, requestID)
+	if err != nil {
+		return nil, nil, err
+	}
+	step, err := s.runtimeRepo.LoadStepInstanceByIDInTx(ctx, tx, id)
+	return req, step, err
+}
+
 func (s *ApprovalService) Escalate(ctx context.Context, stepInstanceID, actorUserID int, reason string) error {
+	return s.escalate(ctx, stepInstanceID, actorUserID, reason, false)
+}
+
+func (s *ApprovalService) escalate(ctx context.Context, stepInstanceID, actorUserID int, reason string, dueOnly bool) error {
 	itemRepo := repository.NewItemRepository(s.db)
 
 	type escalateOutcome struct {
-		ran                        bool
-		action                     string
-		newApproverIDs             []int
-		newCustomerIDs             []int
-		newlyStartedStepInstanceID *int
-		stepInstanceID             int
-		requestID                  int
+		ran            bool
+		action         string
+		newApproverIDs []int
+		newCustomerIDs []int
+		advance        approvalAdvance
+		stepInstanceID int
+		requestID      int
 	}
 
 	outcome, err := database.WithTxResult(s.db, func(tx database.Tx) (escalateOutcome, error) {
 		var out escalateOutcome
-		si, err := s.runtimeRepo.LoadStepInstanceByIDInTx(ctx, tx, stepInstanceID)
+		req, si, err := s.lockStep(ctx, tx, stepInstanceID)
 		if errors.Is(err, repository.ErrNotFound) {
 			return out, nil
 		}
 		if err != nil {
 			return out, err
 		}
-		if si.Status != models.ApprovalStepStatusPending {
+		if req.Status != models.ApprovalRequestStatusPending || si.Status != models.ApprovalStepStatusPending || si.StartedAt == nil {
+			return out, nil
+		}
+		if dueOnly && (si.EscalationDueAt == nil || si.EscalationDueAt.After(time.Now())) {
 			return out, nil
 		}
 
 		step, err := s.templateRepo.FindStepByIDInTx(ctx, tx, si.ApprovalStepID)
 		if err != nil {
 			return out, err
-		}
-
-		req, err := s.runtimeRepo.LoadRequestByIDInTx(ctx, tx, si.ApprovalRequestID)
-		if err != nil {
-			return out, err
-		}
-		if req.Status != models.ApprovalRequestStatusPending {
-			return out, nil
 		}
 
 		action := step.EscalationAction
@@ -87,13 +99,12 @@ func (s *ApprovalService) Escalate(ctx context.Context, stepInstanceID, actorUse
 			}); err != nil {
 				return out, err
 			}
-			newID, err := s.advanceRequestAfterStep(ctx, tx, req, si, models.ApprovalStepStatusApproved, actorFromUser(actorUserID), itemRepo)
+			out.advance, err = s.advanceRequestAfterStep(ctx, tx, req, si, models.ApprovalStepStatusApproved, actorFromUser(actorUserID), itemRepo)
 			if err != nil {
 				return out, err
 			}
 			out.ran = true
 			out.action = action
-			out.newlyStartedStepInstanceID = newID
 			out.stepInstanceID = si.ID
 			out.requestID = req.ID
 			return out, nil
@@ -109,7 +120,8 @@ func (s *ApprovalService) Escalate(ctx context.Context, stepInstanceID, actorUse
 			}); err != nil {
 				return out, err
 			}
-			if _, err := s.advanceRequestAfterStep(ctx, tx, req, si, models.ApprovalStepStatusRejected, actorFromUser(actorUserID), itemRepo); err != nil {
+			out.advance, err = s.advanceRequestAfterStep(ctx, tx, req, si, models.ApprovalStepStatusRejected, actorFromUser(actorUserID), itemRepo)
+			if err != nil {
 				return out, err
 			}
 			out.ran = true
@@ -127,11 +139,12 @@ func (s *ApprovalService) Escalate(ctx context.Context, stepInstanceID, actorUse
 		return nil
 	}
 
-	if s.eventCoordinator == nil {
+	if outcome.action != models.ApprovalEscalationActionReassign {
+		s.emitEscalationCompletion(ctx, outcome.requestID, outcome.stepInstanceID, outcome.action, outcome.advance, actorUserID)
+		s.publishAdvance(ctx, outcome.advance)
 		return nil
 	}
-	switch outcome.action {
-	case models.ApprovalEscalationActionReassign:
+	if s.eventCoordinator != nil {
 		req, _ := s.GetRequest(ctx, outcome.requestID)
 		if req == nil {
 			return nil
@@ -145,8 +158,6 @@ func (s *ApprovalService) Escalate(ctx context.Context, stepInstanceID, actorUse
 				}
 			}
 		}
-	default:
-		s.emitEscalationCompletion(ctx, outcome.requestID, outcome.stepInstanceID, outcome.action, outcome.newlyStartedStepInstanceID, actorUserID)
 	}
 	return nil
 }
@@ -182,7 +193,7 @@ func (s *ApprovalService) escalateReassign(ctx context.Context, tx database.Tx, 
 	probe.ApproverUserID = step.EscalationTargetUserID
 
 	itemRepo := repository.NewItemRepository(s.db)
-	item, err := itemRepo.FindByID(req.ItemID)
+	item, err := itemRepo.FindByIDForUpdate(tx, req.ItemID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reload item: %w", err)
 	}
@@ -240,7 +251,7 @@ func addedApprovers(previous, current []int) []int {
 // emitEscalationCompletion fires the post-tx event for skip_step / auto_reject
 // escalations. For reassign, EmitApprovalEscalated is called inline with the
 // new pool; here we fire the request-level Completed event when applicable.
-func (s *ApprovalService) emitEscalationCompletion(ctx context.Context, requestID, escalatedStepID int, action string, newlyStartedStepInstanceID *int, actorUserID int) {
+func (s *ApprovalService) emitEscalationCompletion(ctx context.Context, requestID, escalatedStepID int, action string, advance approvalAdvance, actorUserID int) {
 	if s.eventCoordinator == nil {
 		return
 	}
@@ -259,16 +270,16 @@ func (s *ApprovalService) emitEscalationCompletion(ctx context.Context, requestI
 			break
 		}
 	}
-	if newlyStartedStepInstanceID != nil {
+	if advance.startedStepID != nil {
 		for i := range out.StepInstances {
 			si := &out.StepInstances[i]
-			if si.ID == *newlyStartedStepInstanceID {
+			if si.ID == *advance.startedStepID {
 				s.eventCoordinator.EmitApprovalStepStarted(out, si, approverUserIDs(si.Approvers), approverPortalCustomerIDs(si.Approvers), item, actorUserID)
 				break
 			}
 		}
 	}
-	if out.Status == models.ApprovalRequestStatusApproved || out.Status == models.ApprovalRequestStatusRejected {
+	if advance.transitionedItemID != 0 {
 		s.eventCoordinator.EmitApprovalCompleted(out, item, actorUserID)
 	}
 }
@@ -281,6 +292,13 @@ func (s *ApprovalService) Delegate(ctx context.Context, requestID, actorUserID, 
 	}
 
 	stepInstanceID, err := database.WithTxResult(s.db, func(tx database.Tx) (int, error) {
+		req, err := s.runtimeRepo.LoadRequestByIDInTx(ctx, tx, requestID)
+		if err != nil {
+			return 0, err
+		}
+		if req.Status != models.ApprovalRequestStatusPending {
+			return 0, fmt.Errorf("approval request %d is not pending", requestID)
+		}
 		stepInstance, err := s.runtimeRepo.FindActiveStepForUser(ctx, tx, requestID, actorUserID)
 		if err != nil {
 			return 0, err
@@ -349,20 +367,15 @@ func (s *ApprovalService) RefreshApprovers(ctx context.Context, stepInstanceID, 
 
 	outcome, err := database.WithTxResult(s.db, func(tx database.Tx) (refreshOutcome, error) {
 		var out refreshOutcome
-		si, err := s.runtimeRepo.LoadStepInstanceByIDInTx(ctx, tx, stepInstanceID)
+		req, si, err := s.lockStep(ctx, tx, stepInstanceID)
 		if errors.Is(err, repository.ErrNotFound) {
 			return out, errors.New("step instance not found")
 		}
 		if err != nil {
 			return out, err
 		}
-		if si.Status != models.ApprovalStepStatusPending {
+		if req.Status != models.ApprovalRequestStatusPending || si.Status != models.ApprovalStepStatusPending || si.StartedAt == nil {
 			return out, errors.New("step instance is not pending")
-		}
-
-		req, err := s.runtimeRepo.LoadRequestByIDInTx(ctx, tx, si.ApprovalRequestID)
-		if err != nil {
-			return out, err
 		}
 
 		step, err := s.templateRepo.FindStepByIDInTx(ctx, tx, si.ApprovalStepID)
@@ -383,7 +396,7 @@ func (s *ApprovalService) RefreshApprovers(ctx context.Context, stepInstanceID, 
 			return out, err
 		}
 
-		item, err := repository.NewItemRepository(s.db).FindByID(req.ItemID)
+		item, err := repository.NewItemRepository(s.db).FindByIDForUpdate(tx, req.ItemID)
 		if err != nil {
 			return out, err
 		}

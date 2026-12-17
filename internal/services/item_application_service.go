@@ -1616,15 +1616,14 @@ func (s *ItemApplicationService) availableTransitionsForItem(ctx context.Context
 		return ItemTransitionSummary{}, err
 	}
 	if s.approvals != nil {
-		gatedIDs, summary, gateErr := s.approvals.GetGatedTransitionsForItem(ctx, item.ID, userID)
-		if gateErr == nil {
-			gated := make(map[int]bool, len(gatedIDs))
-			for _, id := range gatedIDs {
-				gated[id] = true
-			}
+		gatedIDs, summary, gateErr := s.approvals.GetGatedDestinationsForItem(ctx, item.ID, userID)
+		if gateErr != nil {
+			return ItemTransitionSummary{}, gateErr
+		}
+		if summary != nil {
 			kept := options[:0]
 			for _, option := range options {
-				if !gated[option.TransitionID] {
+				if !slices.Contains(gatedIDs, option.StatusID) {
 					kept = append(kept, option)
 				}
 			}
@@ -1646,7 +1645,7 @@ func (s *ItemApplicationService) availableTransitionsForItem(ctx context.Context
 				}
 				candidates = append(candidates, TransitionWithID{TransitionID: option.TransitionID, StatusID: option.StatusID, BuiltinKey: option.BuiltinKey, StatusName: option.StatusName, CategoryColor: color})
 			}
-			filtered, filterErr := s.conditions.FilterTransitionsByConditions(ctx, *conditionSetID, candidates, userID, BuildItemContextFromIDs(s.db, item.ID, item.WorkspaceID, item.StatusID, item.ItemTypeID))
+			filtered, filterErr := s.conditions.FilterTransitionsByConditions(ctx, *conditionSetID, candidates, userID, BuildItemContextFromItem(item, item.StatusID))
 			if filterErr != nil {
 				return ItemTransitionSummary{}, filterErr
 			}

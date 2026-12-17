@@ -22,6 +22,7 @@
   import Lozenge from '../components/Lozenge.svelte';
   import Modal from '../dialogs/Modal.svelte';
   import WorkflowPicker from '../pickers/WorkflowPicker.svelte';
+  import FieldSelector from '../pickers/FieldSelector.svelte';
   import BasePicker from '../pickers/BasePicker.svelte';
   import RolePicker from '../pickers/RolePicker.svelte';
   import DescriptionText from '../components/DescriptionText.svelte';
@@ -40,7 +41,30 @@
   let workflows = $state([]);
   let groups = $state([]);
   let transitions = $state([]);
-  let userFieldOptions = $state([]);
+  let fields = $state([]);
+  const userFieldOptions = $derived(fields.filter(f => f.field_type === 'user'));
+  const builtins = $derived([
+    { id: 'title', name: t('common.title'), type: 'text' },
+    { id: 'priority', name: t('common.priority'), type: 'text' },
+    ...[
+      ['priority_id', t('common.priority')],
+      ['status_id', t('common.status')],
+      ['assignee_id', t('common.assignee')],
+      ['creator_id', t('common.createdBy')],
+      ['item_type_id', t('pickers.itemType')],
+      ['workspace_id', t('common.workspace')],
+      ['id', t('common.item')],
+    ].map(([id, label]) => ({ id, name: `${label} ${t('common.id')}`, type: 'number', description: id })),
+  ]);
+  const fieldOptions = $derived(fields.map(f => ({
+    id: String(f.id), name: `${f.name} (#${f.id})`, type: f.field_type, isCustom: true,
+  })));
+
+  function selectedField(id) {
+    if (!id) return null;
+    return builtins.find(f => f.id === id) ?? fieldOptions.find(f => f.id === String(id))
+      ?? { id, name: String(id), type: 'identifier' };
+  }
 
   const userSourceOptions = [
     { id: 'current_user', name: 'Current User' },
@@ -82,6 +106,7 @@
     { variable: 'item.id', type: 'number', description: 'Item ID' },
     { variable: 'item.workspace_id', type: 'number', description: 'Workspace ID' },
     { variable: 'item.status_id', type: 'number', description: 'Current status ID' },
+    { variable: 'item.priority_id', type: 'number', description: 'Priority ID' },
     { variable: 'item.item_type_id', type: 'number', description: 'Item type ID' },
     { variable: 'item.creator_id', type: 'number', description: "Creator's user ID" },
     { variable: 'item.assignee_id', type: 'number', description: "Assignee's user ID" },
@@ -156,9 +181,7 @@
       ]);
       workflows = workflowsData || [];
       groups = groupsData || [];
-      userFieldOptions = (fieldsData?.data || fieldsData || [])
-        .filter(f => f.field_type === 'user')
-        .map(f => ({ id: f.id, name: f.name }));
+      fields = fieldsData?.data || fieldsData || [];
     } catch (error) {
       console.error('Failed to load reference data:', error);
     }
@@ -383,7 +406,7 @@
           const src = c.config?.source || 'assignee';
           return `${modePrefix}Current user is ${src.replace('_', ' ')}`;
         }
-        case 'field_value': return `${modePrefix}Field "${c.config?.field_identifier || '?'}" matches pattern`;
+        case 'field_value': return `${modePrefix}Field "${selectedField(c.config?.field_identifier)?.name || '?'}" matches pattern`;
         case 'script': return `${modePrefix}Script condition`;
         default: return `${modePrefix}${c.condition_type}`;
       }
@@ -479,6 +502,7 @@
   {hasUnsavedChanges}
   {saving}
   onSave={save}
+  saveTestid="condition-set-save"
   loadingLabel={t('common.loading')}
   contentClass="max-w-4xl mx-auto space-y-8"
 >
@@ -542,6 +566,7 @@
                     <!-- Transition header -->
                     <div
                       class="flex items-center justify-between px-4 py-3 cursor-pointer"
+                      data-testid={`condition-set-transition-${tc.transition_id}`}
                       onclick={() => toggleExpand(tc.transition_id)}
                       onkeydown={(e) => e.key === 'Enter' && toggleExpand(tc.transition_id)}
                       role="button"
@@ -725,28 +750,27 @@
                               {@render conditionUserField(cond, tc.transition_id, condIdx)}
 
                             {:else if cond.condition_type === 'field_value'}
-                              <div class="grid grid-cols-2 gap-3">
-                                <TextField
-                                  label={t('conditionSets.fieldIdentifier')}
-                                  labelColor="default"
-                                  labelSize="xs"
-                                  labelClass="mb-1"
-                                  type="text"
-                                  placeholder="e.g. priority, custom_field_name"
-                                  value={cond.config?.field_identifier || ''}
-                                  oninput={(e) => updateConditionConfig(tc.transition_id, condIdx, 'field_identifier', e.currentTarget.value)}
-                                  size="small"
-                                />
+                              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <FormField label={t('conditionSets.fieldIdentifier')} labelSize="xs" labelClass="mb-1" class="mb-0 min-w-0">
+                                  <FieldSelector
+                                    fieldGroups={[{ category: null, fields: builtins }]}
+                                    customFieldItems={fieldOptions}
+                                    selectedField={selectedField(cond.config?.field_identifier)}
+                                    onSelect={(field) => updateConditionConfig(tc.transition_id, condIdx, 'field_identifier', field.id)}
+                                    onClear={() => updateConditionConfig(tc.transition_id, condIdx, 'field_identifier', '')}
+                                  />
+                                </FormField>
                                 <TextField
                                   label={t('conditionSets.pattern')}
                                   labelColor="default"
                                   labelSize="xs"
                                   labelClass="mb-1"
                                   type="text"
-                                  placeholder="e.g. ^(high|critical)$"
+                                  dataTestid={`condition-set-pattern-${tc.transition_id}-${condIdx}`}
+                                  placeholder={selectedField(cond.config?.field_identifier)?.type === 'number' ? '^2$' : '^(High|Critical)$'}
                                   value={cond.config?.pattern || ''}
                                   oninput={(e) => updateConditionConfig(tc.transition_id, condIdx, 'pattern', e.currentTarget.value)}
-                                  size="small"
+                                  size="medium"
                                   inputClass="font-mono"
                                 />
                               </div>

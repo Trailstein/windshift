@@ -234,7 +234,7 @@ func (s *ConditionService) evaluateCondition(ctx context.Context, c conditionRow
 	case models.ConditionTypeUserIs:
 		return s.evaluateUserIs(c.Config, userID, item)
 	case models.ConditionTypeFieldValue:
-		return s.evaluateFieldValue(c.Config, item)
+		return s.evaluateFieldValue(ctx, c.Config, item)
 	case models.ConditionTypeScript:
 		return s.evaluateScript(ctx, c.Config, userID, item)
 	default:
@@ -350,19 +350,30 @@ func (s *ConditionService) evaluateUserIs(configJSON string, userID int, item ma
 	return referencedUserID == userID, nil
 }
 
-func (s *ConditionService) evaluateFieldValue(configJSON string, item map[string]any) (bool, error) {
+func (s *ConditionService) evaluateFieldValue(ctx context.Context, configJSON string, item map[string]any) (bool, error) {
 	var cfg models.ConditionFieldValueConfig
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
 		return false, fmt.Errorf("invalid field_value config: %w", err)
 	}
 
-	fieldValue := fmt.Sprintf("%v", conditionFieldValue(cfg.FieldIdentifier, item))
 	re, err := regexp.Compile(cfg.Pattern)
 	if err != nil {
 		return false, fmt.Errorf("invalid regex pattern: %w", err)
 	}
 
-	return re.MatchString(fieldValue), nil
+	if cfg.FieldIdentifier == "priority" {
+		id, ok := toInt(item["priority_id"])
+		if !ok || id <= 0 {
+			return false, nil
+		}
+		name, err := repository.NewPriorityRepository(s.db).NameByID(ctx, id)
+		if err != nil || name == nil {
+			return false, err
+		}
+		return re.MatchString(*name), nil
+	}
+	value := conditionFieldValue(cfg.FieldIdentifier, item)
+	return value != nil && re.MatchString(fmt.Sprint(value)), nil
 }
 
 // conditionFieldValue resolves a field_value identifier against the regular

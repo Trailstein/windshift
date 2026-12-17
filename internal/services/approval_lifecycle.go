@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -26,73 +27,78 @@ func (s *ApprovalService) RequestApproval(ctx context.Context, itemID, statusID,
 	if ass == nil {
 		return nil, nil
 	}
-	return s.requestApprovalForItem(ctx, item, ass, statusID, fromStatusID, triggeredByUserID)
+	return s.requestApprovalForItem(ctx, item, ass, fromStatusID, triggeredByUserID)
 }
 
 // requestApprovalForItem opens a request for an item and gating row the caller
 // already resolved, avoiding a second item read on the transition path.
-func (s *ApprovalService) requestApprovalForItem(ctx context.Context, item *models.Item, ass *models.ApprovalSetStatus, statusID, fromStatusID, triggeredByUserID int) (*models.ApprovalRequest, error) {
-	itemID := item.ID
-	steps, err := s.templateRepo.FindStepsByStatusID(ctx, ass.ID)
-	if err != nil {
-		return nil, fmt.Errorf("load steps: %w", err)
-	}
-	if len(steps) == 0 {
-		return nil, nil // misconfigured set; treat as no-op
-	}
-
+func (s *ApprovalService) requestApprovalForItem(ctx context.Context, item *models.Item, ass *models.ApprovalSetStatus, fromStatusID, triggeredByUserID int) (*models.ApprovalRequest, error) {
 	requestID, err := database.WithTxResult(s.db, func(tx database.Tx) (int, error) {
-		var fromStatusPtr *int
-		if fromStatusID > 0 {
-			fromStatusPtr = &fromStatusID
-		}
-		reqID, err := s.runtimeRepo.CreateRequest(ctx, tx, itemID, ass.ID, statusID, fromStatusPtr, triggeredByUserID)
-		if err != nil {
-			return 0, fmt.Errorf("insert approval_request: %w", err)
-		}
-
-		now := time.Now()
-		stepInstanceIDs := make([]int, len(steps))
-		for i, step := range steps {
-			startedAt := sql.NullTime{}
-			if ass.StepMode == models.ApprovalStepModeParallel || i == 0 {
-				startedAt = sql.NullTime{Time: now, Valid: true}
-			}
-			var dueAt sql.NullTime
-			if step.EscalationAfterHours != nil && startedAt.Valid {
-				dueAt = sql.NullTime{Time: now.Add(time.Duration(*step.EscalationAfterHours) * time.Hour), Valid: true}
-			}
-			sid, err := s.runtimeRepo.CreateStepInstance(ctx, tx, reqID, step.ID, step.DisplayOrder, startedAt, dueAt)
-			if err != nil {
-				return 0, fmt.Errorf("insert step instance: %w", err)
-			}
-			stepInstanceIDs[i] = sid
-		}
-
-		for i, step := range steps {
-			startedNow := ass.StepMode == models.ApprovalStepModeParallel || i == 0
-			if !startedNow {
-				continue
-			}
-			if err := s.resolveAndSnapshotApprovers(ctx, tx, stepInstanceIDs[i], step, item, triggeredByUserID); err != nil {
-				return 0, fmt.Errorf("resolve approvers (step %d): %w", step.DisplayOrder, err)
-			}
-		}
-
-		if _, err := s.runtimeRepo.WriteDecision(ctx, tx, reqID, nil, nil, nil, models.ApprovalDecisionRequested, "", nil, map[string]any{
-			"triggered_by_user_id": triggeredByUserID,
-			"approval_set_status":  ass.ID,
-			"step_mode":            ass.StepMode,
-			"step_count":           len(steps),
-		}); err != nil {
-			return 0, err
-		}
-		return reqID, nil
+		return s.openApproval(ctx, tx, item, ass, fromStatusID, triggeredByUserID)
 	})
 	if err != nil {
 		return nil, err
 	}
+	return s.notifyOpened(ctx, requestID)
+}
 
+func (s *ApprovalService) openApproval(ctx context.Context, tx database.Tx, item *models.Item, ass *models.ApprovalSetStatus, fromStatusID, triggeredByUserID int) (int, error) {
+	steps, err := repository.NewApprovalSetRepository(tx).FindStepsByStatusID(ctx, ass.ID)
+	if err != nil {
+		return 0, fmt.Errorf("load steps: %w", err)
+	}
+	if len(steps) == 0 {
+		return 0, fmt.Errorf("approval status %d has no steps", ass.ID)
+	}
+	var fromStatusPtr *int
+	if fromStatusID > 0 {
+		fromStatusPtr = &fromStatusID
+	}
+	reqID, err := s.runtimeRepo.CreateRequest(ctx, tx, item.ID, ass.ID, ass.StatusID, fromStatusPtr, triggeredByUserID)
+	if err != nil {
+		return 0, fmt.Errorf("insert approval_request: %w", err)
+	}
+
+	now := time.Now()
+	stepInstanceIDs := make([]int, len(steps))
+	for i, step := range steps {
+		startedAt := sql.NullTime{}
+		if ass.StepMode == models.ApprovalStepModeParallel || i == 0 {
+			startedAt = sql.NullTime{Time: now, Valid: true}
+		}
+		var dueAt sql.NullTime
+		if step.EscalationAfterHours != nil && startedAt.Valid {
+			dueAt = sql.NullTime{Time: now.Add(time.Duration(*step.EscalationAfterHours) * time.Hour), Valid: true}
+		}
+		sid, err := s.runtimeRepo.CreateStepInstance(ctx, tx, reqID, step.ID, step.DisplayOrder, startedAt, dueAt)
+		if err != nil {
+			return 0, fmt.Errorf("insert step instance: %w", err)
+		}
+		stepInstanceIDs[i] = sid
+	}
+
+	for i, step := range steps {
+		startedNow := ass.StepMode == models.ApprovalStepModeParallel || i == 0
+		if !startedNow {
+			continue
+		}
+		if err := s.resolveAndSnapshotApprovers(ctx, tx, stepInstanceIDs[i], step, item, triggeredByUserID); err != nil {
+			return 0, fmt.Errorf("resolve approvers (step %d): %w", step.DisplayOrder, err)
+		}
+	}
+
+	if _, err := s.runtimeRepo.WriteDecision(ctx, tx, reqID, nil, nil, nil, models.ApprovalDecisionRequested, "", nil, map[string]any{
+		"triggered_by_user_id": triggeredByUserID,
+		"approval_set_status":  ass.ID,
+		"step_mode":            ass.StepMode,
+		"step_count":           len(steps),
+	}); err != nil {
+		return 0, err
+	}
+	return reqID, nil
+}
+
+func (s *ApprovalService) notifyOpened(ctx context.Context, requestID int) (*models.ApprovalRequest, error) {
 	req, err := s.GetRequest(ctx, requestID)
 	if err != nil {
 		return nil, err
@@ -102,9 +108,9 @@ func (s *ApprovalService) requestApprovalForItem(ctx context.Context, item *mode
 	// page the active step's approver pool. For parallel mode, page every step
 	// instance's pool.
 	if s.eventCoordinator != nil {
-		fullItem, _ := repository.NewItemRepository(s.db).FindByIDWithDetails(itemID)
+		fullItem, _ := repository.NewItemRepository(s.db).FindByIDWithDetails(req.ItemID)
 		if fullItem != nil {
-			s.eventCoordinator.EmitApprovalRequested(req, fullItem, triggeredByUserID)
+			s.eventCoordinator.EmitApprovalRequested(req, fullItem, req.TriggeredByUserID)
 			for i := range req.StepInstances {
 				si := &req.StepInstances[i]
 				if si.Status != models.ApprovalStepStatusPending || si.StartedAt == nil {
@@ -112,7 +118,7 @@ func (s *ApprovalService) requestApprovalForItem(ctx context.Context, item *mode
 				}
 				userIDs := approverUserIDs(si.Approvers)
 				customerIDs := approverPortalCustomerIDs(si.Approvers)
-				s.eventCoordinator.EmitApprovalStepStarted(req, si, userIDs, customerIDs, fullItem, triggeredByUserID)
+				s.eventCoordinator.EmitApprovalStepStarted(req, si, userIDs, customerIDs, fullItem, req.TriggeredByUserID)
 			}
 		}
 	}
@@ -157,8 +163,7 @@ type DecideOptions struct {
 }
 
 // Decide records a decision against the active step of an approval request. On
-// final outcome (approve or reject), it commits the configured transition via
-// WorkflowService.CommitTransition inside the same tx.
+// final outcome, the decision, transition and any successor request commit together.
 //
 // decision must be one of: ApprovalDecisionApprove, ApprovalDecisionReject,
 // ApprovalDecisionComment. (Delegate / cancel / refresh-approvers are separate
@@ -171,7 +176,7 @@ func (s *ApprovalService) Decide(ctx context.Context, requestID, actorUserID int
 // DecideAsCustomer is the portal-side entry point: a portal customer decides
 // on an approval where they're in the active pool. Same state machine as the
 // internal Decide, but actor attribution flows through actor_portal_customer_id
-// and the downstream CommitTransition uses the request's triggered_by_user_id
+// and the transition uses the request's triggered_by_user_id
 // for item_history attribution (since item_history requires a user actor).
 func (s *ApprovalService) DecideAsCustomer(ctx context.Context, requestID, actorPortalCustomerID int, decision, comment string, opts DecideOptions) (*models.ApprovalDecision, *models.ApprovalRequest, error) {
 	return s.decideAs(ctx, requestID, actorFromCustomer(actorPortalCustomerID), decision, comment, opts)
@@ -197,9 +202,8 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 	}
 
 	type decideOutcome struct {
-		decision                   *models.ApprovalDecision
-		priorRequestStatus         string
-		newlyStartedStepInstanceID *int
+		decision *models.ApprovalDecision
+		advance  approvalAdvance
 	}
 
 	out, err := database.WithTxResult(s.db, func(tx database.Tx) (decideOutcome, error) {
@@ -237,16 +241,13 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 			return zero, fmt.Errorf("self-approval is not allowed for this step")
 		}
 
-		priorRequestStatus := req.Status
-
 		if decision == models.ApprovalDecisionComment {
 			commentDecision, err := s.runtimeRepo.WriteDecision(ctx, tx, requestID, &stepInstance.ID, actor.UserID, actor.PortalCustomerID, decision, comment, nil, nil)
 			if err != nil {
 				return zero, err
 			}
 			return decideOutcome{
-				decision:           commentDecision,
-				priorRequestStatus: priorRequestStatus,
+				decision: commentDecision,
 			}, nil
 		}
 
@@ -265,19 +266,17 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 			}
 		}
 
-		var newlyStartedStepInstanceID *int
+		var advance approvalAdvance
 		if stepNewStatus == models.ApprovalStepStatusApproved || stepNewStatus == models.ApprovalStepStatusRejected {
-			nextID, err := s.advanceRequestAfterStep(ctx, tx, req, stepInstance, stepNewStatus, actor, itemRepo)
+			advance, err = s.advanceRequestAfterStep(ctx, tx, req, stepInstance, stepNewStatus, actor, itemRepo)
 			if err != nil {
 				return zero, err
 			}
-			newlyStartedStepInstanceID = nextID
 		}
 
 		return decideOutcome{
-			decision:                   decisionRow,
-			priorRequestStatus:         priorRequestStatus,
-			newlyStartedStepInstanceID: newlyStartedStepInstanceID,
+			decision: decisionRow,
+			advance:  advance,
 		}, nil
 	})
 	if err != nil {
@@ -288,14 +287,8 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 	if err != nil {
 		return nil, nil, err
 	}
-	// Live-update publish (WI-483): if this decision finalized the request, the
-	// driven status transition committed inside the decision tx (finalizeRequest
-	// → CommitTransition). Publish independently of the notification coordinator.
-	if full != nil && full.Status != out.priorRequestStatus &&
-		(full.Status == models.ApprovalRequestStatusApproved || full.Status == models.ApprovalRequestStatusRejected) {
-		PublishItemChange(full.ItemID)
-	}
-	s.emitDecisionEvents(out.decision, full, out.priorRequestStatus, out.newlyStartedStepInstanceID)
+	s.emitDecisionEvents(out.decision, full, out.advance)
+	s.publishAdvance(ctx, out.advance)
 	return out.decision, full, nil
 }
 
@@ -304,7 +297,7 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 // advance only — parallel mode opens all steps at request time), emit
 // EmitApprovalStepStarted for that step; if the request finalized, emit
 // EmitApprovalCompleted.
-func (s *ApprovalService) emitDecisionEvents(decision *models.ApprovalDecision, req *models.ApprovalRequest, priorRequestStatus string, newlyStartedStepInstanceID *int) {
+func (s *ApprovalService) emitDecisionEvents(decision *models.ApprovalDecision, req *models.ApprovalRequest, advance approvalAdvance) {
 	if s.eventCoordinator == nil || req == nil {
 		return
 	}
@@ -318,10 +311,10 @@ func (s *ApprovalService) emitDecisionEvents(decision *models.ApprovalDecision, 
 		actorUserID = *decision.ActorUserID
 	}
 
-	if newlyStartedStepInstanceID != nil {
+	if advance.startedStepID != nil {
 		for i := range req.StepInstances {
 			si := &req.StepInstances[i]
-			if si.ID != *newlyStartedStepInstanceID {
+			if si.ID != *advance.startedStepID {
 				continue
 			}
 			s.eventCoordinator.EmitApprovalStepStarted(req, si, approverUserIDs(si.Approvers), approverPortalCustomerIDs(si.Approvers), item, actorUserID)
@@ -329,69 +322,105 @@ func (s *ApprovalService) emitDecisionEvents(decision *models.ApprovalDecision, 
 		}
 	}
 
-	if req.Status != priorRequestStatus &&
-		(req.Status == models.ApprovalRequestStatusApproved || req.Status == models.ApprovalRequestStatusRejected) {
+	if advance.transitionedItemID != 0 {
 		s.eventCoordinator.EmitApprovalCompleted(req, item, actorUserID)
+	}
+}
+
+type approvalAdvance struct {
+	startedStepID      *int
+	transitionedItemID int
+	successorID        int
+}
+
+func (s *ApprovalService) publishAdvance(ctx context.Context, advance approvalAdvance) {
+	if advance.transitionedItemID != 0 {
+		PublishItemChange(advance.transitionedItemID)
+	}
+	if advance.successorID != 0 && s.eventCoordinator != nil {
+		if _, err := s.notifyOpened(ctx, advance.successorID); err != nil {
+			slog.Error("notify successor approval", "request_id", advance.successorID, "error", err)
+		}
 	}
 }
 
 // advanceRequestAfterStep starts sequential successors or finalizes requests.
 // Parallel rejection skips peers; parallel approval waits for every step.
-func (s *ApprovalService) advanceRequestAfterStep(ctx context.Context, tx database.Tx, req *models.ApprovalRequest, stepInstance *models.ApprovalStepInstance, stepStatus string, actor approvalActor, itemRepo *repository.ItemRepository) (*int, error) {
+func (s *ApprovalService) advanceRequestAfterStep(ctx context.Context, tx database.Tx, req *models.ApprovalRequest, stepInstance *models.ApprovalStepInstance, stepStatus string, actor approvalActor, itemRepo *repository.ItemRepository) (approvalAdvance, error) {
+	var advance approvalAdvance
 	ass, err := s.templateRepo.FindStatusByIDInTx(ctx, tx, req.ApprovalSetStatusID)
 	if err != nil {
-		return nil, err
-	}
-
-	if ass.StepMode == models.ApprovalStepModeParallel {
-		return nil, s.evaluateParallelRequestState(ctx, tx, req, ass, stepInstance, stepStatus, actor, itemRepo)
+		return advance, err
 	}
 
 	if stepStatus == models.ApprovalStepStatusRejected {
-		return nil, s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusRejected, ass.DenyTransitionID, actor, itemRepo)
+		if ass.StepMode == models.ApprovalStepModeParallel {
+			if err := s.runtimeRepo.SkipPendingPeerSteps(ctx, tx, req.ID, stepInstance.ID); err != nil {
+				return advance, err
+			}
+		}
+		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusRejected, ass.DenyTransitionID, actor, itemRepo)
+	}
+	if ass.StepMode == models.ApprovalStepModeParallel {
+		pending, total, err := s.runtimeRepo.CountStepStates(ctx, tx, req.ID)
+		if err != nil || pending > 0 {
+			return advance, err
+		}
+		if total == 0 {
+			return advance, errors.New("parallel approval has no step instances")
+		}
+		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusApproved, ass.ApproveTransitionID, actor, itemRepo)
 	}
 
 	nextStepInstanceID, nextStepID, found, err := s.runtimeRepo.FindNextPendingStep(ctx, tx, req.ID, stepInstance.DisplayOrder)
 	if err != nil {
-		return nil, err
+		return advance, err
 	}
 	if !found {
-		return nil, s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusApproved, ass.ApproveTransitionID, actor, itemRepo)
+		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusApproved, ass.ApproveTransitionID, actor, itemRepo)
 	}
 
 	now := time.Now()
 	nextStep, err := s.templateRepo.FindStepByIDInTx(ctx, tx, nextStepID)
 	if err != nil {
-		return nil, err
+		return advance, err
 	}
 	var dueAt sql.NullTime
 	if nextStep.EscalationAfterHours != nil {
 		dueAt = sql.NullTime{Time: now.Add(time.Duration(*nextStep.EscalationAfterHours) * time.Hour), Valid: true}
 	}
 	if err := s.runtimeRepo.StartStepInstance(ctx, tx, nextStepInstanceID, now, dueAt); err != nil {
-		return nil, err
+		return advance, err
 	}
 
-	item, err := itemRepo.FindByID(req.ItemID)
+	item, err := itemRepo.FindByIDForUpdate(tx, req.ItemID)
 	if err != nil {
-		return nil, fmt.Errorf("reload item: %w", err)
+		return advance, fmt.Errorf("reload item: %w", err)
 	}
 	if err := s.resolveAndSnapshotApprovers(ctx, tx, nextStepInstanceID, *nextStep, item, req.TriggeredByUserID); err != nil {
-		return nil, fmt.Errorf("snapshot next-step approvers: %w", err)
+		return advance, fmt.Errorf("snapshot next-step approvers: %w", err)
 	}
-	return &nextStepInstanceID, nil
+	advance.startedStepID = &nextStepInstanceID
+	return advance, nil
 }
 
-// finalizeRequest commits the configured approve/deny transition and marks
-// the request as approved/rejected.
-func (s *ApprovalService) finalizeRequest(ctx context.Context, tx database.Tx, req *models.ApprovalRequest, ass *models.ApprovalSetStatus, finalStatus string, transitionID int, actor approvalActor, itemRepo *repository.ItemRepository) error {
+// finalizeRequest closes the old gate before opening the destination gate in the same transaction.
+func (s *ApprovalService) finalizeRequest(ctx context.Context, tx database.Tx, req *models.ApprovalRequest, ass *models.ApprovalSetStatus, finalStatus string, transitionID int, actor approvalActor, itemRepo *repository.ItemRepository) (approvalAdvance, error) {
+	var advance approvalAdvance
 	_, toStatusID, err := s.runtimeRepo.GetTransitionEndpoints(ctx, tx, transitionID)
 	if err != nil {
-		return fmt.Errorf("load transition: %w", err)
+		return advance, fmt.Errorf("load transition: %w", err)
+	}
+	item, err := itemRepo.FindByIDForUpdate(tx, req.ItemID)
+	if err != nil {
+		return advance, err
+	}
+	if item.StatusID == nil || *item.StatusID != ass.StatusID {
+		return advance, errors.New("item has left its approval status")
 	}
 
 	if err := s.runtimeRepo.UpdateRequestStatusComplete(ctx, tx, req.ID, finalStatus); err != nil {
-		return fmt.Errorf("finalize request: %w", err)
+		return advance, fmt.Errorf("finalize request: %w", err)
 	}
 
 	// History requires a user, so system decisions use the requestor; audit
@@ -404,8 +433,8 @@ func (s *ApprovalService) finalizeRequest(ctx context.Context, tx database.Tx, r
 	} else if actor.PortalCustomerID != nil {
 		metadata = itemevents.PortalCustomer(*actor.PortalCustomerID, "approval")
 	}
-	if err := s.workflowService.CommitTransition(ctx, tx, itemRepo, req.ItemID, ass.StatusID, toStatusID, historyActor, metadata); err != nil {
-		return fmt.Errorf("commit driven transition: %w", err)
+	if err := s.workflowService.commitLockedTransition(ctx, tx, itemRepo, item, ass.StatusID, toStatusID, historyActor, metadata); err != nil {
+		return advance, fmt.Errorf("commit driven transition: %w", err)
 	}
 
 	if _, err := s.runtimeRepo.WriteDecision(ctx, tx, req.ID, nil, nil, nil, models.ApprovalDecisionCompleted, "", nil, map[string]any{
@@ -413,32 +442,26 @@ func (s *ApprovalService) finalizeRequest(ctx context.Context, tx database.Tx, r
 		"transition_id": transitionID,
 		"to_status_id":  toStatusID,
 	}); err != nil {
-		return err
+		return advance, err
 	}
-	return nil
+	advance.transitionedItemID = req.ItemID
+	if toStatusID != ass.StatusID {
+		advance.successorID, err = s.openSuccessor(ctx, tx, item, ass.StatusID, historyActor)
+	}
+	return advance, err
 }
 
-// evaluateParallelRequestState rejects and skips peers on any rejection; it
-// approves only when every step has terminated successfully.
-func (s *ApprovalService) evaluateParallelRequestState(ctx context.Context, tx database.Tx, req *models.ApprovalRequest, ass *models.ApprovalSetStatus, stepInstance *models.ApprovalStepInstance, stepStatus string, actor approvalActor, itemRepo *repository.ItemRepository) error {
-	if stepStatus == models.ApprovalStepStatusRejected {
-		if err := s.runtimeRepo.SkipPendingPeerSteps(ctx, tx, req.ID, stepInstance.ID); err != nil {
-			return err
-		}
-		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusRejected, ass.DenyTransitionID, actor, itemRepo)
+func (s *ApprovalService) openSuccessor(ctx context.Context, tx database.Tx, item *models.Item, fromStatusID, actorID int) (int, error) {
+	templates := repository.NewApprovalSetRepository(tx)
+	setID, err := templates.ResolveForWorkspace(ctx, item.WorkspaceID, item.ItemTypeID)
+	if err != nil || setID == nil {
+		return 0, err
 	}
-
-	pending, total, err := s.runtimeRepo.CountStepStates(ctx, tx, req.ID)
-	if err != nil {
-		return err
+	next, err := templates.FindActiveStatusBySetAndStatus(ctx, *setID, *item.StatusID)
+	if err != nil || next == nil {
+		return 0, err
 	}
-	if total == 0 {
-		return errors.New("parallel approval has no step instances")
-	}
-	if pending == 0 {
-		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusApproved, ass.ApproveTransitionID, actor, itemRepo)
-	}
-	return nil
+	return s.openApproval(ctx, tx, item, next, fromStatusID, actorID)
 }
 
 // ----------------------------------------------------------------------------
@@ -456,9 +479,7 @@ func (s *ApprovalService) evaluateParallelRequestState(ctx context.Context, tx d
 //     status was deleted; the FK is ON DELETE SET NULL), or
 //   - the item has since drifted to a different status (already left the gated one).
 //
-// The revert calls WorkflowService.CommitTransition directly (not PerformTransition),
-// so it bypasses gating logic — going backwards via a system action must not
-// re-trigger an approval gate on the prior status.
+// The revert bypasses entry hooks so it cannot reopen the previous approval.
 func (s *ApprovalService) Cancel(ctx context.Context, requestID, actorUserID int, comment, reason string) error {
 	if s == nil {
 		return nil
@@ -490,24 +511,21 @@ func (s *ApprovalService) Cancel(ctx context.Context, requestID, actorUserID int
 		if req.FromStatusID == nil {
 			auditMeta["skipped_revert_reason"] = "pre_migration"
 		} else {
-			currentStatusID, err := s.runtimeRepo.GetItemCurrentStatusID(ctx, tx, req.ItemID)
+			itemRepo := repository.NewItemRepository(s.db)
+			item, err := itemRepo.FindByIDForUpdate(tx, req.ItemID)
 			if err != nil {
 				return out, fmt.Errorf("load item status: %w", err)
 			}
-			if currentStatusID != req.StatusID {
+			if item.StatusID == nil || *item.StatusID != req.StatusID {
 				auditMeta["skipped_revert_reason"] = "status_drift"
 			} else {
 				out.revertTo = *req.FromStatusID
+				metadata := itemEventMetadata(actorUserID, "approval", nil)
+				if err := s.workflowService.commitLockedTransition(ctx, tx, itemRepo, item, req.StatusID, out.revertTo, actorUserID, metadata); err != nil {
+					return out, fmt.Errorf("revert item status: %w", err)
+				}
+				auditMeta["reverted_to_status_id"] = out.revertTo
 			}
-		}
-
-		if out.revertTo != 0 {
-			itemRepo := repository.NewItemRepository(s.db)
-			metadata := itemEventMetadata(actorUserID, "approval", nil)
-			if err := s.workflowService.CommitTransition(ctx, tx, itemRepo, req.ItemID, req.StatusID, out.revertTo, actorUserID, metadata); err != nil {
-				return out, fmt.Errorf("revert item status: %w", err)
-			}
-			auditMeta["reverted_to_status_id"] = out.revertTo
 		}
 
 		actor := &actorUserID

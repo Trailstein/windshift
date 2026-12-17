@@ -739,6 +739,11 @@ func (r *ConfigurationSetRepository) GetWorkspaceConfigSetID(workspaceID int) (*
 	return utils.NullInt64ToPtr(configSetID), nil
 }
 
+type configurationReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // ResolveForWorkspace returns a workspace's effective configuration after
 // applying item-type overrides. It resolves the workflow, condition-set and
 // approval-set IDs in one query, without loading screens, item-type catalogs,
@@ -746,6 +751,10 @@ func (r *ConfigurationSetRepository) GetWorkspaceConfigSetID(workspaceID int) (*
 // personal workspaces must check IsPersonal. A workspace with neither an
 // assigned nor a default configuration set returns nil configuration values.
 func (r *ConfigurationSetRepository) ResolveForWorkspace(ctx context.Context, workspaceID int, itemTypeID *int) (*EffectiveConfiguration, error) {
+	return resolveWorkspaceConfiguration(ctx, r.db, workspaceID, itemTypeID)
+}
+
+func resolveWorkspaceConfiguration(ctx context.Context, db configurationReader, workspaceID int, itemTypeID *int) (*EffectiveConfiguration, error) {
 	var query string
 	args := []any{}
 	if itemTypeID == nil {
@@ -778,7 +787,7 @@ func (r *ConfigurationSetRepository) ResolveForWorkspace(ctx context.Context, wo
 	}
 
 	var resolved EffectiveConfiguration
-	err := r.db.QueryRowContext(ctx, query, args...).Scan(
+	err := db.QueryRowContext(ctx, query, args...).Scan(
 		&resolved.IsPersonal,
 		&resolved.ConfigurationSetID,
 		&resolved.WorkflowID,

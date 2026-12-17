@@ -108,7 +108,7 @@ func (s *ApprovalEscalationSweeper) tick() {
 	}
 
 	for _, id := range dueIDs {
-		if err := s.approvalService.Escalate(ctx, id, 0, "timeout"); err != nil {
+		if err := s.approvalService.escalate(ctx, id, 0, "timeout", true); err != nil {
 			s.errors++
 			slog.Warn("approval sweeper: escalation failed",
 				slog.String("component", "approvals"),

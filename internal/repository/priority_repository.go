@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -91,14 +92,14 @@ type priorityWriter interface {
 // priorityWriteError maps a priority write failure to a repository sentinel.
 // The single-default partial unique index is a default-selection conflict, not
 // a duplicate name.
-func priorityWriteError(err error, context string) error {
+func priorityWriteError(err error, operation string) error {
 	if isSingleDefaultViolation(err) {
 		return ErrDefaultConflict
 	}
 	if database.IsUniqueConstraintError(err) {
 		return ErrDuplicateEntry
 	}
-	return fmt.Errorf("%s: %w", context, err)
+	return fmt.Errorf("%s: %w", operation, err)
 }
 
 // isSingleDefaultViolation reports whether err is the partial unique index that
@@ -288,6 +289,19 @@ func (r *PriorityRepository) populateConfigurationSetsBatch(priorities []models.
 		return fmt.Errorf("iterate priority configuration sets: %w", err)
 	}
 	return nil
+}
+
+// NameByID reads just the label needed for workflow field comparisons.
+func (r *PriorityRepository) NameByID(ctx context.Context, id int) (*string, error) {
+	var name string
+	err := r.db.QueryRowContext(ctx, "SELECT name FROM priorities WHERE id = ?", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve priority: %w", err)
+	}
+	return &name, nil
 }
 
 // GetByID returns a priority with its configuration-set associations.

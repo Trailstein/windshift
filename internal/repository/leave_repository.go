@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -174,13 +175,13 @@ func (r *LeaveRepository) GetForUser(userID int) ([]models.UserLeavePeriod, erro
 	return periods, nil
 }
 
-func (r *LeaveRepository) GetActiveForUser(userID int) (*models.UserLeavePeriod, error) {
+func (r *LeaveRepository) GetActiveForUserInTx(ctx context.Context, tx database.Tx, userID int) (*models.UserLeavePeriod, error) {
 	var leave models.UserLeavePeriod
 	var substituteID sql.NullInt64
 	var substituteName sql.NullString
 
 	dateWhere := activeLeaveDateWhere(r.db.GetDriverName(), "lp.start_date", "lp.end_date")
-	err := r.db.QueryRow(fmt.Sprintf(`
+	err := tx.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT lp.id, lp.user_id, lp.substitute_user_id, lp.start_date, lp.end_date,
 			lp.reason, lp.is_active, lp.created_at, lp.updated_at,
 			sub.first_name || ' ' || sub.last_name as substitute_name

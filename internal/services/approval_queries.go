@@ -31,12 +31,12 @@ type PendingApprovalSummary struct {
 	YouCanDecide bool   `json:"you_can_decide"`
 }
 
-// GetGatedTransitionsForItem returns the set of workflow_transition IDs that
+// GetGatedDestinationsForItem returns the set of destination status IDs that
 // the user may not invoke directly because an in-flight approval owns them
 // (its configured approve_transition_id and deny_transition_id), plus a compact
 // summary of the pending request. Returns (nil, nil, nil) when no approval is
 // pending.
-func (s *ApprovalService) GetGatedTransitionsForItem(ctx context.Context, itemID, userID int) ([]int, *PendingApprovalSummary, error) {
+func (s *ApprovalService) GetGatedDestinationsForItem(ctx context.Context, itemID, userID int) ([]int, *PendingApprovalSummary, error) {
 	view, err := s.runtimeRepo.FindGatedTransitionsForItem(ctx, itemID, userID)
 	if err != nil {
 		return nil, nil, err
@@ -44,7 +44,7 @@ func (s *ApprovalService) GetGatedTransitionsForItem(ctx context.Context, itemID
 	if view == nil {
 		return nil, nil, nil
 	}
-	return []int{view.ApproveTransitionID, view.DenyTransitionID}, &PendingApprovalSummary{
+	return []int{view.ApproveStatusID, view.DenyStatusID}, &PendingApprovalSummary{
 		ID:           view.RequestID,
 		Status:       view.Status,
 		YouCanDecide: view.UserCanDecide,
@@ -73,7 +73,7 @@ func (s *ApprovalService) MaybeOpenForStatusEntry(ctx context.Context, item *mod
 	if ass == nil {
 		return nil, nil
 	}
-	return s.requestApprovalForItem(ctx, item, ass, statusID, fromStatusID, actorUserID)
+	return s.requestApprovalForItem(ctx, item, ass, fromStatusID, actorUserID)
 }
 
 // ----------------------------------------------------------------------------

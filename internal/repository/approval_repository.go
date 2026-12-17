@@ -606,13 +606,13 @@ func (r *ApprovalRepository) FindGatedRequestForTransition(ctx context.Context, 
 
 // GatedTransitionsView is what callers need from
 // FindGatedTransitionsForItem: the request id + status, the approve/deny
-// transition IDs that belong to it, and whether the user is in the active pool.
+// destinations that belong to it, and whether the user is in the active pool.
 type GatedTransitionsView struct {
-	RequestID           int
-	Status              string
-	ApproveTransitionID int
-	DenyTransitionID    int
-	UserCanDecide       bool
+	RequestID       int
+	Status          string
+	ApproveStatusID int
+	DenyStatusID    int
+	UserCanDecide   bool
 }
 
 // FindGatedTransitionsForItem returns the gated-transition view for an item +
@@ -620,12 +620,14 @@ type GatedTransitionsView struct {
 func (r *ApprovalRepository) FindGatedTransitionsForItem(ctx context.Context, itemID, userID int) (*GatedTransitionsView, error) {
 	var v GatedTransitionsView
 	err := r.db.QueryRowContext(ctx, `
-		SELECT ar.id, ar.status, ass.approve_transition_id, ass.deny_transition_id
+		SELECT ar.id, ar.status, approved.to_status_id, denied.to_status_id
 		FROM approval_requests ar
 		JOIN approval_set_statuses ass ON ass.id = ar.approval_set_status_id
+		JOIN workflow_transitions approved ON approved.id = ass.approve_transition_id
+		JOIN workflow_transitions denied ON denied.id = ass.deny_transition_id
 		WHERE ar.item_id = ? AND ar.status = 'pending'
 		LIMIT 1
-	`, itemID).Scan(&v.RequestID, &v.Status, &v.ApproveTransitionID, &v.DenyTransitionID)
+	`, itemID).Scan(&v.RequestID, &v.Status, &v.ApproveStatusID, &v.DenyStatusID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -684,11 +686,12 @@ func (r *ApprovalRepository) StepInstanceBelongsToRequest(ctx context.Context, s
 // whose escalation_due_at has passed. Used by the escalation sweeper.
 func (r *ApprovalRepository) FindDueStepInstanceIDs(ctx context.Context, batchSize int) ([]int, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id FROM approval_step_instances
-		WHERE status = 'pending'
-		  AND escalation_due_at IS NOT NULL
-		  AND escalation_due_at <= CURRENT_TIMESTAMP
-		ORDER BY escalation_due_at
+		SELECT si.id FROM approval_step_instances si
+		JOIN approval_requests ar ON ar.id = si.approval_request_id
+		WHERE ar.status = 'pending' AND si.status = 'pending'
+		  AND si.started_at IS NOT NULL
+		  AND si.escalation_due_at <= CURRENT_TIMESTAMP
+		ORDER BY si.escalation_due_at, si.id
 		LIMIT ?
 	`, batchSize)
 	if err != nil {
@@ -758,7 +761,7 @@ func (r *ApprovalRepository) findRequestRowInChannel(ctx context.Context, reques
 // Read methods — inside transaction
 // ============================================================================
 
-// LoadRequestByIDInTx loads a bare request row inside a tx. Returns
+// LoadRequestByIDInTx locks the request before reading its steps or votes. Returns
 // ErrNotFound if no row matches.
 func (r *ApprovalRepository) LoadRequestByIDInTx(ctx context.Context, tx database.Tx, requestID int) (*models.ApprovalRequest, error) {
 	return r.loadRequestByIDInChannelInTx(ctx, tx, requestID, nil)
@@ -790,6 +793,9 @@ func (r *ApprovalRepository) loadRequestByIDInChannelInTx(ctx context.Context, t
 			WHERE ar.id = ? AND ` + PortalItemScopeSQL("i") + `
 		`
 		args = append(args, *channelID, *channelID)
+	}
+	if r.db.GetDriverName() == "postgres" {
+		query += " FOR UPDATE OF ar"
 	}
 	err := tx.QueryRowContext(ctx, query, args...).Scan(
 		&req.ID, &req.ItemID, &req.WorkspaceID, &req.ApprovalSetStatusID, &req.StatusID,
@@ -843,7 +849,7 @@ func (r *ApprovalRepository) findActiveStepFor(ctx context.Context, tx database.
 		       asi.escalation_due_at, asi.escalation_count, asi.last_escalated_at, asi.started_at, asi.completed_at
 		FROM approval_step_instances asi
 		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id AND asa.is_active = true AND asa.%s = ?
-		WHERE asi.approval_request_id = ? AND asi.status = 'pending'
+		WHERE asi.approval_request_id = ? AND asi.status = 'pending' AND asi.started_at IS NOT NULL
 		ORDER BY asi.display_order
 		LIMIT 1
 	`, actorColumn)
@@ -958,17 +964,6 @@ func (r *ApprovalRepository) GetRequestIDForStep(ctx context.Context, tx databas
 		return 0, notFoundOrWrap(err, "load request id for step")
 	}
 	return id, nil
-}
-
-// GetItemCurrentStatusID returns an item's current status_id inside a tx —
-// used by Cancel to detect drift before reverting.
-func (r *ApprovalRepository) GetItemCurrentStatusID(ctx context.Context, tx database.Tx, itemID int) (int, error) {
-	var statusID int
-	err := tx.QueryRowContext(ctx, `SELECT status_id FROM items WHERE id = ?`, itemID).Scan(&statusID)
-	if err != nil {
-		return 0, notFoundOrWrap(err, "load item current status")
-	}
-	return statusID, nil
 }
 
 // GetTransitionEndpoints returns (from_status_id, to_status_id) for a

@@ -142,8 +142,11 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 
 		var onLeave bool
 		if s.leaveRepo != nil {
-			leave, err := s.leaveRepo.GetActiveForUser(ra.UserID)
-			if err == nil && leave != nil {
+			leave, err := s.leaveRepo.GetActiveForUserInTx(ctx, tx, ra.UserID)
+			if err != nil {
+				return fmt.Errorf("resolve approver leave: %w", err)
+			}
+			if leave != nil {
 				onLeave = true
 				switch step.OnLeaveStrategy {
 				case models.ApprovalOnLeaveUseSubstitute, "":
@@ -157,7 +160,10 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 							SubstitutedForUserID: &subOrig,
 						}
 						finalPool = append(finalPool, substitute)
-						parentReqID, _ := s.runtimeRepo.GetRequestIDForStep(ctx, tx, stepInstanceID)
+						parentReqID, err := s.runtimeRepo.GetRequestIDForStep(ctx, tx, stepInstanceID)
+						if err != nil {
+							return err
+						}
 						if _, err := s.runtimeRepo.WriteDecision(ctx, tx, parentReqID, &stepInstanceID, nil, nil,
 							models.ApprovalDecisionSubstitute, "", nil, map[string]any{
 								"original_user_id":   subOrig,

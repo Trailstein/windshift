@@ -13,14 +13,14 @@ import (
 )
 
 // ApprovalSetRepository owns SQL for the approval template tables:
-// approval_sets, approval_set_statuses, approval_steps. Mirrors the
-// ChannelRepository pattern: reads on db, writes on tx.
+// approval_sets, approval_set_statuses, approval_steps. Reads can share the
+// decision transaction when resolving a successor approval.
 type ApprovalSetRepository struct {
-	db database.Database
+	db configurationReader
 }
 
 // NewApprovalSetRepository constructs an ApprovalSetRepository.
-func NewApprovalSetRepository(db database.Database) *ApprovalSetRepository {
+func NewApprovalSetRepository(db configurationReader) *ApprovalSetRepository {
 	return &ApprovalSetRepository{db: db}
 }
 
@@ -397,7 +397,7 @@ func (r *ApprovalSetRepository) FindDriversForTransition(ctx context.Context, tr
 // Returns (nil, nil) for personal workspaces or when no approval set is
 // configured.
 func (r *ApprovalSetRepository) ResolveForWorkspace(ctx context.Context, workspaceID int, itemTypeID *int) (*int, error) {
-	resolved, err := NewConfigurationSetRepository(r.db).ResolveForWorkspace(ctx, workspaceID, itemTypeID)
+	resolved, err := resolveWorkspaceConfiguration(ctx, r.db, workspaceID, itemTypeID)
 	if err != nil || resolved == nil || resolved.IsPersonal {
 		return nil, err
 	}

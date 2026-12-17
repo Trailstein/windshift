@@ -731,9 +731,7 @@ func logPostCommitApprovalError(req PerformTransitionRequest, oldStatusID int, h
 // CommitTransition writes the status change and a corresponding item_history row
 // inside the caller-owned transaction. It does NOT re-run workflow validity,
 // conditions, validators, or approvals — the caller is responsible for those
-// gates. ApprovalService.Decide calls this directly when an approval finalizes,
-// because the approval itself is the gate; PerformTransition calls it after its
-// own gating logic for user-driven transitions.
+// gates. Approval decisions already hold the item lock and use commitLockedTransition.
 func (s *WorkflowService) CommitTransition(
 	ctx context.Context, tx database.Tx, itemRepo *repository.ItemRepository,
 	itemID, oldStatusID, newStatusID, actorUserID int,
@@ -743,6 +741,11 @@ func (s *WorkflowService) CommitTransition(
 	if err != nil {
 		return err
 	}
+	return s.commitLockedTransition(ctx, tx, itemRepo, item, oldStatusID, newStatusID, actorUserID, metadata)
+}
+
+func (s *WorkflowService) commitLockedTransition(ctx context.Context, tx database.Tx, itemRepo *repository.ItemRepository, item *models.Item, oldStatusID, newStatusID, actorUserID int, metadata itemevents.Metadata) error {
+	itemID := item.ID
 	if err := validation.ValidateTaskState(tx, item.WorkspaceID, actorUserID, item.IsTask, &newStatusID); err != nil {
 		return err
 	}
