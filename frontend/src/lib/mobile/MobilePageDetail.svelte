@@ -5,6 +5,7 @@
   import Pencil from '@lucide/svelte/icons/pencil';
   import X from '@lucide/svelte/icons/x';
   import { pages } from '../api/pages.js';
+  import { useDocumentTitle } from '../composables/useDocumentTitle.svelte.js';
   import { requirements as requirementsApi } from '../api/requirements.js';
   import { viewSettingsStore } from '../stores/viewSettings.svelte.js';
   import { navigate } from '../router.js';
@@ -69,6 +70,7 @@
   });
   const ancestors = $derived(pageAncestors(flatPages, page));
   const children = $derived(pageChildren(flatPages, pageId));
+  useDocumentTitle(() => !errored && page?.id === Number(pageId) ? page.title : '');
 
   function back() {
     if (window.history.length > 1) window.history.back();

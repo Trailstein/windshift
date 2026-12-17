@@ -19,6 +19,7 @@
   import { workspaceIconMap } from '../../utils/icons.js';
   import { parseMarkdownHeadings, slugify } from './markdownToc.js';
   import { confirm } from '../../composables/useConfirm.js';
+  import { useDocumentTitle } from '../../composables/useDocumentTitle.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { pagesTreeRefresh } from './pagesTreeRefresh.svelte.js';
   import { pagesFocusTitle } from './pagesFocusTitle.svelte.js';
@@ -111,6 +112,7 @@
   let canvasExpanded = $state(true);
 
   let headings = $derived(parseMarkdownHeadings(draftContent));
+  useDocumentTitle(() => selectedPage?.id === Number(pageId) ? selectedPage.title : '');
 
   onMount(async () => {
     if (pageId) {

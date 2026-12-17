@@ -3,6 +3,7 @@
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import BookOpen from '@lucide/svelte/icons/book-open';
   import { portal } from '../api/portal.js';
+  import { useDocumentTitle } from '../composables/useDocumentTitle.svelte.js';
   import { navigate } from '../router.js';
   import { portalCustomizationStore as portalStore } from '../stores/portal.svelte.js';
   import { portalAuthStore } from '../stores/portalAuth.svelte.js';
@@ -25,6 +26,7 @@
   let requestSeq = 0;
 
   const slug = $derived(portalStore.currentSlug);
+  useDocumentTitle(() => loading ? '' : page?.title);
 
   async function load() {
     const seq = ++requestSeq;
