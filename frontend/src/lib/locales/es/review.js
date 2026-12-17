@@ -134,9 +134,6 @@ export default {
     "confirmDelete": "¿Está seguro de que desea eliminar la acción \"{name}\"?",
     "templates": {
       "pickTitle": "Elija una plantilla de acción"
-    },
-    "config": {
-      "userPickerHint": "Elija un usuario específico o escribe un ID de usuario/plantilla abajo."
     }
   },
   "analytics": {

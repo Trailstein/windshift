@@ -487,12 +487,58 @@ func validateIteratorBodies(nodes []models.ActionNode, edges []models.ActionEdge
 	return ""
 }
 
+// ParseReferenceID is shared by literal validation and execution after template expansion.
+func ParseReferenceID(fieldName, value string) (int, error) {
+	id, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return 0, fmt.Errorf("field %q requires a positive integer: %w", fieldName, err)
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("field %q requires a positive integer", fieldName)
+	}
+	return id, nil
+}
+
+// IsNullableReference identifies single-reference columns writable by Set Field.
+func IsNullableReference(field string) bool {
+	switch field {
+	case "priority_id", "iteration_id", "project_id", "time_project_id", "assignee_id", "creator_id", "parent_id", "related_work_item_id":
+		return true
+	}
+	return false
+}
+
+func validateSetFieldLiteral(cfg models.SetFieldNodeConfig) (message, property string) {
+	field, value := strings.TrimSpace(cfg.FieldName), strings.TrimSpace(cfg.Value)
+	if cfg.Target == "custom_field" || (!IsNullableReference(field) && field != "status_id") {
+		return "", ""
+	}
+	if field != "status_id" && (value == "" || strings.EqualFold(value, "null")) {
+		return "", ""
+	}
+	if _, rest, ok := strings.Cut(value, "{{"); ok {
+		if name, _, closed := strings.Cut(rest, "}}"); closed && strings.TrimSpace(name) != "" {
+			return "", ""
+		}
+	}
+	if _, err := ParseReferenceID(field, value); err != nil {
+		return "Choose a reference or provide a positive ID or placeholder", "value"
+	}
+	return "", ""
+}
+
 // validateNodeConfigValues runs value-level checks that can't be expressed
 // in the JSON schema reflected from the config struct (the jsonschema-go
 // library only supports schema *shape*, not numeric bounds via struct tags).
 // Returns an empty message string when there's nothing to flag; otherwise
 // the message and the offending field name to plug into the error path.
 func validateNodeConfigValues(n models.ActionNode) (msg, field string) {
+	if n.NodeType == models.ActionNodeSetField {
+		var cfg models.SetFieldNodeConfig
+		if err := json.Unmarshal([]byte(n.NodeConfig), &cfg); err == nil {
+			return validateSetFieldLiteral(cfg)
+		}
+	}
 	if n.NodeType == models.ActionNodeAIAgent {
 		var cfg models.AIAgentNodeConfig
 		if err := json.Unmarshal([]byte(n.NodeConfig), &cfg); err == nil {

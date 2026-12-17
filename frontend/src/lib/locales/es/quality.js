@@ -378,7 +378,6 @@ export default {
       "commentPlaceholder": "Ingrese el texto del comentario. Usa {{item.title}} para variables.",
       "notifyPlaceholder": "Ingrese el mensaje. Usa {{item.title}} para variables.",
       "sourceAssetFieldHint": "Seleccione el campo del elemento que contiene el activo vinculado",
-      "milestonePickerHint": "Guarde los IDs de hitos para la acción; los nombres solo se muestran al editar.",
       "assetTitleHint": "Use {{item.title}} u otras variables"
     },
     "test": {

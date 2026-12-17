@@ -121,9 +121,15 @@ export default {
       sourceTypeLiteral: 'Valor Literal',
       selectTargetField: 'Seleccionar campo destino...',
       addMapping: 'Agregar Mapeo',
-      milestonePickerHint:
-        'Guarda los IDs de hitos para la acción; los nombres solo se muestran al editar.',
-      userPickerHint: 'Elige un usuario específico o escribe un ID de usuario/plantilla abajo.',
+      useDynamic: 'Usar un valor dinámico o un ID',
+      currentValue: 'Valor actual: {value}',
+      useTemplate: 'Usar un valor dinámico',
+      useID: 'Introducir ID',
+      usePicker: 'Elegir de la lista',
+      useCalendar: 'Elegir fecha',
+      searchParent: 'Buscar por clave o título',
+      invalidReference: 'Elige un valor o introduce un ID positivo.',
+      invalidDate: 'Introduce una fecha en formato AAAA-MM-DD.',
       // Create Asset config
       assetSet: 'Conjunto de Activos',
       selectAssetSet: 'Seleccionar conjunto de activos...',

@@ -178,6 +178,11 @@ export function createActionFlowStore({ defaultTrigger, nodeConfigDefaults }) {
       return nodes.find((n) => n.type === 'trigger') || null;
     },
 
+    getSavedNodeConfig(nodeId) {
+      const saved = _action?.nodes?.find((node) => node.id === nodeId);
+      return saved ? parseConfig(saved.node_config) : null;
+    },
+
     init(action) {
       _action = action;
       selectedNodeId = null;

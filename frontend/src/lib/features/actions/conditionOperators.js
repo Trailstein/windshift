@@ -36,8 +36,16 @@ export function conditionOperatorLabel(operator, t) {
     : operator;
 }
 
-export function workspaceConditionOperators(t) {
-  return ['eq', 'ne', 'contains', 'gt', 'lt', 'is_empty', 'is_not_empty'].map((value) => ({
+export function workspaceConditionOperators(t, field, current) {
+  let operators = ['eq', 'ne', 'contains', 'gt', 'lt'];
+  if (field?.source) {
+    operators = field.multiple ? ['contains', 'not_contains'] : ['eq', 'ne'];
+  } else if (['number', 'duration', 'date'].includes(field?.type)) {
+    operators = ['eq', 'ne', 'gt', 'lt'];
+  }
+  operators.push('is_empty', 'is_not_empty');
+  if (current && !operators.includes(current)) operators.push(current);
+  return operators.map((value) => ({
     value,
     label: conditionOperatorLabel(value, t),
   }));

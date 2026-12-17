@@ -1,5 +1,6 @@
 import { getActionNotificationRecipients } from '../../../stores/createActionFlowStore.svelte.js';
 import { conditionOperatorLabel } from '../conditionOperators.js';
+import { actionField, fieldReferenceLabel, referenceIDs } from './actionFieldValues.js';
 import { triggerLabel } from './actionNodeDefinitions.js';
 import {
   conditionFieldScope,
@@ -117,6 +118,29 @@ export function buildNodePreview({ type, config, triggerType }, editorData = {},
     return resolved === key ? hint || key : resolved || hint || key;
   }
   const value = (v) => (v == null || v === '' ? p('clearValue') : text(v));
+  function fieldValue() {
+    const descriptor = actionField(c, d);
+    if (!descriptor.source || d.domain === 'asset') {
+      row('value', value(c.value));
+      return;
+    }
+    const multiple = descriptor.multiple && type === 'set_field';
+    const ids = referenceIDs(c.value, multiple);
+    if (!ids) {
+      row('value', value(c.value));
+    } else if (!ids.length) {
+      if (type === 'condition') row('value', p('notSelected'));
+      else if (descriptor.source === 'users') row('value', p('unassigned'));
+      else row('value', p(descriptor.source === 'milestones' ? 'clearMilestones' : 'clearValue'));
+    } else if (multiple) {
+      collection(
+        'value',
+        ids.map((id) => fieldReferenceLabel(descriptor, id, t))
+      );
+    } else {
+      row('value', fieldReferenceLabel(descriptor, ids[0], t));
+    }
+  }
   const boolean = (v) =>
     v == null || typeof v === 'boolean'
       ? t(`actions.condition.${v === true}`)
@@ -268,37 +292,7 @@ export function buildNodePreview({ type, config, triggerType }, editorData = {},
           ? ref(c.custom_field_id, d.customFields, 'customField', c.field_display_name)
           : field(c.field_name, c.field_display_name)
       );
-      if (['milestone_id', 'milestone_ids'].includes(c.field_name)) {
-        let ids = c.value;
-        if (typeof ids === 'string') {
-          try {
-            ids = JSON.parse(ids);
-          } catch {
-            /* Templates remain text. */
-          }
-        }
-        if (Array.isArray(ids))
-          collection(
-            'value',
-            ids.map((id) => ref(id, d.milestones, 'milestone'))
-          );
-        else row('value', value(c.value));
-        if (Array.isArray(ids) && ids.length === 0)
-          rows[rows.length - 1].value = p('clearMilestones');
-      } else if (['assignee_id', 'creator_id'].includes(c.field_name) || c.field_type === 'user') {
-        row(
-          'value',
-          c.value == null || c.value === '' || c.value === 0 || c.value === '0'
-            ? p('unassigned')
-            : /^\d+$/.test(text(c.value))
-              ? ref(c.value, d.users, 'user', c.value_display_name)
-              : value(c.value)
-        );
-      } else if (c.field_name === 'status_id' && /^\d+$/.test(text(c.value)))
-        row('value', status(c.value));
-      else if (c.field_name === 'item_type_id' && /^\d+$/.test(text(c.value)))
-        row('value', ref(c.value, d.itemTypes, 'itemType', c.value_display_name));
-      else row('value', c.value_display_name || value(c.value));
+      fieldValue();
       break;
     case 'set_status':
       row('target', status(c.status_id));
@@ -346,7 +340,7 @@ export function buildNodePreview({ type, config, triggerType }, editorData = {},
             )
       );
       row('operator', conditionOperatorLabel(c.operator, t) || c.operator || p('notSelected'));
-      if (!['is_empty', 'is_not_empty'].includes(c.operator)) row('value', value(c.value));
+      if (!['is_empty', 'is_not_empty'].includes(c.operator)) fieldValue();
       break;
     case 'related_items':
       row(

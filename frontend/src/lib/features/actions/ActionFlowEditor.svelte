@@ -15,14 +15,17 @@
   import Button from '../../components/Button.svelte';
   import { agentBindings } from '../../api/agentBindings.js';
   import { actions } from '../../api/actions.js';
-  import { milestones as milestonesApi } from '../../api/planning.js';
+  import { iterations, milestones as milestonesApi } from '../../api/planning.js';
+  import { items as workItems } from '../../api/items.js';
+  import { workspaces } from '../../api/workspaces.js';
   import { teams as teamsApi } from '../../api/teams.js';
   import { cannedResponses as cannedResponsesApi, itemTypes as itemTypesApi, linkTypes as linkTypesApi } from '../../api/configuration.js';
   import { statusCategories as statusCategoriesApi } from '../../api/workflows.js';
   import { getAssignableUsers } from '../../api/users.js';
   import { labels } from '../../api/misc.js';
   import FieldSelector from '../../pickers/FieldSelector.svelte';
-  import MilestoneCombobox from '../../pickers/MilestoneCombobox.svelte';
+  import ActionFieldValueEditor from './shared/ActionFieldValueEditor.svelte';
+  import { actionField, fieldValueError, referenceIDs } from './shared/actionFieldValues.js';
   import { actionNodeDefinitions, nodePresentation, triggerLabel, minimapNodeColor, minimapNodeStroke } from './shared/actionNodeDefinitions.js';
   import CreateMilestoneConfigPanel from './CreateMilestoneConfigPanel.svelte';
   import ScriptConfigPanel from './ScriptConfigPanel.svelte';
@@ -70,7 +73,27 @@
       errorToast(err.message || t('settings.actionCapabilities.loadFailed'));
     }
   }
-  let milestones = $derived(lookup('milestones').items);
+  let parents = $state(idleLookup);
+  const parentKeys = $derived([...new Set(actionFlowStore.nodes
+    .filter((node) => ['condition', 'set_field'].includes(node.type) && stripConditionScope(node.data?.config?.field_name) === 'parent_id')
+    .flatMap((node) => referenceIDs(node.data.config.value, false) || []))].join(','));
+
+  $effect(() => {
+    const workspaceId = action?.workspace_id;
+    if (!workspaceId || !parentKeys) {
+      parents = idleLookup;
+      return;
+    }
+    const controller = new AbortController();
+    parents = { items: [], state: 'loading' };
+    Promise.allSettled(parentKeys.split(',').map((id) => workItems.get(id, { signal: controller.signal })))
+      .then((rows) => {
+        if (controller.signal.aborted) return;
+        const items = rows.flatMap((r) => r.status === 'fulfilled' && r.value?.workspace_id === workspaceId ? [r.value] : []);
+        parents = { items, state: 'ready' };
+      });
+    return () => controller.abort();
+  });
   let teams = $derived(lookup('teams').items);
   let linkTypes = $derived(lookup('linkTypes').items);
   let itemTypes = $derived(lookup('itemTypes').items);
@@ -216,6 +239,8 @@
     return {
       domain: 'workspace', workspaceId: action?.workspace_id,
       statuses: { items: statuses, state: statusesState },
+      priorities: lookup('priorities'), projects: lookup('projects'), iterations: lookup('iterations'),
+      parents, statusCategories: lookup('statusCategories'),
       teams: lookup('teams'), linkTypes: lookup('linkTypes'), itemTypes: lookup('itemTypes'),
       users: lookup('users'), cannedResponses: lookup('cannedResponses'), labels: lookup('labels'),
       customFields: lookup('customFields'), milestones: lookup('milestones'), roles: lookup('roles'),
@@ -238,6 +263,9 @@
     }).catch(() => {});
     // These collections also feed the existing pickers; never retry a denial elsewhere.
     const requests = {
+      priorities: () => workspaces.getPriorities(workspaceId),
+      projects: () => workspaces.getProjects(workspaceId),
+      iterations: () => iterations.getAll({ workspace_id: workspaceId, include_global: true }),
       milestones: () => milestonesApi.getAll({ workspace_id: workspaceId, include_global: true }),
       teams: () => teamsApi.getAll(), linkTypes: () => linkTypesApi.getAll(),
       itemTypes: () => itemTypesApi.getAll({ workspace_id: workspaceId }),
@@ -334,6 +362,15 @@
 
   async function handleSave(apiData) {
     const errors = flowOutputErrors();
+    const data = getEditorData();
+    for (const node of actionFlowStore.nodes) {
+      if (!['condition', 'set_field'].includes(node.type)) continue;
+      const config = node.data.config;
+      const field = actionField(config, data);
+      const saved = actionFlowStore.getSavedNodeConfig(node.data.nodeId);
+      const error = fieldValueError(config, field, node.type === 'condition', t, saved);
+      if (error) errors.push(`${field.custom?.name || getFieldSelectorValue(config)?.name || t('actions.config.value')}: ${error}`);
+    }
     if (errors.length > 0) {
       throw new Error(errors[0]);
     }
@@ -392,76 +429,28 @@
 
   // Hydrates the condition's field selection with the scope prefix stripped.
   function getConditionSelectorValue(config) {
-    return getFieldSelectorValue({ ...config, field_name: stripConditionScope(config?.field_name) });
+    return fieldSelection({ ...config, field_name: stripConditionScope(config?.field_name) });
   }
 
-  function isMilestoneSetField(config) {
-    return config?.field_name === 'milestone_ids' || config?.field_name === 'milestone_id';
+  function fieldSelection(config) {
+    const field = actionField(config, getEditorData());
+    if (!field.customId) return getFieldSelectorValue(config);
+    return field.custom || {
+      ...getFieldSelectorValue(config),
+      name: t(lookup('customFields').state === 'loading' ? 'actions.preview.loadingName' : 'actions.preview.unavailableName'),
+    };
   }
 
-  function getSetFieldMilestoneIDs(config) {
-    const value = config?.value;
-    if (Array.isArray(value)) return value.map((id) => parseInt(id, 10)).filter(Boolean);
-    if (typeof value === 'number') return [value];
-    if (typeof value !== 'string' || value.trim() === '') return [];
-    try {
-      const parsed = JSON.parse(value);
-      if (Array.isArray(parsed)) return parsed.map((id) => parseInt(id, 10)).filter(Boolean);
-      const parsedID = parseInt(parsed, 10);
-      return parsedID ? [parsedID] : [];
-    } catch {
-      return value.split(',').map((id) => parseInt(id.trim(), 10)).filter(Boolean);
-    }
-  }
-
-  function updateSetFieldMilestones(nodeId, ids) {
-    const safeIDs = Array.isArray(ids) ? ids : [];
-    actionFlowStore.updateNodeConfig(nodeId, {
-      field_name: 'milestone_ids',
-      field_display_name: t('common.milestone', 'Milestone'),
-      field_type: 'enum',
-      value: JSON.stringify(safeIDs),
-      value_display_name: safeIDs
-        .map((id) => milestones.find((m) => m.id === id)?.name)
-        .filter(Boolean)
-        .join(', '),
-    });
-  }
-
-  function isUserSetField(config) {
-    return config?.field_type === 'user' || config?.field_name === 'assignee_id' || config?.field_name === 'creator_id';
-  }
-
-  function getSetFieldUserID(config) {
-    const raw = config?.value;
-    if (raw === null || raw === undefined || raw === '') return null;
-    if (typeof raw === 'number') return raw;
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
-      if (/^\d+$/.test(trimmed)) return parseInt(trimmed, 10);
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (typeof parsed === 'number') return parsed;
-        if (parsed?.id) return parseInt(parsed.id, 10) || null;
-      } catch {
-        // Template values like {{item.creator_id}} intentionally stay editable in the text input below.
-      }
-    }
-    if (typeof raw === 'object' && raw?.id) return parseInt(raw.id, 10) || null;
-    return null;
+  function conditionSelection(config, field) {
+    const field_name = withConditionScope(config?.field_name, backendFieldName(field, 'condition'));
+    const next = actionField({ field_name }, getEditorData());
+    return { field_name, operator: next.multiple ? 'contains' : 'eq', value: '' };
   }
 
   function getUserDisplayName(user) {
     if (!user) return '';
     const fullName = `${user.first_name || ''} ${user.last_name || ''}`.trim();
     return fullName || user.username || user.email || `User #${user.id}`;
-  }
-
-  function updateSetFieldUser(nodeId, user) {
-    actionFlowStore.updateNodeConfig(nodeId, {
-      value: user ? String(user.id) : '',
-      value_display_name: user ? getUserDisplayName(user) : '',
-    });
   }
 
   // notify_user "specific" recipients: recipients[] holds user-id strings.
@@ -835,59 +824,18 @@
         <FieldSelector
           customFieldItems={lookup('customFields').items}
           context="action-write"
-          selectedField={getFieldSelectorValue(selectedNode.data?.config)}
+          selectedField={fieldSelection(selectedNode.data?.config)}
           onSelect={(field) => {
             store.updateNodeConfig(selectedNode.id, setFieldConfigForSelection(field));
           }}
           onClear={() => store.updateNodeConfig(selectedNode.id, { target: 'column', custom_field_id: 0, field_name: '', field_display_name: '', field_type: '', value: '', value_display_name: '' })}
         />
       </div>
-      <div>
-        <PlaceholderFieldLabel
-          forId="config-set-field-value"
-          label={t('actions.config.value')}
-          onShowReference={() => (showPlaceholderModal = true)}
-        />
-        {#if isMilestoneSetField(selectedNode.data?.config)}
-          <MilestoneCombobox
-            value={getSetFieldMilestoneIDs(selectedNode.data?.config)}
-            workspaceId={action?.workspace_id}
-            multiple={true}
-            placeholder={t('pickers.selectMilestones', 'Select milestones')}
-            onSelect={({ ids }) => updateSetFieldMilestones(selectedNode.id, ids)}
-          />
-          <p class="text-xs mt-1 sidebar-hints">
-            {t('actions.config.milestonePickerHint')}
-          </p>
-        {:else if isUserSetField(selectedNode.data?.config)}
-          <UserPicker
-            value={getSetFieldUserID(selectedNode.data?.config)}
-            workspaceId={action?.workspace_id}
-            placeholder={t('pickers.selectUser')}
-            showUnassigned={true}
-            onSelect={(user) => updateSetFieldUser(selectedNode.id, user)}
-          />
-          <p class="text-xs mt-1 sidebar-hints">
-            {t('actions.config.userPickerHint')}
-          </p>
-          <Input
-            id="config-set-field-value"
-            type="text"
-            class="mt-2"
-            value={selectedNode.data?.config?.value || ''}
-            oninput={(e) => store.updateNodeConfig(selectedNode.id, { value: e.currentTarget.value, value_display_name: '' })}
-            placeholder="{'{{'}item.creator_id{'}}'}"
-          />
-        {:else}
-          <Input
-            id="config-set-field-value"
-            type="text"
-            value={selectedNode.data?.config?.value || ''}
-            oninput={(e) => store.updateNodeConfig(selectedNode.id, { value: e.currentTarget.value, value_display_name: '' })}
-            placeholder="{'{{'}item.creator_id{'}}'}"
-          />
-        {/if}
-      </div>
+      {#key `${selectedNode.id}:${selectedNode.data.config.field_name}:${selectedNode.data.config.custom_field_id}`}
+        <ActionFieldValueEditor config={selectedNode.data.config} data={getEditorData()}
+          onChange={(change) => store.updateNodeConfig(selectedNode.id, change)}
+          onShowReference={() => (showPlaceholderModal = true)} />
+      {/key}
     {:else if selectedNode.type === 'add_comment'}
       <div>
         <PlaceholderFieldLabel
@@ -928,8 +876,8 @@
             customFieldItems={lookup('customFields').items}
             context="action-condition"
             selectedField={getConditionSelectorValue(selectedNode.data?.config)}
-            onSelect={(field) => store.updateNodeConfig(selectedNode.id, { field_name: withConditionScope(selectedNode.data?.config?.field_name, backendFieldName(field, 'condition')) })}
-            onClear={() => store.updateNodeConfig(selectedNode.id, { field_name: '' })}
+            onSelect={(field) => store.updateNodeConfig(selectedNode.id, conditionSelection(selectedNode.data.config, field))}
+            onClear={() => store.updateNodeConfig(selectedNode.id, { field_name: '', value: '', operator: 'eq' })}
           />
         </div>
       </div>
@@ -937,21 +885,19 @@
         <label for="config-condition-operator" class="block text-xs mb-1">{t('actions.config.operator')}</label>
         <Select
           id="config-condition-operator"
-          options={workspaceConditionOperators(t)}
+          options={workspaceConditionOperators(t, actionField(selectedNode.data.config, getEditorData()), selectedNode.data.config.operator)}
           value={selectedNode.data?.config?.operator || 'eq'}
           onchange={(v) => store.updateNodeConfig(selectedNode.id, { operator: v })}
           size="small"
         />
       </div>
-      <div>
-        <label for="config-condition-value" class="block text-xs mb-1">{t('actions.config.compareValue')}</label>
-        <Input
-          id="config-condition-value"
-          type="text"
-          value={selectedNode.data?.config?.value || ''}
-          oninput={(e) => store.updateNodeConfig(selectedNode.id, { value: e.currentTarget.value })}
-        />
-      </div>
+      {#if !['is_empty', 'is_not_empty'].includes(selectedNode.data.config.operator)}
+        {#key `${selectedNode.id}:${selectedNode.data.config.field_name}`}
+          <ActionFieldValueEditor condition config={selectedNode.data.config} data={getEditorData()}
+            saved={store.getSavedNodeConfig(selectedNode.data.nodeId)}
+            onChange={(change) => store.updateNodeConfig(selectedNode.id, change)} />
+        {/key}
+      {/if}
     {:else if selectedNode.type === 'notify_user'}
       <div>
         <label for="config-recipient-type" class="block text-xs mb-1">{t('actions.config.recipientType')}</label>

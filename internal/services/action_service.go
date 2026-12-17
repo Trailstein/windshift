@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"windshift/internal/operatorcontrols"
 	"windshift/internal/repository"
 	"windshift/internal/repository/actionutil"
+	"windshift/internal/services/actioncatalog"
 	"windshift/internal/sideeffects"
 	"windshift/internal/utils"
 	"windshift/internal/validation"
@@ -1395,7 +1397,7 @@ func (as *ActionService) executeSetField(node *models.ActionNode, ctx *models.Ex
 		return as.executeSetFieldMilestones(ctx, stepResult, value)
 	}
 	if config.FieldName == "status_id" {
-		statusID, err := parsePositiveActionID("status_id", value)
+		statusID, err := actioncatalog.ParseReferenceID("status_id", value)
 		if err != nil {
 			return fmt.Errorf("set_field: %w", err)
 		}
@@ -1539,14 +1541,15 @@ func parseActionSetFieldValue(fieldName, value string) (any, error) {
 	trimmed := strings.TrimSpace(value)
 	isNull := trimmed == "" || strings.EqualFold(trimmed, "null")
 
-	switch fieldName {
-	case "title", "description":
-		return value, nil
-	case "priority_id", "iteration_id", "project_id", "time_project_id", "assignee_id", "creator_id", "parent_id", "related_work_item_id":
+	if actioncatalog.IsNullableReference(fieldName) {
 		if isNull {
 			return nil, nil
 		}
-		return parsePositiveActionID(fieldName, trimmed)
+		return actioncatalog.ParseReferenceID(fieldName, trimmed)
+	}
+	switch fieldName {
+	case "title", "description":
+		return value, nil
 	case "due_date", "start_date", "end_date":
 		if isNull {
 			return nil, nil
@@ -1587,17 +1590,6 @@ func parseActionSetFieldValue(fieldName, value string) (any, error) {
 	default:
 		return nil, fmt.Errorf("set_field: field %q is not a supported item field", fieldName)
 	}
-}
-
-func parsePositiveActionID(fieldName, value string) (int, error) {
-	id, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil {
-		return 0, fmt.Errorf("field %q requires a positive integer: %w", fieldName, err)
-	}
-	if id <= 0 {
-		return 0, fmt.Errorf("field %q requires a positive integer", fieldName)
-	}
-	return id, nil
 }
 
 func (as *ActionService) executeSetFieldCustom(ctx *models.ExecutionContext, stepResult *models.StepResult, config models.SetFieldNodeConfig, value string) error {
@@ -2170,7 +2162,7 @@ func (as *ActionService) executeCondition(node *models.ActionNode, ctx *models.E
 	fieldValue := as.currentItemFieldValue(ctx, config.FieldName)
 
 	// Evaluate the condition
-	result := as.evaluateCondition(fieldValue, config.Operator, config.Value)
+	result := as.evaluateFieldCondition(fieldValue, config)
 
 	// Populate step result output with condition details
 	stepResult.Output = map[string]any{
@@ -2182,6 +2174,42 @@ func (as *ActionService) executeCondition(node *models.ActionNode, ctx *models.E
 	}
 
 	return nil
+}
+
+func actionReferenceValue(value any) any {
+	if object, ok := value.(map[string]any); ok {
+		if id, found := object["id"]; found {
+			return id
+		}
+	}
+	return value
+}
+
+func (as *ActionService) evaluateFieldCondition(value any, cfg models.ConditionNodeConfig) bool {
+	field := strings.TrimPrefix(cfg.FieldName, "parent.")
+	switch {
+	case field == "milestone_ids" || field == "milestone_id":
+		if csv, ok := value.(string); ok && (cfg.Operator == "contains" || cfg.Operator == "not_contains") {
+			match := csv != "" && slices.Contains(strings.Split(csv, ","), cfg.Value)
+			return match == (cfg.Operator == "contains")
+		}
+	case strings.HasPrefix(field, "custom_field_"):
+		value = actionReferenceValue(value)
+		if entries, ok := value.([]any); ok {
+			switch cfg.Operator {
+			case "contains", "not_contains":
+				match := slices.ContainsFunc(entries, func(entry any) bool {
+					return fmt.Sprint(actionReferenceValue(entry)) == cfg.Value
+				})
+				return match == (cfg.Operator == "contains")
+			case "is_empty", "is_not_empty":
+				return (len(entries) == 0) == (cfg.Operator == "is_empty")
+			}
+		}
+	case len(cfg.Value) == len(time.DateOnly):
+		value = normalizeItemEventDateValue(field, value)
+	}
+	return as.evaluateCondition(value, cfg.Operator, cfg.Value)
 }
 
 // evaluateCondition evaluates a condition
