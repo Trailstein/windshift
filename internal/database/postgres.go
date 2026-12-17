@@ -250,7 +250,7 @@ func checkPostgresVersion(db *sql.DB) error {
 }
 
 // NewPostgresDB creates a new PostgreSQL database connection.
-// maxConns sizes the pool (idle pool = maxConns/2, min 1).
+// Keep connections available between bursts within the configured pool budget.
 func NewPostgresDB(connectionString string, maxConns int) (Database, error) {
 	// Default the session timezone to UTC for consistent timestamp handling.
 	connectionString = ensurePostgresTimezoneUTC(connectionString)
@@ -271,13 +271,8 @@ func NewPostgresDB(connectionString string, maxConns int) (Database, error) {
 		return nil, err
 	}
 
-	idle := maxConns / 2
-	if idle < 1 {
-		idle = 1
-	}
 	db.SetMaxOpenConns(maxConns)
-	db.SetMaxIdleConns(idle)
-	// Recycle connections so idle pools do not exhaust the server.
+	db.SetMaxIdleConns(max(1, maxConns))
 	db.SetConnMaxLifetime(30 * time.Minute)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 
