@@ -18,10 +18,10 @@
   let positions = $derived(getHandlePositions(direction));
   let conditionPositions = $derived(getConditionOutputPositions(direction));
 
+  let previousDirection;
   $effect(() => {
-    direction;
-    preview.rows;
-    updateNodeInternals(id);
+    if (previousDirection && previousDirection !== direction) updateNodeInternals(id);
+    previousDirection = direction;
   });
 </script>
 
