@@ -33,11 +33,7 @@ func (nh *NotificationHandler) NotificationEvents(w http.ResponseWriter, r *http
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	unbindStreamDeadlines(w)
+	prepareEventStream(w)
 
 	sub := nh.sseHub.SubscribeUser(user.ID)
 	defer nh.sseHub.UnsubscribeUser(sub)

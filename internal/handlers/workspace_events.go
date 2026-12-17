@@ -92,11 +92,7 @@ func (h *ItemHandler) streamWorkspaceEvents(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	unbindStreamDeadlines(w)
+	prepareEventStream(w)
 
 	sub := h.sseHub.SubscribeWorkspaces(workspaceIDs)
 	defer h.sseHub.UnsubscribeWorkspaces(sub)

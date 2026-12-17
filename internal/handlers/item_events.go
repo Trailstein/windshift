@@ -12,6 +12,17 @@ import (
 
 const sseHeartbeatInterval = 20 * time.Second
 
+// prepareEventStream keeps intermediaries from buffering frames or retaining
+// a compressor for the lifetime of each subscription.
+func prepareEventStream(w http.ResponseWriter) {
+	header := w.Header()
+	header.Set("Content-Type", "text/event-stream")
+	header.Set("Cache-Control", "no-cache, no-transform")
+	header.Set("Connection", "keep-alive")
+	header.Set("X-Accel-Buffering", "no")
+	unbindStreamDeadlines(w)
+}
+
 // SetSSEHub wires the in-memory hub that backs the item event stream. When nil
 // (live updates disabled), the Events endpoint returns 503.
 func (h *ItemHandler) SetSSEHub(hub *services.SSEHub) { h.sseHub = hub }
@@ -74,17 +85,7 @@ func (h *ItemHandler) Events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SSE response headers. X-Accel-Buffering disables response buffering for
-	// nginx-class proxies; the gzip wrapper is told to skip text/event-stream
-	// (middleware/compression.go) so small frames are flushed immediately.
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	// The server's 30s WriteTimeout is a hard wall-clock deadline that would
-	// sever this long-lived response; lift it for the stream.
-	unbindStreamDeadlines(w)
+	prepareEventStream(w)
 
 	sub := h.sseHub.Subscribe(itemID)
 	defer h.sseHub.Unsubscribe(sub)
