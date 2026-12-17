@@ -2,7 +2,7 @@
   import { t } from '../stores/i18n.svelte.js';
   import { getAppLocale } from '../stores/appLocale.svelte.js';
   import { resolveCalendar } from '../stores/calendar.svelte.js';
-  import { formatDateWithOptions } from '../utils/dateFormatter.js';
+  import { formatDateOnly, profileToday } from '../utils/dateFormatter.js';
   import { recurrence } from '../api/recurrence.js';
   import { parseRRule, buildRRule, rruleToText, DAY_NAMES, DAY_LABELS, FREQ_LABELS } from './rruleUtils.js';
   import { errorToast } from '../stores/toasts.svelte.js';
@@ -60,22 +60,11 @@
   // svelte-ignore state_referenced_locally
   let isActive = $state(existingRule?.is_active ?? true);
 
-  // Start date (dtstart). new Date().toISOString() returns UTC, so a user in PT
-  // editing at 6pm gets today's date but a user in Sydney editing at 4pm gets
-  // tomorrow's. Build YYYY-MM-DD from the browser's local components instead so
-  // the default matches what the user sees on their wall clock.
-  function localTodayISO() {
-    const d = new Date();
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-  }
   // svelte-ignore state_referenced_locally
   let dtStart = $state(
     existingRule?.dtstart
       ? existingRule.dtstart.substring(0, 10)
-      : localTodayISO()
+      : profileToday()
   );
 
   // End date for the rule (dtend)
@@ -178,7 +167,7 @@
 
   function formatPreviewDate(dateStr) {
     try {
-      return formatDateWithOptions(dateStr, {
+      return formatDateOnly(dateStr, {
         weekday: 'short',
         year: 'numeric',
         month: 'short',

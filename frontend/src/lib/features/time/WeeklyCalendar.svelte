@@ -25,14 +25,13 @@
   import { infoToast, surfaceError } from '../../stores/toasts.svelte.js';
   import { navigate } from '../../router.js';
   import { publicBaseURL } from '../../runtime/contextPath.js';
-  import { dateOnlyKey, formatDate, formatDateOnly, formatDateWithOptions } from '../../utils/dateFormatter.js';
-  import { serverNow } from '../../utils/serverClock.js';
+  import { calendarDayKey as formatDateKey, calendarToday, dateOnlyKey, formatCalendarDay, formatDateOnly, profileToday } from '../../utils/dateFormatter.js';
   import Checkbox from '../../components/Checkbox.svelte';
   import Input from '../../components/Input.svelte';
   import DescriptionText from '../../components/DescriptionText.svelte';
 
   // Get current date and week
-  let currentDate = $state(new Date());
+  let currentDate = $state(calendarToday());
   let currentWeekStart = $derived(startOfPreferredWeek(currentDate, getAppLocale()));
   let ready = $state(false);
   let scheduledRequest = 0;
@@ -299,39 +298,31 @@
   // Generate week days array
   function generateWeekDays(weekStart) {
     const days = [];
+    const today = profileToday();
     for (let i = 0; i < 7; i++) {
       const date = new Date(weekStart);
       date.setDate(weekStart.getDate() + i);
       days.push({
         date: new Date(date),
-        dayName: formatDateWithOptions(date, { weekday: 'short' }),
-        dayNumber: formatDateWithOptions(date, { day: 'numeric' }),
-        isToday: isToday(date),
-        isCurrentMonth: formatDateWithOptions(date, { year: 'numeric', month: 'numeric' }) === formatDateWithOptions(currentDate, { year: 'numeric', month: 'numeric' }),
+        dayName: formatCalendarDay(date, { weekday: 'short' }),
+        dayNumber: formatCalendarDay(date, { day: 'numeric' }),
+        isToday: formatDateKey(date) === today,
+        isCurrentMonth: formatCalendarDay(date, { year: 'numeric', month: 'numeric' }) === formatCalendarDay(currentDate, { year: 'numeric', month: 'numeric' }),
         dateKey: formatDateKey(date)
       });
     }
     return days;
   }
 
-  function isToday(date) {
-    const today = serverNow();
-    return date.toDateString() === today.toDateString();
-  }
-
-  function formatDateKey(date) {
-    return formatDate(date);
-  }
-
   function formatWeekRange(weekStart) {
     const weekEnd = new Date(weekStart);
     weekEnd.setDate(weekStart.getDate() + 6);
 
-    const startStr = formatDateWithOptions(weekStart, {
+    const startStr = formatCalendarDay(weekStart, {
       month: 'short',
       day: 'numeric'
     });
-    const endStr = formatDateWithOptions(weekEnd, {
+    const endStr = formatCalendarDay(weekEnd, {
       month: 'short',
       day: 'numeric',
       year: 'numeric'
@@ -347,7 +338,7 @@
   }
 
   function goToToday() {
-    currentDate = new Date();
+    currentDate = calendarToday();
   }
 
   // Create a new task in the calendar
@@ -697,7 +688,7 @@
       currentWeekTasks.push(...dayItems);
     }
 
-    const filename = `windshift-calendar-${formatDate(currentWeekStart)}.ics`;
+    const filename = `windshift-calendar-${formatDateKey(currentWeekStart)}.ics`;
     exportTasksToICS(currentWeekTasks, publicBaseURL(), filename);
   }
 
@@ -1099,7 +1090,7 @@
                               </p>
                               {#if workItem.dueDate}
                                 {@const dueDate = dateOnlyKey(workItem.dueDate)}
-                                {@const isOverdue = dueDate < formatDate(serverNow())}
+                                {@const isOverdue = dueDate < profileToday()}
                                 <p class="text-[10px]" style="color: {isOverdue ? 'var(--ds-text-danger)' : 'var(--ds-text-subtle)'};">
                                   Due: {formatDateOnly(dueDate, { month: 'short', day: 'numeric' })}
                                 </p>
@@ -1178,7 +1169,7 @@
                           </div>
                           {#if workItem.dueDate}
                             {@const dueDate = dateOnlyKey(workItem.dueDate)}
-                            {@const isOverdue = dueDate < formatDate(serverNow())}
+                            {@const isOverdue = dueDate < profileToday()}
                             <p class="text-[10px]" style="color: {isOverdue ? 'var(--ds-text-danger)' : 'var(--ds-text-subtle)'};">
                               Due: {formatDateOnly(dueDate, { month: 'short', day: 'numeric' })}
                             </p>

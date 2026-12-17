@@ -11,7 +11,11 @@
   import Button from '../components/Button.svelte';
   import PageHeader from '../layout/PageHeader.svelte';
   import { portalApprovalsStore } from '../stores/portalActivity.svelte.js';
+  import { portalAuthStore } from '../stores/portalAuth.svelte.js';
+  import { portalTimezone } from '../stores/portalPresentation.js';
   import { formatDateTimeLocale } from '../utils/dateFormatter.js';
+
+  const timezone = $derived(portalTimezone($portalAuthStore));
 
   function statusVariant(status) {
     switch (status) {
@@ -91,8 +95,8 @@
               </Badge>
             </div>
             <div class="text-sm" style="color: var(--ds-text-subtle);">
-              Opened {formatDateTimeLocale(req.created_at)}
-              {#if req.completed_at} · Closed {formatDateTimeLocale(req.completed_at)}{/if}
+              Opened {formatDateTimeLocale(req.created_at, timezone)}
+              {#if req.completed_at} · Closed {formatDateTimeLocale(req.completed_at, timezone)}{/if}
             </div>
           </div>
         </div>
@@ -140,7 +144,7 @@
                 {#if si.escalation_due_at && si.status === 'pending'}
                   <div class="text-xs mt-1 flex items-center gap-1" style="color: var(--ds-text-subtle);">
                     <Clock class="w-3 h-3" />
-                    Escalates {formatDateTimeLocale(si.escalation_due_at)}
+                    Escalates {formatDateTimeLocale(si.escalation_due_at, timezone)}
                   </div>
                 {/if}
               </div>
@@ -216,7 +220,7 @@
               <li style="color: var(--ds-text-subtle);">
                 <span style="color: var(--ds-text);">{actorLabel(d)}</span>
                 {decisionLabel(d)}
-                <span class="opacity-70"> · {formatDateTimeLocale(d.created_at)}</span>
+                <span class="opacity-70"> · {formatDateTimeLocale(d.created_at, timezone)}</span>
                 {#if d.comment}
                   <div class="ml-4 mt-1 italic" style="color: var(--ds-text);">"{d.comment}"</div>
                 {/if}
@@ -267,7 +271,7 @@
                   </Badge>
                 </div>
                 <div class="text-xs" style="color: var(--ds-text-subtle);">
-                  Item #{approval.item_id} · Opened {formatDateTimeLocale(approval.created_at)}
+                  Item #{approval.item_id} · Opened {formatDateTimeLocale(approval.created_at, timezone)}
                 </div>
               </div>
             </div>

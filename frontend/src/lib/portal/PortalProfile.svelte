@@ -26,7 +26,8 @@
   import BasePicker from '../pickers/BasePicker.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
   import PageHeader from '../layout/PageHeader.svelte';
-  import { formatInstant } from '../utils/dateFormatter.js';
+  import { portalTimezone } from '../stores/portalPresentation.js';
+  import { formatDateTimeLocale } from '../utils/dateFormatter.js';
 
   let credentials = $state([]);
   let loadingCredentials = $state(false);
@@ -167,9 +168,7 @@
   }
 
   function formatDate(value) {
-    return formatInstant(value, 'UTC', {
-      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
+    return formatDateTimeLocale(value, portalTimezone($portalAuthStore));
   }
 
   function backToPortal() {

@@ -1,4 +1,6 @@
 import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
+import { profileToday } from '../../utils/dateFormatter.js';
+import { addDaysToKey } from '../../utils/worklogTimezone.js';
 
 /**
  * Default window for completed items in dashboard task lists: items that
@@ -80,9 +82,7 @@ export function rowCountToLimit(rowCount) {
  * @param {number} [days]
  */
 export function completedSinceCutoff(days = DEFAULT_DONE_RANGE_DAYS) {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
+  return addDaysToKey(profileToday(), -days);
 }
 
 /**

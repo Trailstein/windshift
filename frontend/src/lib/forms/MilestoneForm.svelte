@@ -3,7 +3,7 @@
   import Calendar from '@lucide/svelte/icons/calendar';
   import Target from '@lucide/svelte/icons/target';
   import { t } from '../stores/i18n.svelte.js';
-  import { formatDateWithOptions } from '../utils/dateFormatter.js';
+  import { formatDateOnly } from '../utils/dateFormatter.js';
   import MilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import FieldChip from '../components/FieldChip.svelte';
   import Input from '../components/Input.svelte';
@@ -112,7 +112,7 @@
     <FieldChip
       label={t('createModal.targetDate')}
       value={form.values.target_date}
-      displayValue={form.values.target_date ? formatDateWithOptions(form.values.target_date, { month: 'short', day: 'numeric' }) : ''}
+      displayValue={form.values.target_date ? formatDateOnly(form.values.target_date, { month: 'short', day: 'numeric' }) : ''}
       icon={Calendar}
       placeholder={t('createModal.targetDate')}
       required={true}

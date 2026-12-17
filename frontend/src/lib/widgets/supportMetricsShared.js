@@ -1,3 +1,6 @@
+import { formatDateOnly, profileToday } from '../utils/dateFormatter.js';
+import { addDaysToKey } from '../utils/worklogTimezone.js';
+
 /**
  * Shared derivations for the support metrics widgets (SupportMetricsWidget,
  * SupportOverviewWidget). Pure helpers so the two widgets stay in lockstep on
@@ -19,15 +22,8 @@ export function supportWindowDays(config) {
  * @param {number} windowDays
  */
 export function supportDateRange(windowDays) {
-  const to = new Date();
-  const from = new Date(to);
-  from.setDate(from.getDate() - (windowDays - 1));
-  return { from: toISOStringDate(from), to: toISOStringDate(to) };
-}
-
-/** ISO date (YYYY-MM-DD). */
-export function toISOStringDate(date) {
-  return date.toISOString().slice(0, 10);
+  const to = profileToday();
+  return { from: addDaysToKey(to, 1 - windowDays), to };
 }
 
 /**
@@ -58,7 +54,7 @@ export function supportChartData(doc, t) {
   if (!doc) return { categories: [], series: [] };
   const buckets = doc.buckets ?? [];
   return {
-    categories: buckets.map((bucket) => bucket.bucket_start),
+    categories: buckets.map((bucket) => formatDateOnly(bucket.bucket_start)),
     series: [
       {
         key: 'created',

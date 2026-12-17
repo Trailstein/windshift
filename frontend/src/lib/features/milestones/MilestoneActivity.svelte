@@ -16,7 +16,7 @@
 	import Button from '../../components/Button.svelte';
 	import StateDisplay from '../../components/StateDisplay.svelte';
 	import LinkComponent from '../../components/Link.svelte';
-	import { formatDateShort, formatDateTimeLocale, formatRelativeTime } from '../../utils/dateFormatter.js';
+	import { formatDateOnly, formatDateTimeLocale, formatRelativeTime } from '../../utils/dateFormatter.js';
 	import { t } from '../../stores/i18n.svelte.js';
 	import { describeMilestoneActivity } from './milestoneActivity.js';
 
@@ -119,7 +119,7 @@
 	{:else}
 		<ol class="space-y-3">
 			{#each entries as entry (entry.id)}
-				{@const parts = describeMilestoneActivity(entry, { t, formatDate: formatDateShort })}
+				{@const parts = describeMilestoneActivity(entry, { t, formatDate: formatDateOnly })}
 				{@const Icon = ICONS[entry.type] ?? IconHistory}
 				<li class="flex items-start gap-3" data-testid="milestone-activity-entry" data-activity-type={entry.type}>
 					<div

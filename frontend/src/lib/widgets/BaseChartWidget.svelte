@@ -1,6 +1,7 @@
 <script>
   import Chart from './Chart.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { formatDateOnly } from '../utils/dateFormatter.js';
 
   let {
     chartData = [],
@@ -17,10 +18,7 @@
   } = $props();
 
   // Default date formatter
-  const defaultFmtDate = (v) => {
-    const d = v instanceof Date ? v : new Date(v);
-    return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-  };
+  const defaultFmtDate = (v) => formatDateOnly(v, { month: '2-digit', day: '2-digit' });
 
   // Allow custom date formatter
   const fmtDate = $derived(customLabelFormatter || defaultFmtDate);

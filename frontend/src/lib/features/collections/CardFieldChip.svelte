@@ -4,7 +4,7 @@
   import ParentChip from '../../components/ParentChip.svelte';
   import Chip from '../../components/Chip.svelte';
   import Tooltip from '../../components/Tooltip.svelte';
-  import { formatDate, formatDateOnly, formatDateShort, formatStatusAge } from '../../utils/dateFormatter.js';
+  import { formatDateOnly, formatDateShort, formatStatusAge } from '../../utils/dateFormatter.js';
   import { resolveOptionLabel, resolveOptionLabels } from '../../utils/optionUtils.js';
   import { durationToString } from '../../utils/timeUtils.js';
   import { booleanCustomFieldChecked, isBooleanCustomFieldType, moneyFieldAmount } from '../../utils/customFieldTypes.js';
@@ -145,7 +145,7 @@
       <Chip
         appearance="metadata"
         icon={Clock}
-        title="In current status since {formatDate(item.status_since)}"
+        title="In current status since {formatDateShort(item.status_since)}"
       >
         {age}
       </Chip>

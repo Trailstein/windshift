@@ -15,6 +15,7 @@
   import ItemDetail from '../items/ItemDetail.svelte';
   import PersonalTaskDetail from '../personal/PersonalTaskDetail.svelte';
   import { authStore } from '../../stores/auth.svelte.js';
+  import { completedSinceCutoff } from '../../widgets/dashboard/taskWidgetState.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { surfaceError } from '../../stores/toasts.svelte.js';
@@ -69,10 +70,7 @@
     if (completedRange === 'all') return null;
     if (completedRange === 'none') return '9999-12-31';
     if (completedRange === 'custom') return customDate || null;
-    const days = parseInt(completedRange, 10);
-    const d = new Date();
-    d.setDate(d.getDate() - days);
-    return d.toISOString().slice(0, 10);
+    return completedSinceCutoff(parseInt(completedRange, 10));
   });
 
   const RANGE_PRESETS = [

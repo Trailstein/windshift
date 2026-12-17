@@ -1,5 +1,6 @@
 <script>
   import { onCallSchedules } from '../api/oncall.js';
+  import { getProfileTimezone } from '../stores/calendar.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import { errorToast, successToast } from '../stores/toasts.svelte.js';
   import Modal from '../dialogs/Modal.svelte';
@@ -17,7 +18,7 @@
   let formData = $state({
     name: schedule?.name || '',
     description: schedule?.description || '',
-    timezone: schedule?.timezone || (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC'),
+    timezone: schedule?.timezone || getProfileTimezone(),
     is_active: schedule?.is_active ?? true,
   });
   let busy = $state(false);

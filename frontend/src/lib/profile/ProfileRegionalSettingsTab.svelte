@@ -132,6 +132,8 @@
   <FormField label={t('users.timezone')} id="timezone" helper={t('users.timezoneHint')}>
     <TimezonePicker
       id="timezone"
+      inputTestid="regional-timezone"
+      optionTestid={(item) => `regional-timezone-${item.value}`}
       bind:value={selectedTimezone}
       placeholder={t('users.timezone')}
       disabled={!user || saving}
@@ -141,6 +143,8 @@
   <FormField label={t('users.language')} id="language" helper={t('users.languageHint')}>
     <BasePicker
       id="language"
+      inputTestid="regional-language"
+      optionTestid={(item) => `regional-language-${item.value}`}
       bind:value={selectedLanguage}
       items={languages}
       placeholder={t('users.language')}

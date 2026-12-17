@@ -429,6 +429,7 @@ func (h *UserHandler) UpdateRegionalSettings(w http.ResponseWriter, r *http.Requ
 		respondInternalError(w, r, err)
 		return
 	}
+	h.invalidateUserSessions(id)
 
 	user, err := h.repo.GetByID(id)
 	if err != nil {

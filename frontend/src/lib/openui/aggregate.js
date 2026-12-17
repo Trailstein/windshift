@@ -4,7 +4,7 @@
 // endpoint, so it is entity-agnostic: the same functions group items and
 // assets. No Svelte, no fetching, so it is directly unit-testable.
 
-import { fieldValue } from './querySpec.js';
+import { fieldDateKey, fieldValue } from './querySpec.js';
 
 /** @type {string} */
 export const DEFAULT_UNKNOWN_LABEL = 'Unknown';
@@ -68,7 +68,7 @@ export function bucketByDate(rows, field, unit = 'week', { metric = 'count', sum
   for (const row of rows ?? []) {
     const raw = fieldValue(row, field);
     if (!raw) continue;
-    const date = raw instanceof Date ? raw : new Date(raw);
+    const date = new Date(fieldDateKey(raw, field));
     if (Number.isNaN(date.getTime())) continue;
     const key = bucketStart(date, unit).toISOString();
     const increment = metric === 'sum' ? numericValue(row, sumField) : 1;
@@ -99,16 +99,17 @@ export function alignBuckets(series) {
   return { labels, values };
 }
 
-/** Snap a date to the start of its bucket, in local time. */
+/** @param {Date} date UTC-encoded calendar day */
 export function bucketStart(date, unit) {
-  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const start = new Date(date);
+  start.setUTCHours(0, 0, 0, 0);
   if (unit === 'month') {
-    return new Date(date.getFullYear(), date.getMonth(), 1);
+    start.setUTCDate(1);
   }
   if (unit === 'week') {
     // ISO weeks start on Monday.
-    const weekday = (start.getDay() + 6) % 7;
-    start.setDate(start.getDate() - weekday);
+    const weekday = (start.getUTCDay() + 6) % 7;
+    start.setUTCDate(start.getUTCDate() - weekday);
     return start;
   }
   return start;

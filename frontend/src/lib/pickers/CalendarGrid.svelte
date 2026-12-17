@@ -12,7 +12,6 @@
   import {
     createCalendar as createIntlCalendar,
     getDayOfWeek,
-    getLocalTimeZone,
     parseDate,
     toCalendar
   } from '@internationalized/date';
@@ -54,7 +53,8 @@
         calendar: calendarId,
         month: 'long',
         year: 'numeric',
-      }).format(first.toDate(getLocalTimeZone()));
+        timeZone: 'UTC',
+      }).format(first.toDate('UTC'));
     } catch {
       return '';
     }
@@ -199,6 +199,7 @@
               <td
                 use:melt={$cell(day, month.value)}
                 class="day-cell"
+                data-today={day.compare(todayValue) === 0 ? '' : undefined}
                 data-testid={dataTestid ? `${dataTestid}-day-${day.toString()}` : undefined}
               >
                 <span class="day-inner">{dayNumber.format(day.day)}</span>

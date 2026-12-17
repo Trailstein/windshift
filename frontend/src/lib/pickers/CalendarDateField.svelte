@@ -65,8 +65,8 @@
       new DateFormatter(locale, {
         calendar: calendarId,
         timeZone: 'UTC',
-        day: 'numeric',
-        month: 'long',
+        day: locale === 'en-AU' ? '2-digit' : 'numeric',
+        month: locale === 'en-AU' ? '2-digit' : 'long',
         year: 'numeric'
       })
   );

@@ -1,5 +1,6 @@
 <script>
   import { ICON_STROKE } from '../../utils/iconDefaults.js';
+  import { formatAuthenticatedInstant } from '../../utils/authenticatedDateFormatter.js';
   import { onDestroy, onMount } from 'svelte';
   import IconRefresh from '@tabler/icons-svelte-runes/icons/refresh';
   import IconAlertCircle from '@tabler/icons-svelte-runes/icons/alert-circle';
@@ -148,7 +149,7 @@
 
   {#if lastRefreshed}
     <p class="text-xs" style="color: var(--ds-text-subtle);">
-      Last refreshed {lastRefreshed.toLocaleTimeString()}
+      Last refreshed {formatAuthenticatedInstant(lastRefreshed, { timeStyle: 'medium' })}
     </p>
   {/if}
 </section>

@@ -9,6 +9,7 @@
   import SelectField from '../components/SelectField.svelte';
   import FormField from '../components/FormField.svelte';
   import { t } from '../stores/i18n.svelte.js';
+  import { getProfileTimezone } from '../stores/calendar.svelte.js';
   import { jiraCsv } from '../api/jiraCsv.js';
   import { toExternal } from '../runtime/contextPath.js';
   import { suggestColumns, workspaceSuggestion } from './csvMapping.js';
@@ -29,7 +30,7 @@
   let authorKind = $state('unknown'), destination = $state(0), name = $state(''), key = $state('');
   let keyColumn = $state(-1), keyState = $state(''), columns = $state([]), showEmpty = $state(false);
   let values = $state({}), people = $state({}), newFields = $state({});
-  let timezone = $state(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'), dateFormat = $state('jira');
+  let timezone = $state(getProfileTimezone()), dateFormat = $state('jira');
   let preview = $state(null), job = $state(null), timer, alive = true;
   let mappingScope='', valuesStep=false;
   const custom = $derived({...catalog.fields,...newFields});

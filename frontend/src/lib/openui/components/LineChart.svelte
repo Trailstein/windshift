@@ -1,5 +1,6 @@
 <script>
   import Chart from '../../widgets/Chart.svelte';
+  import { formatDateOnly } from '../../utils/dateFormatter.js';
   import { alignBuckets, bucketByDate } from '../aggregate.js';
   import SourceBoundary from './SourceBoundary.svelte';
   import { useChartSource } from './chartSource.svelte.js';
@@ -62,10 +63,7 @@
   const axis = $derived.by(() => alignBuckets([buckets, secondBuckets]));
 
   const categories = $derived(
-    axis.labels.map((label) => {
-      const date = new Date(label);
-      return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
-    })
+    axis.labels.map((label) => formatDateOnly(label, { month: '2-digit', day: '2-digit' }))
   );
   const series = $derived([
     {

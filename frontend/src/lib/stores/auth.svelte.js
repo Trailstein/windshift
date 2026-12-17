@@ -2,6 +2,7 @@ import { derived, writable } from 'svelte/store';
 import { auth } from '../api/auth.js';
 import { setAPIRequestSessionKey } from '../api/core.js';
 import { resetSLAState } from '../features/sla/slaState.js';
+import { setProfileTimezone } from './calendar.svelte.js';
 import { clearStores, getStoreValue } from './storeUtils.js';
 import { workspacesStore } from './workspaces.svelte.js';
 
@@ -53,6 +54,7 @@ function createAuthStore() {
   // provide an explicit id instead.
   let lastSessionKey = null;
   combined.subscribe((state) => {
+    setProfileTimezone(state.isAuthenticated ? state.user?.timezone : null);
     if (!state.isAuthenticated || state.user?.id == null) {
       if (lastSessionKey !== null) {
         // Protected SLA data must not survive a session change.

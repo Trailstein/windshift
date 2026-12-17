@@ -9,6 +9,7 @@
   import CheckCircle from '@lucide/svelte/icons/check-circle';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import { authStore } from '../../stores/auth.svelte.js';
+  import { profileToday } from '../../utils/dateFormatter.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { navigate } from '../../router.js';
   import PageHeader from '../../layout/PageHeader.svelte';
@@ -80,10 +81,7 @@
       return;
     }
 
-    const today = new Date();
-    const scheduledDate = today.getFullYear() + '-' +
-      String(today.getMonth() + 1).padStart(2, '0') + '-' +
-      String(today.getDate()).padStart(2, '0');
+    const scheduledDate = profileToday();
 
     const targets = schedulableActivities;
     const skippedAtSubmit = (plan.activities?.length ?? 0) - targets.length;

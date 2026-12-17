@@ -1,5 +1,6 @@
 <script>
   import Chart from '../../widgets/Chart.svelte';
+  import { formatDateOnly } from '../../utils/dateFormatter.js';
   import NativeSelect from '../../components/NativeSelect.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   let { data } = $props();
@@ -10,7 +11,6 @@
   {@const pts = data.data_points.map(point => metric === 'points' ? {
     ...point, remaining: point.remaining_points ?? 0, completed: point.completed_points ?? 0, ideal: point.ideal_points ?? 0
   } : point)}
-  {@const fmtD = (s) => { const d = new Date(s); return `${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`; }}
   <div class="rounded-xl border p-6 mb-6" style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);" data-testid="iteration-burndown-card">
     <div class="flex items-center justify-between gap-4 mb-4">
       <h3 class="text-sm font-medium" style="color: var(--ds-text);">{t('iterations.burndownChart')}</h3>
@@ -32,7 +32,7 @@
         { key: 'remaining', label: t('iterations.remaining'), color: '#3b82f6', values: pts.map(d => d.remaining), smooth: false, showArea: true, showPoints: true, strokeWidth: 2.5 },
         { key: 'ideal', label: t('iterations.idealProgress'), color: '#9ca3af', values: pts.map(d => d.ideal), smooth: false, showArea: false, showPoints: true, pointRadius: 3, strokeWidth: 2, dashed: true }
       ]}
-      categories={pts.map(d => fmtD(d.date))}
+      categories={pts.map(d => formatDateOnly(d.date, { month: '2-digit', day: '2-digit' }))}
       maxValue={Math.max(0, ...pts.map(point => Math.max(point.remaining + point.completed, point.ideal)))}
       emptyMessage={t('iterations.noBurndownData')}
     >

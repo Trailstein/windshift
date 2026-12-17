@@ -64,14 +64,18 @@ func (s *UserDeactivationService) InvalidateDeprovisionCaches(result AgentDeacti
 	if s.invalidators.Tokens != nil {
 		s.invalidators.Tokens(result.RevokedAPITokens)
 	}
-	if s.invalidators.Sessions != nil {
-		s.invalidators.Sessions(ownerID)
-		for _, agentID := range result.OwnedAgentIDs {
-			s.invalidators.Sessions(agentID)
-		}
+	s.invalidateSessionValidation(ownerID)
+	for _, agentID := range result.OwnedAgentIDs {
+		s.invalidateSessionValidation(agentID)
 	}
 	if s.invalidators.Permissions != nil {
 		s.invalidators.Permissions(ownerID)
+	}
+}
+
+func (s *UserDeactivationService) invalidateSessionValidation(userID int) {
+	if s.invalidators.Sessions != nil {
+		s.invalidators.Sessions(userID)
 	}
 }
 

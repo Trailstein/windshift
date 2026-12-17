@@ -7,6 +7,9 @@
   import IconUserPlus from '@tabler/icons-svelte-runes/icons/user-plus';
   import IconEdit from '@tabler/icons-svelte-runes/icons/edit';
   import { onCallSchedules } from '../api/oncall.js';
+  import { getProfileTimezone } from '../stores/calendar.svelte.js';
+  import { serverNow } from '../utils/serverClock.js';
+  import { dateKeyInZone } from '../utils/worklogTimezone.js';
   import { t } from '../stores/i18n.svelte.js';
   import { confirm } from '../composables/useConfirm.js';
   import { errorToast, successToast } from '../stores/toasts.svelte.js';
@@ -40,7 +43,7 @@
       rotation_type: 'weekly',
       rotation_interval_days: 7,
       handoff_time: '09:00',
-      start_date: new Date().toISOString().slice(0, 10),
+      start_date: dateKeyInZone(serverNow().getTime() / 1000, schedule?.timezone || getProfileTimezone()),
       end_date: '',
     };
   }

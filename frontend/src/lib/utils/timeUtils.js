@@ -13,6 +13,22 @@ const FALLBACK_TIMEZONES = [
   'Australia/Sydney',
 ];
 
+export const DEFAULT_TIMEZONE = 'UTC';
+
+/** @param {string|null|undefined} timezone */
+export function resolveTimezone(timezone) {
+  const candidate = typeof timezone === 'string' ? timezone.trim() : '';
+  if (!candidate || candidate === 'Local' || /^[+-]\d{2}(?::?\d{2})?$/.test(candidate)) {
+    return DEFAULT_TIMEZONE;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return DEFAULT_TIMEZONE;
+  }
+}
+
 /**
  * Return the IANA timezone identifiers known to the runtime, so pickers can
  * offer every zone (including South America) instead of a hardcoded subset.

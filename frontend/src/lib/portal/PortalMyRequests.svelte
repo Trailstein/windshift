@@ -17,8 +17,11 @@
   import PageHeader from '../layout/PageHeader.svelte';
   import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import { portalRequestsStore } from '../stores/portalActivity.svelte.js';
-  import { iconMap } from '../stores/portalPresentation.js';
+  import { portalAuthStore } from '../stores/portalAuth.svelte.js';
+  import { iconMap, portalTimezone } from '../stores/portalPresentation.js';
   import { formatDateSimple, formatDateTimeLocale } from '../utils/dateFormatter.js';
+
+  const timezone = $derived(portalTimezone($portalAuthStore));
 </script>
 
 {#if portalRequestsStore.selected}
@@ -77,7 +80,7 @@
           <div class="flex flex-wrap gap-x-5 gap-y-2 mt-6 text-sm" style="color: var(--ds-text-subtle);">
             <div class="flex items-center gap-1.5">
               <Calendar class="w-4 h-4" />
-              Created {formatDateSimple(request.created_at)}
+              Created {formatDateSimple(request.created_at, timezone)}
             </div>
             {#if request.comment_count > 0}
               <div class="flex items-center gap-1.5">
@@ -111,7 +114,7 @@
                         {comment.author_name}
                       </div>
                       <time class="text-xs" style="color: var(--ds-text-subtle);">
-                        {formatDateTimeLocale(comment.created_at)}
+                        {formatDateTimeLocale(comment.created_at, timezone)}
                       </time>
                     </div>
                     <div class="text-sm leading-relaxed" style="color: var(--ds-text);">
@@ -243,7 +246,7 @@
             <div data-testid="portal-request-detail-created">
               <dt class="text-sm mb-1.5" style="color: var(--ds-text-subtle);">Created</dt>
               <dd class="text-sm font-medium" style="color: var(--ds-text);">
-                {formatDateSimple(request.created_at)}
+                {formatDateSimple(request.created_at, timezone)}
               </dd>
             </div>
           </dl>
@@ -304,7 +307,7 @@
                   </p>
                 {/if}
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-xs" style="color: var(--ds-text-subtle);">
-                  <span class="flex items-center gap-1"><Calendar class="w-3.5 h-3.5" />{formatDateSimple(request.created_at)}</span>
+                  <span class="flex items-center gap-1"><Calendar class="w-3.5 h-3.5" />{formatDateSimple(request.created_at, timezone)}</span>
                   {#if request.comment_count > 0}
                     <span class="flex items-center gap-1"><MessageSquare class="w-3.5 h-3.5" />{request.comment_count}</span>
                   {/if}

@@ -253,6 +253,8 @@ func (s *UserReadService) UpdateAdmin(id int, update AdminUserUpdate) (*AdminUse
 	}
 	if update.IsActive != nil {
 		s.deactivation.InvalidateDeprovisionCaches(cascade, id)
+	} else if timezone != before.Timezone.String || language != before.Language.String {
+		s.deactivation.invalidateSessionValidation(id)
 	}
 	return &AdminUserUpdateResult{Before: before, User: user, Cascade: cascade}, nil
 }

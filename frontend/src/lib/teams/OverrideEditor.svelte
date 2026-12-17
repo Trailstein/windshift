@@ -1,5 +1,7 @@
 <script>
   import { onCallSchedules } from '../api/oncall.js';
+  import { getProfileTimezone } from '../stores/calendar.svelte.js';
+  import { instantForCivilClock } from '../utils/worklogTimezone.js';
   import { t } from '../stores/i18n.svelte.js';
   import { errorToast, successToast } from '../stores/toasts.svelte.js';
   import Modal from '../dialogs/Modal.svelte';
@@ -11,6 +13,7 @@
 
   let { scheduleId, onSaved, onCancel } = $props();
 
+  const timezone = $derived(getProfileTimezone());
   let userValue = $state(null);
   let overrideValue = $state(null);
   let formData = $state({
@@ -30,11 +33,9 @@
   }
 
   function toRFC3339(localDateTime) {
-    if (!localDateTime) return '';
-    // datetime-local gives "YYYY-MM-DDTHH:MM"; convert to ISO with local TZ offset.
-    const d = new Date(localDateTime);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toISOString();
+    const [date, clock] = localDateTime.split('T');
+    const seconds = instantForCivilClock(date, clock, timezone);
+    return seconds === null ? null : new Date(seconds * 1000).toISOString();
   }
 
   async function save() {
@@ -46,13 +47,19 @@
       errorToast(t('teams.oncall.overrideTimesRequired'));
       return;
     }
+    const start = toRFC3339(formData.start_time);
+    const end = toRFC3339(formData.end_time);
+    if (!start || !end) {
+      errorToast(t('time.invalidClock'));
+      return;
+    }
     busy = true;
     try {
       await onCallSchedules.createOverride(scheduleId, {
         user_id: formData.user_id,
         override_user_id: formData.override_user_id,
-        start_time: toRFC3339(formData.start_time),
-        end_time: toRFC3339(formData.end_time),
+        start_time: start,
+        end_time: end,
         reason: formData.reason,
       });
       successToast(t('teams.oncall.overrideCreated'));
@@ -90,13 +97,13 @@
     </div>
     <div>
       <label for="override-start" class="block text-sm" style="color: var(--ds-text)">
-        {t('teams.oncall.startTime')}
+        {t('teams.oncall.startTime')} ({timezone})
       </label>
       <Input id="override-start" dataTestid="override-start" type="datetime-local" bind:value={formData.start_time} required />
     </div>
     <div>
       <label for="override-end" class="block text-sm" style="color: var(--ds-text)">
-        {t('teams.oncall.endTime')}
+        {t('teams.oncall.endTime')} ({timezone})
       </label>
       <Input id="override-end" dataTestid="override-end" type="datetime-local" bind:value={formData.end_time} required />
     </div>

@@ -6,7 +6,7 @@
 // half-open interval means an entry ending exactly at midnight contributes
 // nothing to the following day.
 
-import { resolveTimezone } from './dateFormatter.js';
+import { resolveTimezone } from './timeUtils.js';
 
 const civilFormatterCache = new Map();
 

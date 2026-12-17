@@ -3,11 +3,14 @@
  * Centralized date formatting functions to avoid duplication across components
  */
 
-import { resolveCalendar } from '../stores/calendar.svelte.js';
+import { getProfileTimezone, resolveCalendar } from '../stores/calendar.svelte.js';
 import { i18n, t } from '../stores/i18n.svelte.js';
 import { serverNow } from './serverClock.js';
+import { DEFAULT_TIMEZONE, resolveTimezone } from './timeUtils.js';
+import { dateKeyInZone } from './worklogTimezone.js';
 
-export const DEFAULT_TIMEZONE = 'UTC';
+export { DEFAULT_TIMEZONE, resolveTimezone };
+
 function getCalendarOption() {
   return resolveCalendar(i18n.locale);
 }
@@ -22,24 +25,18 @@ function getAppLocale() {
 }
 
 /**
- * Validate an IANA timezone and fall back to UTC for missing or legacy values.
- * Request and schedule validation remains a backend responsibility.
- * @param {string|null|undefined} timezone
- * @returns {string}
+ * @param {Intl.DateTimeFormatOptions} options
+ * @returns {Intl.DateTimeFormatOptions}
  */
-export function resolveTimezone(timezone) {
-  const candidate = typeof timezone === 'string' ? timezone.trim() : '';
-  if (!candidate) return DEFAULT_TIMEZONE;
-  if (candidate === 'Local' || /^[+-]\d{2}(?::?\d{2})?$/.test(candidate)) {
-    return DEFAULT_TIMEZONE;
+function regionalOptions(options) {
+  if (getAppLocale() !== 'en-AU') return options;
+  if (
+    !Object.keys(options).length ||
+    (options.year && options.month && options.day && options.month !== 'long')
+  ) {
+    return { ...options, year: 'numeric', month: '2-digit', day: '2-digit' };
   }
-
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format();
-    return candidate;
-  } catch (_error) {
-    return DEFAULT_TIMEZONE;
-  }
+  return options;
 }
 
 /**
@@ -57,7 +54,7 @@ export function formatInstant(value, timezone = DEFAULT_TIMEZONE, options = {}) 
 
   try {
     return new Intl.DateTimeFormat(getAppLocale(), {
-      ...options,
+      ...regionalOptions(options),
       timeZone: resolveTimezone(timezone),
       calendar: getCalendarOption(),
     }).format(date);
@@ -96,7 +93,7 @@ export function formatDateOnly(value, options = {}) {
         ? options
         : { year: 'numeric', month: 'short', day: 'numeric' };
     return new Intl.DateTimeFormat(getAppLocale(), {
-      ...displayOptions,
+      ...regionalOptions(displayOptions),
       timeZone: DEFAULT_TIMEZONE,
       calendar: getCalendarOption(),
     }).format(date);
@@ -138,9 +135,9 @@ function civilDayNumber(value) {
   return Date.UTC(year, month - 1, day) / 86400000;
 }
 
-function dueDayOffset(dueDate) {
+export function dueDayOffset(dueDate) {
   const due = civilDayNumber(dueDate);
-  const today = civilDayNumber(formatDate(serverNow()));
+  const today = civilDayNumber(profileToday());
   return due === null || today === null ? null : due - today;
 }
 
@@ -182,42 +179,31 @@ export function dateInputToISOString(value) {
  */
 export function formatDate(dateString) {
   if (!dateString) return '';
-  try {
-    const date = new Date(dateString);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  } catch (error) {
-    console.error('Error formatting date:', error);
-    return '';
-  }
+  if (isDateKey(dateString)) return String(dateString);
+  return dateKeyInZone(new Date(dateString).getTime() / 1000, getProfileTimezone());
 }
 
-/**
- * Format a date string using locale-specific formatting
- * @param {string|Date} dateString - Date string or Date object to format
- * @param {object} options - Intl.DateTimeFormat options
- * @returns {string} Formatted date string, or empty string if invalid
- */
-function formatDateLocale(dateString, options = {}) {
-  if (!dateString) return '';
-  try {
-    const date = new Date(dateString);
-    const defaultOptions = {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      ...options,
-    };
-    return date.toLocaleDateString(getAppLocale(), {
-      ...defaultOptions,
-      calendar: getCalendarOption(),
-    });
-  } catch (error) {
-    console.error('Error formatting date with locale:', error);
-    return '';
-  }
+function isDateKey(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+export function profileToday() {
+  return formatDate(serverNow());
+}
+
+/** @returns {Date} Profile day encoded for grids that use local calendar arithmetic. */
+export function calendarToday() {
+  return new Date(`${profileToday()}T00:00:00`);
+}
+
+export function calendarDayKey(date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+export function formatCalendarDay(date, options) {
+  return formatDateOnly(calendarDayKey(date), options);
 }
 
 /**
@@ -226,7 +212,7 @@ function formatDateLocale(dateString, options = {}) {
  * @returns {string} Formatted date string, or empty string if invalid
  */
 export function formatDateShort(dateString) {
-  return formatDateLocale(dateString, {
+  return formatDateWithOptions(dateString, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -247,11 +233,12 @@ export function formatCustomFieldDate(dateString) {
 
 /**
  * Format a date string to include time in locale format
- * @param {string|Date} dateString - Date string or Date object to format
+ * @param {string|number|Date} dateString - Date string, epoch milliseconds or Date object
  * @param {string} timezone - Validated user or explicit public timezone
  * @returns {string} Formatted date with time, or empty string if invalid
  */
-export function formatDateTimeLocale(dateString, timezone = DEFAULT_TIMEZONE) {
+export function formatDateTimeLocale(dateString, timezone = getProfileTimezone()) {
+  if (isDateKey(dateString)) return formatDateOnly(String(dateString));
   return formatInstant(dateString, timezone, {
     year: 'numeric',
     month: 'short',
@@ -298,27 +285,23 @@ export function formatRelativeTime(dateString) {
  * @param {string} timezone - IANA timezone string or 'UTC'
  * @returns {string} Formatted timestamp with timezone abbreviation
  */
-export function formatHistoryTimestamp(dateString, timezone = DEFAULT_TIMEZONE) {
+export function formatHistoryTimestamp(dateString, timezone = getProfileTimezone()) {
   if (!dateString) return '';
   try {
     const date = new Date(dateString);
     const resolvedTimezone = resolveTimezone(timezone);
 
-    // Format date and time
-    const dateOptions = {
+    const datePart = formatInstant(date, resolvedTimezone, {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
-      timeZone: resolvedTimezone,
-      calendar: getCalendarOption(),
-    };
+    });
     const timeOptions = {
       hour: 'numeric',
       minute: '2-digit',
       timeZone: resolvedTimezone,
     };
 
-    const datePart = date.toLocaleDateString(getAppLocale(), /** @type {any} */ (dateOptions));
     const timePart = date.toLocaleTimeString(getAppLocale(), /** @type {any} */ (timeOptions));
 
     // Get timezone abbreviation
@@ -367,10 +350,9 @@ export function formatRelativeCompact(date) {
   if (hours < 24) return `${hours}h ago`;
   if (days === 1) return 'Yesterday';
   if (days < 7) return `${days}d ago`;
-  return d.toLocaleDateString(getAppLocale(), {
+  return formatDateWithOptions(date, {
     month: 'short',
     day: 'numeric',
-    calendar: getCalendarOption(),
   });
 }
 
@@ -476,17 +458,16 @@ export function formatDueTooltip(dueDate) {
  * Format a date using the app locale with no special options.
  * Drop-in replacement for bare `date.toLocaleDateString()` calls in components.
  * @param {string|Date} dateString - Date string or Date object
+ * @param {string} timezone
  * @returns {string} Locale-formatted date string, or empty string if invalid
  */
-export function formatDateSimple(dateString) {
-  if (!dateString) return '';
-  try {
-    const date = dateString instanceof Date ? dateString : new Date(dateString);
-    return date.toLocaleDateString(getAppLocale(), { calendar: getCalendarOption() });
-  } catch (error) {
-    console.error('Error formatting date:', error);
-    return '';
-  }
+export function formatDateSimple(dateString, timezone = getProfileTimezone()) {
+  return formatDateWithOptions(dateString, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    timeZone: timezone,
+  });
 }
 
 /**
@@ -497,14 +478,8 @@ export function formatDateSimple(dateString) {
  * @returns {string} Locale-formatted date string, or empty string if invalid
  */
 export function formatDateWithOptions(dateString, options = {}) {
-  if (!dateString) return '';
-  try {
-    const date = dateString instanceof Date ? dateString : new Date(dateString);
-    return date.toLocaleDateString(getAppLocale(), { ...options, calendar: getCalendarOption() });
-  } catch (error) {
-    console.error('Error formatting date with options:', error);
-    return '';
-  }
+  if (isDateKey(dateString)) return formatDateOnly(dateString, options);
+  return formatInstant(dateString, options.timeZone ?? getProfileTimezone(), options);
 }
 
 /**

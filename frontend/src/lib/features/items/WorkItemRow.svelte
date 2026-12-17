@@ -2,7 +2,7 @@
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
   import ItemKey from '../../components/ItemKey.svelte';
   import ParentChip from '../../components/ParentChip.svelte';
-  import { formatDateSimple } from '../../utils/dateFormatter.js';
+  import { dateOnlyKey, formatDateSimple } from '../../utils/dateFormatter.js';
   import ItemCard from './ItemCard.svelte';
   import Lozenge from '../../components/Lozenge.svelte';
   import { getStatusCategory } from '../../utils/statusColors.js';
@@ -182,11 +182,11 @@
       {#if showDueDate && item.due_date}
         <span
           class="inline-flex flex-shrink-0 items-center gap-1 text-xs text-ds-text-subtle"
-          title={`${t('common.dueDate')}: ${formatDateSimple(item.due_date)}`}
+          title={`${t('common.dueDate')}: ${formatDateSimple(dateOnlyKey(item.due_date))}`}
           data-testid={`work-item-due-date-${item.id}`}
         >
           <CalendarDays class="h-3 w-3" aria-hidden="true" />
-          {formatDateSimple(item.due_date)}
+          {formatDateSimple(dateOnlyKey(item.due_date))}
         </span>
       {/if}
 

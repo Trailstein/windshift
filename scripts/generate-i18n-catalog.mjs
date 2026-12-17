@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, '..');
 
-const { DATE_FORMATS } = await import(
+const { CATALOG_ALIASES, DATE_FORMATS } = await import(
   new URL('../frontend/src/lib/locales/dateFormats.js', import.meta.url)
 );
 
@@ -72,6 +72,7 @@ function flatten(value, prefix, out) {
 const catalogTarget = join(repoRoot, 'internal/i18n/catalog_generated.go');
 const catalogBody = [];
 for (const locale of dateLocales) {
+  if (CATALOG_ALIASES[locale]) continue;
   const mod = await import(
     new URL(`../frontend/src/lib/locales/${locale}/email.js`, import.meta.url)
   );

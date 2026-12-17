@@ -18,7 +18,7 @@
   import Target from '@lucide/svelte/icons/target';
   import FolderKanban from '@lucide/svelte/icons/folder-kanban';
   import ItemTypeIcon from '../../components/ItemTypeIcon.svelte';
-  import { formatDate, formatDateOnly, formatDateTimeLocale } from '../../utils/dateFormatter.js';
+  import { formatDateSimple, formatDateOnly, formatDateTimeLocale } from '../../utils/dateFormatter.js';
   import { durationToString } from '../../utils/timeUtils.js';
   import {
     priorityPickerConfig as priorityConfig,
@@ -457,7 +457,7 @@
     <!-- Created Date (always read-only) -->
     <div class="flex items-center gap-1 text-sm whitespace-nowrap" style="color: var(--ds-text-subtle);">
       <Calendar class="w-4 h-4 flex-shrink-0" />
-      {formatDate(item.created_at) || '-'}
+      {formatDateSimple(item.created_at) || '-'}
     </div>
 
   {:else if column.field_identifier === 'updated_at'}

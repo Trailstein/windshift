@@ -13,7 +13,6 @@
     supportHasActivity,
     supportSlaLabel,
     supportWindowDays,
-    toISOStringDate,
   } from './supportMetricsShared.js';
 
   let { config = {}, onconfigchange = null } = $props();
@@ -114,7 +113,7 @@
 
   function exportCSV() {
     if (!doc) return;
-    downloadSupportMetricsCSV(doc, `support-overview-${toISOStringDate(new Date())}.csv`);
+    downloadSupportMetricsCSV(doc, `support-overview-${doc.to}.csv`);
   }
 </script>
 

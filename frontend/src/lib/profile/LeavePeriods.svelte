@@ -10,7 +10,7 @@
   import { confirm } from '../composables/useConfirm.js';
   import { errorToast, successToast } from '../stores/toasts.svelte.js';
   import { toHotkeyString } from '../utils/keyboardShortcuts.js';
-  import { formatCustomFieldDate } from '../utils/dateFormatter.js';
+  import { formatCustomFieldDate, profileToday } from '../utils/dateFormatter.js';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import Textarea from '../components/Textarea.svelte';
@@ -177,7 +177,7 @@
   }
 
   function statusOf(period) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = profileToday();
     if (period.end_date < today) return { color: 'gray', text: t('profile.leave.past') };
     if (period.start_date > today) return { color: 'blue', text: t('profile.leave.upcoming') };
     return { color: 'orange', text: t('profile.leave.active') };

@@ -78,7 +78,7 @@
                       {row.title}
                     </Link>
                   {:else}
-                    {formatValue(fieldValue(row, column))}
+                    {formatValue(fieldValue(row, column), column)}
                   {/if}
                 </td>
               {/each}

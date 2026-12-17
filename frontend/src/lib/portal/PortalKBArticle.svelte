@@ -5,6 +5,8 @@
   import { portal } from '../api/portal.js';
   import { navigate } from '../router.js';
   import { portalCustomizationStore as portalStore } from '../stores/portal.svelte.js';
+  import { portalAuthStore } from '../stores/portalAuth.svelte.js';
+  import { portalTimezone } from '../stores/portalPresentation.js';
   import { formatDateWithOptions } from '../utils/dateFormatter.js';
   import StateDisplay from '../components/StateDisplay.svelte';
   import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
@@ -89,7 +91,8 @@
       {#if page.updated_at}
         <p class="kb-article__updated">
           Last updated
-          {formatDateWithOptions(new Date(page.updated_at), {
+          {formatDateWithOptions(page.updated_at, {
+            timeZone: portalTimezone($portalAuthStore),
             year: 'numeric',
             month: 'long',
             day: 'numeric',

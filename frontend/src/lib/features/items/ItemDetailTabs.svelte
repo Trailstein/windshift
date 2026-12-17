@@ -22,7 +22,7 @@
   import ItemAgentRunIndicator from '../items/ItemAgentRunIndicator.svelte';
   import { agentRuns } from '../../api/agentRuns.js';
   import { confirm } from '../../composables/useConfirm.js';
-  import { dateOnlyKey, formatDateOnly, formatDueDate, getDaysOverdue, getUserTimezone } from '../../utils/dateFormatter.js';
+  import { dateOnlyKey, formatDateOnly, formatDateShort, formatDueDate, getDaysOverdue, getUserTimezone } from '../../utils/dateFormatter.js';
   import { dateKeyInZone } from '../../utils/worklogTimezone.js';
   import { serverNow } from '../../utils/serverClock.js';
   import { authStore } from '../../stores/auth.svelte.js';
@@ -363,7 +363,7 @@
   }
 
   const worklogColumns = [
-    { key: 'date', label: t('common.date'), render: (w) => dateKeyInZone(w.start_time, getUserTimezone(authStore?.currentUser)), textColor: 'var(--ds-text-subtle)' },
+    { key: 'date', label: t('common.date'), render: (w) => formatDateOnly(dateKeyInZone(w.start_time, getUserTimezone(authStore?.currentUser))), textColor: 'var(--ds-text-subtle)' },
     { key: 'description', label: t('common.description'), slot: 'description' },
     { key: 'user_name', label: t('common.user'), render: (w) => w.user_name || '—' },
     { key: 'duration_minutes', label: t('time.duration'), slot: 'duration' },
@@ -421,7 +421,7 @@
                 <span class="inline-flex items-center gap-2 text-xs font-medium text-[var(--ds-text-subtle)]"><CalendarClock class="h-4 w-4" />{t('items.dueDate')}</span>
                 {#if dueHealth.state === 'completed'}
                   <p class="mt-3 text-base font-medium leading-snug text-[var(--ds-text)]">
-                    {item.completed_at ? t('items.completedOn', { date: formatDateOnly(item.completed_at) }) : t('items.workCompleted')}
+                    {item.completed_at ? t('items.completedOn', { date: formatDateShort(item.completed_at) }) : t('items.workCompleted')}
                   </p>
                 {:else}
                   <p class="mt-3 text-base font-medium leading-snug text-[var(--ds-text)]">{item.due_date ? formatDueDate(item.due_date) : t('dueDate.noDueDate')}</p>

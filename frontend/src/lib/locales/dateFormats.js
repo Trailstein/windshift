@@ -15,9 +15,13 @@
  * frontend/scripts/check-i18n.js fails the build otherwise.
  */
 
+/** @type {Record<string, string>} */
+export const CATALOG_ALIASES = { 'en-AU': 'en' };
+
 /** @type {Record<string, { date: string, dateTime: string, time: string }>} */
 export const DATE_FORMATS = {
   en: { date: '1/2/2006', dateTime: '1/2/2006, 3:04 PM', time: '3:04 PM' },
+  'en-AU': { date: '02/01/2006', dateTime: '02/01/2006, 3:04 PM', time: '3:04 PM' },
   de: { date: '02.01.2006', dateTime: '02.01.2006, 15:04', time: '15:04' },
   es: { date: '2/1/2006', dateTime: '2/1/2006, 15:04', time: '15:04' },
   ar: { date: '2/1/2006', dateTime: '2/1/2006, 15:04', time: '15:04' },

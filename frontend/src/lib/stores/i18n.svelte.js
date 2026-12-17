@@ -1,6 +1,7 @@
 /** Reactive i18n store with lazy locales, RTL, interpolation, pluralization,
  * backend-error translation, and persisted selection. */
 
+import { CATALOG_ALIASES } from '../locales/dateFormats.js';
 import { setAppLocale } from './appLocale.svelte.js';
 import { getPluralCategory, negotiateLocale } from './i18n-utils.js';
 
@@ -10,6 +11,7 @@ const DEFAULT_LOCALE = 'en';
 // Supported locale metadata.
 export const SUPPORTED_LOCALES = [
   { code: 'en', name: 'English', direction: 'ltr' },
+  { code: 'en-AU', name: 'English (Australia)', direction: 'ltr' },
   { code: 'de', name: 'Deutsch', direction: 'ltr' },
   { code: 'es', name: 'Español', direction: 'ltr' },
   { code: 'ar', name: 'العربية', direction: 'rtl' },
@@ -141,10 +143,11 @@ async function loadTranslations(localeCode) {
     // English is the fallback for missing keys in every other locale. Start
     // both catalog imports together so a non-English cold start pays one round
     // trip instead of awaiting English before requesting the selected locale.
-    const needsFallback = localeCode !== DEFAULT_LOCALE;
+    const catalog = CATALOG_ALIASES[localeCode] ?? localeCode;
+    const needsFallback = catalog !== DEFAULT_LOCALE;
     const [, selectedModule] = await Promise.all([
       needsFallback ? loadFallbackTranslations() : Promise.resolve(),
-      import(`../locales/${localeCode}/index.js`),
+      import(`../locales/${catalog}/index.js`),
     ]);
 
     translations = selectedModule.default;

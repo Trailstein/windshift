@@ -38,7 +38,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import { getVisibleColor } from '../../utils/colorUtils.js';
-  import { formatDateWithOptions } from '../../utils/dateFormatter.js';
+  import { calendarDayKey as formatDateValue, calendarToday, formatCalendarDay } from '../../utils/dateFormatter.js';
   import { calendarDate as toCalendarDate, calendarMonthStart, calendarMonthPosition, calendarDateAtPosition, civilDays } from './roadmapCalendar.js';
   import { getAppLocale } from '../../stores/appLocale.svelte.js';
   import { resolveCalendar } from '../../stores/calendar.svelte.js';
@@ -306,9 +306,7 @@
 
   // Reference date (start of visible range)
   let referenceDate = $derived.by(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const d = new Date(today);
+    const d = calendarToday();
     if (zoom === 'quarter') {
       return monthStart(d, scrollOffset);
     }
@@ -383,9 +381,7 @@
 
   // Today column index
   let todayColumnIndex = $derived.by(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return dateToColPos(today);
+    return dateToColPos(calendarToday());
   });
 
   // Month boundary positions (for month zoom: marks the 1st of each month)
@@ -399,7 +395,7 @@
     if (d < first) d.setTime(monthStart(d, 1).getTime());
     while (d <= last) {
       const colPos = civilDays(d, referenceDate) / zoomConfig.columnDays;
-      boundaries.push({ px: (colPos + gridOffset) * colWidth, label: formatDateWithOptions(d, { month: 'short' }) });
+      boundaries.push({ px: (colPos + gridOffset) * colWidth, label: formatCalendarDay(d, { month: 'short' }) });
       d.setTime(monthStart(d, 1).getTime());
     }
     return boundaries;
@@ -409,24 +405,24 @@
   let headerLabels = $derived.by(() => {
     if (zoom === 'week') {
       return columns.map(d => ({
-        label: formatDateWithOptions(d, { day: 'numeric' }),
-        weekday: formatDateWithOptions(d, { weekday: 'short' }),
+        label: formatCalendarDay(d, { day: 'numeric' }),
+        weekday: formatCalendarDay(d, { weekday: 'short' }),
         sublabel: '',
         date: d
       }));
     }
     if (zoom === 'month') {
       return columns.map(d => ({
-        label: formatDateWithOptions(d, { day: 'numeric' }),
+        label: formatCalendarDay(d, { day: 'numeric' }),
         weekday: '',
-        sublabel: formatDateWithOptions(d, { month: 'short' }),
+        sublabel: formatCalendarDay(d, { month: 'short' }),
         date: d
       }));
     }
     return columns.map(d => ({
-      label: formatDateWithOptions(d, { month: 'short' }),
+      label: formatCalendarDay(d, { month: 'short' }),
       weekday: '',
-      sublabel: formatDateWithOptions(d, { year: 'numeric' }),
+      sublabel: formatCalendarDay(d, { year: 'numeric' }),
       date: d
     }));
   });
@@ -451,7 +447,7 @@
         const rightPx = Math.min(totalPx, (rightDays / zoomConfig.columnDays + gridOffset) * colWidth);
         if (rightPx > leftPx) {
           groups.push({
-            label: formatDateWithOptions(d, { month: 'long', year: 'numeric' }),
+            label: formatCalendarDay(d, { month: 'long', year: 'numeric' }),
             leftPx,
             widthPx: rightPx - leftPx,
           });
@@ -465,7 +461,7 @@
         const d = columns[i];
         const key = zoom === 'quarter'
           ? `Q${Math.floor((calendarDate(d).month - 1) / 3) + 1} ${calendarDate(d).year}`
-          : formatDateWithOptions(d, { month: 'long', year: 'numeric' });
+          : formatCalendarDay(d, { month: 'long', year: 'numeric' });
         if (key !== currentMonth) {
           groups.push({ label: key, leftPx: i * colWidth, widthPx: colWidth });
           currentMonth = key;
@@ -906,14 +902,6 @@
     }
   }
 
-  function formatDateValue(date) {
-    return [
-      date.getFullYear(),
-      String(date.getMonth() + 1).padStart(2, '0'),
-      String(date.getDate()).padStart(2, '0'),
-    ].join('-');
-  }
-
   function setDateUpdate(data, fieldId, date) {
     const dateStr = formatDateValue(date);
     if (fieldId?.startsWith('cf_')) {
@@ -1088,9 +1076,7 @@
       scheduleItem(item, schedulePreview?.itemId === item.id ? schedulePreview : scheduleRangeAtPointer(e));
       return;
     }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    scheduleItem(item, scheduleRange(today));
+    scheduleItem(item, scheduleRange(calendarToday()));
   }
 
   // --- Scroll sync ---
@@ -1705,8 +1691,8 @@
                             {/if}
                           {:else if schedulePreview?.itemId === item.id}
                             {@const previewColor = getVisibleColor(statuses.find(s => s.id === item.status_id)?.color || '#6b7280')}
-                            {@const previewStart = formatDateWithOptions(schedulePreview.start, { month: 'short', day: 'numeric' })}
-                            {@const previewEnd = formatDateWithOptions(schedulePreview.end, { month: 'short', day: 'numeric' })}
+                            {@const previewStart = formatCalendarDay(schedulePreview.start, { month: 'short', day: 'numeric' })}
+                            {@const previewEnd = schedulePreview.end && formatCalendarDay(schedulePreview.end, { month: 'short', day: 'numeric' })}
                             <div
                               data-testid="roadmap-schedule-preview-{item.id}"
                               data-start-date={formatDateValue(schedulePreview.start)}

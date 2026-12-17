@@ -16,7 +16,7 @@
   import CategoryModal from '../../dialogs/CategoryModal.svelte';
   import CollectionsNavigation from '../collections/CollectionsNavigation.svelte';
   import { collectionCategoriesStore } from '../../stores/collectionCategories.js';
-  import { formatDate } from '../../utils/dateFormatter.js';
+  import { formatDateSimple } from '../../utils/dateFormatter.js';
   import { toHotkeyString } from '../../utils/keyboardShortcuts.js';
   import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { authStore } from '../../stores/auth.svelte.js';
@@ -86,7 +86,7 @@
     {
       key: 'created_at',
       label: t('collections.created'),
-      render: (collection) => formatDate(collection.created_at) || '-',
+      render: (collection) => formatDateSimple(collection.created_at) || '-',
       textColor: 'var(--ds-text-subtle)',
       sortable: true
     },

@@ -1,5 +1,5 @@
 import { authStore } from '../stores/auth.svelte.js';
-import { createTemporalFormatter, getUserTimezone } from './dateFormatter.js';
+import { formatDateTimeLocale, formatInstant, getUserTimezone } from './dateFormatter.js';
 
 /**
  * Format an instant in the acting user's validated display timezone.
@@ -7,13 +7,7 @@ import { createTemporalFormatter, getUserTimezone } from './dateFormatter.js';
  * @returns {string}
  */
 export function formatAuthenticatedDateTime(value) {
-  return formatAuthenticatedInstant(value, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeLocale(value, getUserTimezone(authStore?.currentUser));
 }
 
 /**
@@ -23,6 +17,5 @@ export function formatAuthenticatedDateTime(value) {
  * @returns {string}
  */
 export function formatAuthenticatedInstant(value, options = {}) {
-  const formatter = createTemporalFormatter(getUserTimezone(authStore?.currentUser));
-  return formatter.formatInstant(value, options);
+  return formatInstant(value, getUserTimezone(authStore?.currentUser), options);
 }

@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ENGLISH_FALLBACK_KEYS } from '../src/lib/locales/adminOperationsFallback.js';
 import { mergeInto } from '../src/lib/locales/createLocale.js';
-import { DATE_FORMAT_KEYS, DATE_FORMATS } from '../src/lib/locales/dateFormats.js';
+import { CATALOG_ALIASES, DATE_FORMAT_KEYS, DATE_FORMATS } from '../src/lib/locales/dateFormats.js';
 import { findMixedKeyQuoting } from './locale-key-quoting.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -486,7 +486,8 @@ async function main() {
   let dateFormatErrors = 0;
   const knownLocaleDirs = new Set(localeDirs);
 
-  for (const locale of localeDirs) {
+  const formatLocales = [...localeDirs, ...Object.keys(CATALOG_ALIASES)];
+  for (const locale of formatLocales) {
     const entry = DATE_FORMATS[locale];
     const missingKeys = DATE_FORMAT_KEYS.filter(
       (key) => typeof entry?.[key] !== 'string' || entry[key].trim() === ''
@@ -498,7 +499,7 @@ async function main() {
   }
 
   const unknownDateFormatLocales = Object.keys(DATE_FORMATS).filter(
-    (locale) => !knownLocaleDirs.has(locale)
+    (locale) => !knownLocaleDirs.has(CATALOG_ALIASES[locale] ?? locale)
   );
   if (unknownDateFormatLocales.length > 0) {
     console.log(
@@ -509,7 +510,7 @@ async function main() {
 
   if (dateFormatErrors === 0) {
     console.log(
-      `  ✓ all ${localeDirs.length} locales define ${DATE_FORMAT_KEYS.join(', ')} formats`
+      `  ✓ all ${formatLocales.length} locales define ${DATE_FORMAT_KEYS.join(', ')} formats`
     );
   } else {
     exitCode = 1;

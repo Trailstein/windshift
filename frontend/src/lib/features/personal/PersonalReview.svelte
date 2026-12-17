@@ -23,13 +23,14 @@
   import Input from '../../components/Input.svelte';
   import { getShortcut, matchesShortcut, toHotkeyString } from '../../utils/keyboardShortcuts.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { formatDate, formatDateSimple, formatDateWithOptions } from '../../utils/dateFormatter.js';
+  import { dateOnlyKey, formatDateOnly, formatDateSimple, profileToday } from '../../utils/dateFormatter.js';
+  import { addDaysToKey, mondayKeyInZone } from '../../utils/worklogTimezone.js';
 
   // Props (Svelte 5)
   let { currentUser = null } = $props();
 
   // State (Svelte 5)
-  let currentDate = $state(formatDate(new Date()));
+  let currentDate = $state(profileToday());
   let reviewType = $state(localStorage.getItem('reviewType') || 'daily');
   let reviewContent = $state('');
   let completedItems = $state([]);
@@ -51,17 +52,13 @@
 
   // Calendar week calculation
   function getWeekDates(date) {
-    const d = new Date(date);
-    const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-    const monday = new Date(d.setDate(diff));
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
+    const monday = mondayKeyInZone('UTC', new Date(date));
+    const sunday = addDaysToKey(monday, 6);
 
     return {
-      start: formatDate(monday),
-      end: formatDate(sunday),
-      week: `Week of ${formatDateWithOptions(monday, { month: 'short', day: 'numeric' })} - ${formatDateWithOptions(sunday, { month: 'short', day: 'numeric', year: 'numeric' })}`
+      start: monday,
+      end: sunday,
+      week: `Week of ${formatDateOnly(monday, { month: 'short', day: 'numeric' })} - ${formatDateOnly(sunday, { month: 'short', day: 'numeric', year: 'numeric' })}`
     };
   }
 
@@ -96,17 +93,11 @@ ${t('personal.placeholderImprovements')}`;
 
   // Navigation functions
   function navigateDate(direction) {
-    const date = new Date(currentDate);
-    if (reviewType === 'daily') {
-      date.setDate(date.getDate() + direction);
-    } else {
-      date.setDate(date.getDate() + (direction * 7));
-    }
-    currentDate = formatDate(date);
+    currentDate = addDaysToKey(currentDate, reviewType === 'daily' ? direction : direction * 7);
   }
 
   function goToToday() {
-    currentDate = formatDate(new Date());
+    currentDate = profileToday();
   }
 
   // Load completed items for the date range. Callers pass their request
@@ -281,9 +272,8 @@ ${t('personal.placeholderImprovements')}`;
 
   // Format date for display
   function formatDisplayDate(dateStr, type) {
-    const date = new Date(dateStr);
     if (type === 'daily') {
-      return formatDateWithOptions(date, {
+      return formatDateOnly(dateStr, {
         weekday: 'long',
         year: 'numeric',
         month: 'long',
@@ -296,7 +286,7 @@ ${t('personal.placeholderImprovements')}`;
 
   // Handle history item click
   function goToHistoryDate(historyItem) {
-    currentDate = historyItem.review_date;
+    currentDate = dateOnlyKey(historyItem.review_date);
     reviewType = historyItem.review_type;
     showHistory = false;
   }
@@ -456,7 +446,7 @@ ${t('personal.placeholderImprovements')}`;
                       }}
                     >
                       <div style="color: var(--ds-text);">
-                        {formatDateSimple(historyItem.review_date)}
+                        {formatDateSimple(dateOnlyKey(historyItem.review_date))}
                       </div>
                       <div class="text-xs capitalize mt-1" style="color: var(--ds-text-subtle);">
                         {historyItem.review_type === 'daily' ? t('personal.dailyReview') : t('personal.weeklyReview')}

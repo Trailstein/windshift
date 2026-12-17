@@ -1,3 +1,5 @@
+import { formatDate } from '../../utils/dateFormatter.js';
+
 export { formatDateOnly } from '../../utils/dateFormatter.js';
 
 export const ANALYTICS_MAX_RANGE_DAYS = 366;
@@ -22,10 +24,7 @@ function dateParts(dateString) {
 }
 
 export function localDateString(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return formatDate(date);
 }
 
 export function shiftDateString(dateString, deltaDays) {

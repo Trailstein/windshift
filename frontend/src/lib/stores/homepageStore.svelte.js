@@ -16,8 +16,10 @@ import {
   getDashboardWidgetMinWidth,
 } from '../services/dashboardWidgetRegistry.js';
 import {
+  dueDayOffset,
   formatDateWithOptions,
   formatRelativeTime as formatRelativeTimeValue,
+  resolveTimezone,
 } from '../utils/dateFormatter.js';
 import { backgroundPaintStyle, gradients } from '../utils/gradients.js';
 import { createId } from '../utils/uuid.js';
@@ -510,6 +512,7 @@ class HomepageStore {
    * Calculate greeting based on time of day.
    */
   calculateGreeting(userTimezone = 'UTC') {
+    userTimezone = resolveTimezone(userTimezone);
     const now = new Date();
 
     // Get hour in user's timezone
@@ -583,14 +586,7 @@ class HomepageStore {
    * Calculate days until a target date.
    */
   calculateDaysUntil(targetDate) {
-    if (!targetDate) return null;
-
-    const now = new Date();
-    const target = new Date(targetDate);
-    const diffTime = target.getTime() - now.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-    return diffDays;
+    return dueDayOffset(targetDate);
   }
 
   // === Full Reset ===

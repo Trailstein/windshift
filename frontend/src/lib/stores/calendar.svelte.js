@@ -1,4 +1,13 @@
 import { getDayOfWeek, parseDate, startOfWeek } from '@internationalized/date';
+import { DEFAULT_TIMEZONE, resolveTimezone } from '../utils/timeUtils.js';
+
+let timezone = $state(DEFAULT_TIMEZONE);
+export function setProfileTimezone(value) {
+  timezone = resolveTimezone(value);
+}
+export function getProfileTimezone() {
+  return timezone;
+}
 
 let preference = $state('auto');
 let weekStartPreference = $state('auto');
