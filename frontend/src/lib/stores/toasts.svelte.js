@@ -24,6 +24,34 @@ export const toasts = {
   },
 };
 
+const runtimeErrorNames = new Set([
+  'TypeError',
+  'ReferenceError',
+  'RangeError',
+  'SyntaxError',
+  'URIError',
+  'EvalError',
+]);
+
+const propertyAccessFailure = /\bCannot (?:read|set) properties of (?:undefined|null)\b/;
+
+function isRuntimeError(error) {
+  if (runtimeErrorNames.has(error?.name)) return true;
+  const message = typeof error === 'string' ? error : error?.message;
+  if (typeof message !== 'string') return false;
+  return propertyAccessFailure.test(message) || runtimeErrorNames.has(message.split(':', 1)[0]);
+}
+
+/**
+ * Preserve actionable server messages while keeping JavaScript diagnostics out of the UI.
+ * @param {unknown} error
+ * @param {string} fallback
+ */
+export function userErrorMessage(error, fallback) {
+  const message = typeof error === 'string' ? error : /** @type {any} */ (error)?.message;
+  return typeof message === 'string' && message && !isRuntimeError(error) ? message : fallback;
+}
+
 /**
  * Add a new toast to the stack
  * @param {Object} options - Toast options
@@ -43,7 +71,10 @@ export function addToast(options) {
   const id = toastId++;
   const toast = {
     id,
-    message: options.message || '',
+    message:
+      options.variant === 'error' && isRuntimeError(options.message)
+        ? t('errors.INTERNAL_ERROR')
+        : options.message || '',
     title: options.title || '',
     variant: options.variant || 'default',
     duration: options.duration ?? 5000,
@@ -115,7 +146,11 @@ export function surfaceError(error, options = {}) {
   if (isCancellation(error)) return;
   console.error(context ? `[${context}]` : '[windshift]', error);
   if (silent) return;
-  const text = message ?? (typeof error === 'string' ? error : translateError(error));
+  let text = message;
+  if (text == null) {
+    if (isRuntimeError(error)) text = t('errors.INTERNAL_ERROR');
+    else text = typeof error === 'string' ? error : translateError(error);
+  }
   if (level === 'warning') warningToast(text, title);
   else errorToast(text, title);
 }

@@ -5,8 +5,8 @@
 
 // Detect the current platform
 function getPlatform() {
-  const platform = navigator.platform.toLowerCase();
-  const userAgent = navigator.userAgent.toLowerCase();
+  const platform = globalThis.navigator?.platform?.toLowerCase() ?? '';
+  const userAgent = globalThis.navigator?.userAgent?.toLowerCase() ?? '';
 
   if (platform.includes('mac') || userAgent.includes('mac')) {
     return 'mac';
@@ -293,6 +293,10 @@ function getPlatformModifierSymbol() {
   return currentPlatform === 'mac' ? '⌘' : 'Ctrl';
 }
 
+function hasKey(value) {
+  return typeof value?.key === 'string' && value.key.length > 0;
+}
+
 /**
  * Check if a keyboard event matches a shortcut configuration
  * @param {KeyboardEvent} event - The keyboard event
@@ -300,7 +304,7 @@ function getPlatformModifierSymbol() {
  * @returns {boolean} True if event matches shortcut
  */
 export function matchesShortcut(event, shortcut) {
-  if (!shortcut || typeof event.key !== 'string') return false;
+  if (!hasKey(event) || !hasKey(shortcut)) return false;
 
   // Check the key
   if (event.key.toLowerCase() !== shortcut.key.toLowerCase()) {
@@ -330,7 +334,7 @@ export function matchesShortcut(event, shortcut) {
  * @returns {string} Human-readable shortcut string
  */
 export function getDisplayString(shortcut) {
-  if (!shortcut) return '';
+  if (!hasKey(shortcut)) return '';
 
   const parts = [];
 
@@ -429,7 +433,7 @@ export function canUseDoubleSpaceShortcut(event) {
  */
 export function toHotkeyString(context, action) {
   const shortcut = getShortcut(context, action);
-  if (!shortcut) return '';
+  if (!hasKey(shortcut)) return '';
 
   const parts = [];
 

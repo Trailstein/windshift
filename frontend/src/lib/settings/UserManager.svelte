@@ -24,7 +24,7 @@
 	import ModalHeader from '../dialogs/ModalHeader.svelte';
 	import DialogFooter from '../dialogs/DialogFooter.svelte';
 	import SearchInput from '../components/SearchInput.svelte';
-	import { errorToast } from '../stores/toasts.svelte.js';
+	import { errorToast, surfaceError, userErrorMessage } from '../stores/toasts.svelte.js';
 	import AlertBox from '../components/AlertBox.svelte';
 	import Lozenge from '../components/Lozenge.svelte';
 	import Label from '../components/Label.svelte';
@@ -106,16 +106,21 @@
 			users = await getAdminUsers();
 			error = '';
 		} catch (err) {
-			error = err.message || t('users.failedToLoad');
+			error = userErrorMessage(err, t('users.failedToLoad'));
 		} finally {
 			loading = false;
 		}
 	}
 
+	function reportUserError(err, fallback) {
+		error = userErrorMessage(err, fallback);
+		surfaceError(err, { context: 'UserManager', message: error });
+	}
+
 	async function saveUser() {
 		// Service users (agents) authenticate via API token only, so a password is
 		// never required for them; only interactive users need one at creation.
-		if (!editingUser && !isInviteMode && !formData.is_agent && !formData.password.trim()) {
+		if (!editingUser && !isInviteMode && !formData.is_agent && !formData.password?.trim()) {
 			errorToast(t('auth.passwordRequired'));
 			return;
 		}
@@ -136,9 +141,7 @@
 			}
 			await loadUsers();
 		} catch (err) {
-			const errorMsg = err.message || t('users.failedToSave');
-			error = errorMsg;
-			errorToast(errorMsg);
+			reportUserError(err, t('users.failedToSave'));
 		}
 	}
 
@@ -154,9 +157,7 @@
 			await deleteUserApi(userId);
 			await loadUsers();
 		} catch (err) {
-			const errorMsg = err.message || t('users.failedToDelete');
-			error = errorMsg;
-			errorToast(errorMsg);
+			reportUserError(err, t('users.failedToDelete'));
 		}
 	}
 
@@ -172,9 +173,7 @@
 			await activateUserApi(userId);
 			await loadUsers();
 		} catch (err) {
-			const errorMsg = err.message || t('users.failedToActivate');
-			error = errorMsg;
-			errorToast(errorMsg);
+			reportUserError(err, t('users.failedToActivate'));
 		}
 	}
 
@@ -190,9 +189,7 @@
 			await deactivateUserApi(userId);
 			await loadUsers();
 		} catch (err) {
-			const errorMsg = err.message || t('users.failedToDeactivate');
-			error = errorMsg;
-			errorToast(errorMsg);
+			reportUserError(err, t('users.failedToDeactivate'));
 		}
 	}
 
@@ -223,9 +220,7 @@
 			showPasswordResultModal = true;
 			await loadUsers();
 		} catch (err) {
-			const errorMsg = err.message || t('users.failedToResetPassword');
-			error = errorMsg;
-			errorToast(errorMsg);
+			reportUserError(err, t('users.failedToResetPassword'));
 		}
 	}
 
@@ -411,7 +406,7 @@
 			}
 		} catch (err) {
 			if (request === existingTokensRequest) {
-				existingTokensError = err?.message || t('errors.failedToLoad');
+				existingTokensError = userErrorMessage(err, t('errors.failedToLoad'));
 			}
 		} finally {
 			if (request === existingTokensRequest) {
@@ -433,7 +428,7 @@
 			await revokeApiToken(token.id);
 			existingTokens = existingTokens.filter(existing => existing.id !== token.id);
 		} catch (err) {
-			errorToast(err?.message || 'Failed to revoke token');
+			errorToast(userErrorMessage(err, 'Failed to revoke token'));
 		} finally {
 			revokingTokenId = null;
 		}
@@ -472,7 +467,7 @@
 			const result = await createApiToken(payload);
 			mintedToken = result?.token || result?.api_token?.token || '';
 		} catch (err) {
-			mintedTokenError = err?.message || 'Failed to create token';
+			mintedTokenError = userErrorMessage(err, 'Failed to create token');
 		} finally {
 			creatingToken = false;
 		}

@@ -73,6 +73,7 @@
     // Group extensions by their group property
     const extensionsByGroup = {};
     adminTabExtensions.forEach(ext => {
+      if (!ext?.id || typeof ext.label !== 'string' || !ext.label) return;
       const groupName = ext.group || 'Plugins';
       if (!extensionsByGroup[groupName]) {
         extensionsByGroup[groupName] = [];
@@ -81,7 +82,7 @@
         id: ext.id,
         label: ext.label,
         icon: resolvePluginIcon(ext.icon, IconFileText),
-        description: ext.description,
+        description: typeof ext.description === 'string' ? ext.description : '',
         isPlugin: true,
         pluginData: ext
       });
