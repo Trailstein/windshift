@@ -1,4 +1,8 @@
-import { filterRowHasOperand, isNullOperator } from '../features/shared/filterOperators.js';
+import {
+  filterRowHasOperand,
+  isMultiValueOperator,
+  isNullOperator,
+} from '../features/shared/filterOperators.js';
 import { completionFieldLabel } from './qlFieldLabel.js';
 
 function normalize(value) {
@@ -21,6 +25,7 @@ function matchesField(field, identifier) {
 export function qlFilterType(field) {
   const source = field?.value_help?.source;
   if (source === 'users' || source === 'teams') return 'user';
+  if (source === 'parents') return 'reference';
   if (source) return 'enum';
   if (field?.value_type === 'string') return 'text';
   return field?.value_type || field?.field_type || 'text';
@@ -151,6 +156,20 @@ export function filterRowsPending(rows) {
   return (rows || []).some((row) => row?.validationState === FILTER_ROW_STATE.PENDING);
 }
 
+function savedReferenceIDs(field, row) {
+  if (!['parents', 'teams'].includes(field.completion?.value_help?.source)) return null;
+  if (!valueSerializedUnquoted(row.field)) return null;
+  const values = isMultiValueOperator(row.operator)
+    ? row.values?.length
+      ? row.values
+      : String(row.value ?? '')
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean)
+    : [row.value];
+  return values.length && values.every((value) => /^\d+$/.test(String(value))) ? values : null;
+}
+
 // Refresh one saved filter row without rewriting it. A field that no longer
 // exists or an operator the current field no longer supports leaves the row
 // visibly invalid; callers must require an explicit replacement instead of
@@ -178,15 +197,18 @@ export function resolveQlFilterRow(catalog, row) {
   // a pending (catalog unavailable) pass, which rewrites invalidReason. Null
   // checks have no operand, so their predicate is unchanged by a value-type
   // shift.
+  const savedIDs = savedReferenceIDs(field, row);
   const needsValueRepair =
     !isNullOperator(row.operator) &&
     (row.needsValueRepair === true ||
       row.invalidReason === 'value_type_changed' ||
       (row.field != null &&
+        !savedIDs &&
         valueSerializedUnquoted(row.field) !== valueSerializedUnquoted(field) &&
         filterRowHasOperand(row)));
   return validateFilterRow({
     ...row,
+    ...(savedIDs && isMultiValueOperator(row.operator) ? { values: savedIDs, value: '' } : {}),
     field,
     fieldStale: false,
     fieldUnavailable: false,
@@ -423,13 +445,15 @@ export function getQlCompletionContext(query, cursor, catalog) {
     }
   }
 
-  return valueContext(
+  const context = valueContext(
     String(query ?? ''),
     cursor,
     field,
     afterOperator,
     operatorStart + operator.length
   );
+  if (context.kind === 'value') context.operator = operator.operator;
+  return context;
 }
 
 function score(candidate, fragment) {
@@ -470,11 +494,20 @@ export function buildQlSuggestions(context, catalog, values = []) {
   }
 
   if (context.kind === 'value') {
+    const userPattern = context.operator === '~' && context.field?.value_help?.source === 'users';
     return values
       .filter(
-        (value) => matches(value.label, context.fragment) || matches(value.value, context.fragment)
+        (value) =>
+          matches(value.label, context.fragment) ||
+          matches(value.value, context.fragment) ||
+          matches(value.description, context.fragment)
       )
-      .map((value) => ({ kind: 'value', value: value.value, label: value.label }));
+      .map((value) => ({
+        kind: 'value',
+        value: userPattern ? value.description || value.label : value.value,
+        label: value.label,
+        description: value.description,
+      }));
   }
 
   return (catalog?.logical_operators || []).map((operator) => ({
@@ -498,7 +531,10 @@ export function applyQlSuggestion(query, context, suggestion) {
   ) {
     insertion += ' ';
   } else if (suggestion.kind === 'value') {
-    insertion = formatQlValue(suggestion.value, context.field?.value_type);
+    insertion = formatQlValue(
+      suggestion.value,
+      context.operator === '~' ? 'string' : context.field?.value_type
+    );
   }
 
   const nextQuery = `${query.slice(0, context.start)}${insertion}${query.slice(context.end)}`;
@@ -510,7 +546,9 @@ export function completionValues(rows, valueHelp) {
     .map((row) => {
       const value = row?.value ?? row?.[valueHelp.value_field];
       const label = row?.label;
-      return value == null ? null : { value, label: String(label ?? value) };
+      return value == null
+        ? null
+        : { value, label: String(label ?? value), description: row.description };
     })
     .filter(Boolean);
 }

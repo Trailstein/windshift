@@ -129156,6 +129156,8 @@
                 "status_categories",
                 "priorities",
                 "users",
+                "teams",
+                "parents",
                 "milestones",
                 "iterations",
                 "projects",

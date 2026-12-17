@@ -147,9 +147,11 @@
       if (token !== valueLoadToken) return;
 
       if (completion?.value_help) {
-        serverValueHelp = completion.value_help;
+        serverValueHelp = completion.value_help.source === 'teams'
+          ? { ...completion.value_help, value_field: 'id' }
+          : completion.value_help;
         hasValuePicker = true;
-        const rows = await queryLanguage.getValues(completion.value_help, query);
+        const rows = await queryLanguage.getValues(serverValueHelp, query);
         if (token !== valueLoadToken) return;
         valueOptions = (rows || []).map((row) => ({ value: row.value, label: row.label, description: row.description }));
       } else if (completion?.values?.length) {
@@ -337,6 +339,7 @@
             id={testIdPrefix ? `${testIdPrefix}-value-search` : undefined}
             inputTestid={testIdPrefix ? `${testIdPrefix}-value-search` : undefined}
             value={selectedPickerValues}
+            resolveMissingLabel={(value) => String(value)}
             items={valueOptions}
             loading={loadingOptions}
             multiple={true}
@@ -382,6 +385,7 @@
           id={testIdPrefix ? `${testIdPrefix}-value-search` : undefined}
           inputTestid={testIdPrefix ? `${testIdPrefix}-value-search` : undefined}
           value={selectedPickerValue}
+          resolveMissingLabel={(value) => String(value)}
           items={valueOptions}
           loading={loadingOptions}
           placeholder="Search values..."

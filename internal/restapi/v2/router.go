@@ -1326,7 +1326,7 @@ func applyParameterCorrections(route *Route) {
 		upsertParameter(route, booleanQuery("include_fields", "Includes each screen's configured field layout in the response.", false))
 	case "GET /query-language/values":
 		source := enumQuery("source", "Completion value catalog to search.",
-			"workspaces", "statuses", "status_categories", "priorities", "users", "milestones", "iterations", "projects", "item_types", "labels")
+			"workspaces", "statuses", "status_categories", "priorities", "users", "teams", "parents", "milestones", "iterations", "projects", "item_types", "labels")
 		source.Required = true
 		upsertParameter(route, source)
 		valueField := enumQuery("value_field", "Resource field returned as the query-language value.", "id", "name", "key")

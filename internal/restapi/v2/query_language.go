@@ -52,10 +52,6 @@ type qlCompletionValueHelp struct {
 	ValueField string                    `json:"value_field"`
 }
 
-type qlCompletionValueReader interface {
-	Load(context.Context, int, cql.CompletionValueSource, string) ([]qlCompletionValueDTO, error)
-}
-
 type queryLanguageValueLoader struct {
 	configuration configurationReader
 	statuses      statusReader
@@ -63,6 +59,7 @@ type queryLanguageValueLoader struct {
 	catalog       catalogReader
 	planning      planningApplication
 	timeProjects  timeProjectApplication
+	items         *services.ItemApplicationService
 }
 
 func queryLanguageCompletionCatalog(reader configurationReader) readOperation[qlCompletionCatalogDTO] {
@@ -92,7 +89,7 @@ func queryLanguageCompletionCatalog(reader configurationReader) readOperation[ql
 	}
 }
 
-func queryLanguageCompletionValues(reader qlCompletionValueReader, localizer objectLocalizer) readOperation[[]qlCompletionValueDTO] {
+func queryLanguageCompletionValues(reader queryLanguageValueLoader, localizer objectLocalizer) readOperation[[]qlCompletionValueDTO] {
 	return func(r *http.Request) ([]qlCompletionValueDTO, error) {
 		user, err := principal(r)
 		if err != nil {
@@ -108,6 +105,13 @@ func queryLanguageCompletionValues(reader qlCompletionValueReader, localizer obj
 			return nil, err
 		}
 
+		query := strings.TrimSpace(r.URL.Query().Get("q"))
+		if source == cql.CompletionValuesParents && valueField == "key" {
+			if len(query) > 500 {
+				return nil, invalidQuery("q")
+			}
+			return reader.parentValues(r.Context(), user.ID, query, limit)
+		}
 		values, err := reader.Load(r.Context(), user.ID, source, valueField)
 		if errors.Is(err, errUnsupportedQLCompletionValueSource) {
 			return nil, newError(http.StatusBadRequest, "invalid_request", err.Error())
@@ -118,8 +122,25 @@ func queryLanguageCompletionValues(reader qlCompletionValueReader, localizer obj
 		if err := localizeQLCompletionValues(r, localizer, source, values); err != nil {
 			return nil, err
 		}
-		return filterQLCompletionValues(values, r.URL.Query().Get("q"), limit), nil
+		return filterQLCompletionValues(values, query, limit), nil
 	}
+}
+
+func (l queryLanguageValueLoader) parentValues(ctx context.Context, userID int, query string, limit int) ([]qlCompletionValueDTO, error) {
+	result, err := l.items.List(ctx, services.ItemListRequest{
+		UserID: userID, SortBy: "updated_at", OmitDescriptions: true,
+		Filters:    services.ItemFilters{SearchQuery: query},
+		Pagination: services.PaginationParams{Limit: limit},
+	})
+	if err != nil {
+		return nil, itemError(err)
+	}
+	values := make([]qlCompletionValueDTO, 0, len(result.Items))
+	for _, item := range result.Items {
+		key := fmt.Sprintf("%s-%d", item.WorkspaceKey, item.WorkspaceItemNumber)
+		values = append(values, qlCompletionValueDTO{Value: key, Label: key + " · " + item.Title})
+	}
+	return values, nil
 }
 
 func (l queryLanguageValueLoader) Load(ctx context.Context, userID int, source cql.CompletionValueSource, valueField string) ([]qlCompletionValueDTO, error) {
@@ -511,7 +532,7 @@ func completionValueHelp(source cql.CompletionValueSource, valueType, valueField
 		return &qlCompletionValueHelp{Source: source, ValueField: valueField}
 	case cql.CompletionValuesUsers:
 		return &qlCompletionValueHelp{Source: source, ValueField: "id"}
-	case cql.CompletionValuesTeams:
+	case cql.CompletionValuesTeams, cql.CompletionValuesParents:
 		return &qlCompletionValueHelp{Source: source, ValueField: valueField}
 	case cql.CompletionValuesMilestones:
 		return &qlCompletionValueHelp{Source: source, ValueField: valueField}

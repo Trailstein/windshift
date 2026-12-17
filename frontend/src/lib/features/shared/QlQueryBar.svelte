@@ -263,7 +263,7 @@
               <span>{suggestion.label || suggestion.value}</span>
               {#if suggestion.label && suggestion.label !== String(suggestion.value)}
                 <span class="truncate text-xs" style="color: var(--ds-text-subtle);">
-                  {suggestion.value}
+                  {suggestion.description || suggestion.value}
                 </span>
               {/if}
             </button>

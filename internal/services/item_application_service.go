@@ -278,8 +278,9 @@ func (s *ItemApplicationService) authorizedItemList(request ItemListRequest) (Li
 	if err != nil {
 		return ListWithQLParams{}, err
 	}
+	parentWorkspaceIDs := workspaceIDs
 	if len(request.WorkspaceIDs) > 0 {
-		workspaceIDs = slices.DeleteFunc(workspaceIDs, func(id int) bool {
+		workspaceIDs = slices.DeleteFunc(slices.Clone(workspaceIDs), func(id int) bool {
 			return !slices.Contains(request.WorkspaceIDs, id)
 		})
 	}
@@ -295,7 +296,7 @@ func (s *ItemApplicationService) authorizedItemList(request ItemListRequest) (Li
 	return ListWithQLParams{
 		WorkspaceID: request.WorkspaceID, CollectionID: request.CollectionID,
 		QLQuery: request.QL, SubQLQuery: request.SubQL,
-		WorkspaceIDs: workspaceIDs, UserID: request.UserID,
+		WorkspaceIDs: workspaceIDs, ParentWorkspaceIDs: parentWorkspaceIDs, UserID: request.UserID,
 		Filters: request.Filters, Pagination: request.Pagination,
 		SortBy: request.SortBy, SortAsc: request.SortAsc,
 		OmitDescriptions: request.OmitDescriptions,

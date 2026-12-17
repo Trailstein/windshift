@@ -341,7 +341,7 @@ func (s *ItemApplicationService) fillQueueCounts(ctx context.Context, userID int
 
 	queries := make([]repository.QueueCountQuery, 0, len(views))
 	for i := range views {
-		resolved, err := s.crud.resolveItemListQLContext(ctx, "", collectionID, views[i].QL, userID)
+		resolved, err := s.crud.resolveItemListQLContext(ctx, "", collectionID, views[i].QL, userID, workspaceIDs)
 		if err != nil {
 			// Only a predicate the QL layer rejects is repairable. Storage or
 			// context failures are real errors, not a reason to tell the user
@@ -469,7 +469,7 @@ func (s *ItemApplicationService) validateQueueInput(ctx context.Context, userID 
 	if ql == "" {
 		return "", "", nil, queueValidation("ql_query is required")
 	}
-	if _, qlErr := s.crud.resolveItemListQLContext(ctx, ql, 0, "", userID); qlErr != nil {
+	if _, qlErr := s.crud.resolveItemListQLContext(ctx, ql, 0, "", userID, nil); qlErr != nil {
 		return "", "", nil, queueValidation("ql_query is invalid: " + qlErr.Error())
 	}
 	filterState = input.FilterState

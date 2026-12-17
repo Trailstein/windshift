@@ -48,7 +48,7 @@ func (s *ItemApplicationService) OverviewCharts(ctx context.Context, q OverviewC
 		if err := s.authorizeQueueRead(q.UserID, QueueScope{WorkspaceID: q.WorkspaceID, CollectionID: q.CollectionID}); err != nil {
 			return nil, err
 		}
-		resolved, err = s.crud.resolveItemListQLContext(ctx, collection.QLQuery, 0, "", q.UserID)
+		resolved, err = s.crud.resolveItemListQLContext(ctx, collection.QLQuery, 0, "", q.UserID, []int{q.WorkspaceID})
 		if err != nil {
 			return nil, err
 		}

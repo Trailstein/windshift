@@ -100,7 +100,7 @@ func (s *ItemApplicationService) resolveSupportScope(ctx context.Context, q Supp
 		if err := s.authorizeQueueRead(q.UserID, QueueScope{WorkspaceID: *collection.WorkspaceID, CollectionID: q.CollectionID}); err != nil {
 			return nil, nil, repository.ErrNotFound
 		}
-		resolved, err := s.crud.resolveItemListQLContext(ctx, collection.QLQuery, 0, "", q.UserID)
+		resolved, err := s.crud.resolveItemListQLContext(ctx, collection.QLQuery, 0, "", q.UserID, []int{*collection.WorkspaceID})
 		if err != nil {
 			return nil, nil, err
 		}

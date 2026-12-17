@@ -57,8 +57,9 @@ export function buildAssetQlCatalog({
           aliases: [name.replace('_', ''), name.replace('_at', '')],
         })
       ),
-      field('creator', 'number', equality, {
+      field('creator', 'number', text, {
         aliases: ['creatorid', 'creator_id', 'createdby', 'created_by'],
+        value_help: { source: 'users', value_field: 'id' },
       }),
       field('creator_name', 'string', equality, { aliases: ['creatorname'] }),
       ...['id', 'status_id', 'type_id', 'category_id', 'set_id'].map((name) =>
@@ -67,6 +68,14 @@ export function buildAssetQlCatalog({
       field('set'),
       ...customFields.map((custom) => {
         const type = custom.field_type;
+        const name = custom.field_name || custom.name;
+        if (type === 'user') {
+          return field(`cfid_${custom.custom_field_id ?? custom.id}`, 'number', text, {
+            label: name,
+            aliases: [`cf_${name}`, `custom.${name}`],
+            value_help: { source: 'users', value_field: 'id' },
+          });
+        }
         const boolean = isBooleanCustomFieldType(type);
         const valueType = boolean
           ? 'boolean'
@@ -82,7 +91,6 @@ export function buildAssetQlCatalog({
             : ['text', 'textarea', 'richtext'].includes(type)
               ? text
               : equality;
-        const name = custom.field_name || custom.name;
         return field(`cfid_${custom.custom_field_id ?? custom.id}`, valueType, operators, {
           label: name,
           aliases: [`cf_${name}`, `custom.${name}`],

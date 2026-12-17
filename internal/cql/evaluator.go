@@ -59,6 +59,14 @@ func (e *Evaluator) EvaluateToSQL(cqlQuery string) (string, []any, error) { //no
 	return evaluateQL(cqlQuery, e.sqlGenerator)
 }
 
+// WithParentWorkspaceScope permits parent lookups across the caller's visible
+// workspaces. Without a scope only the item's own workspace can be searched.
+func (e *Evaluator) WithParentWorkspaceScope(workspaceIDs []int) *Evaluator {
+	local := *e.sqlGenerator
+	local.itemWorkspaceScope = append([]int{}, workspaceIDs...)
+	return &Evaluator{sqlGenerator: &local}
+}
+
 // AssetEvaluator evaluates QL queries for assets
 type AssetEvaluator struct {
 	sqlGenerator *SQLGenerator

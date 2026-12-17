@@ -644,54 +644,6 @@ func (g *SQLGenerator) isFieldReferenceNode(node *ASTNode) bool {
 	return ok
 }
 
-// isUserNameNode returns true for the value shapes a user field resolves by
-// name: a quoted string or a bare identifier.
-func isUserNameNode(node *ASTNode) bool {
-	if node == nil {
-		return false
-	}
-	return node.Type == NodeIdentifier || (node.Type == NodeLiteral && node.DataType == STRING)
-}
-
-// generateUserComparison resolves string/identifier user values on =, !=, and ~
-// against users (username, email, full name) and — for equality — group names,
-// keeping numeric ID and function comparisons on the direct integer path.
-func (g *SQLGenerator) generateUserComparison(node *ASTNode) (sql string, args []any, err error) {
-	leftSQL, leftArgs, err := g.generateNode(node.Left)
-	if err != nil {
-		return "", nil, err
-	}
-	value := node.Right.Value
-
-	switch node.Operator {
-	case "=", "!=", "<>":
-		groupSubquery := "SELECT gm.user_id FROM group_members gm JOIN groups g ON gm.group_id = g.id WHERE LOWER(g.name) = LOWER(?)"
-		userSubquery := "SELECT u.id FROM users u WHERE LOWER(u.username) = LOWER(?) OR LOWER(u.email) = LOWER(?) OR LOWER(TRIM(u.first_name || ' ' || u.last_name)) = LOWER(?)"
-		subquery := groupSubquery + " UNION " + userSubquery
-
-		args = make([]any, 0, 2*len(leftArgs)+4)
-		args = append(args, leftArgs...)
-		args = append(args, leftArgs...)
-		args = append(args, value, value, value, value)
-		if node.Operator == "=" {
-			return fmt.Sprintf("(%s IS NOT NULL AND %s IN (%s))", leftSQL, leftSQL, subquery), args, nil
-		}
-		return fmt.Sprintf("(%s IS NOT NULL AND %s NOT IN (%s))", leftSQL, leftSQL, subquery), args, nil
-
-	case "~":
-		escaped := escapeLikePattern(value)
-		subquery := `SELECT u.id FROM users u WHERE LOWER(u.username) LIKE '%' || LOWER(?) || '%' ESCAPE '\' OR LOWER(u.email) LIKE '%' || LOWER(?) || '%' ESCAPE '\' OR LOWER(TRIM(u.first_name || ' ' || u.last_name)) LIKE '%' || LOWER(?) || '%' ESCAPE '\'`
-		args = make([]any, 0, 2*len(leftArgs)+3)
-		args = append(args, leftArgs...)
-		args = append(args, leftArgs...)
-		args = append(args, escaped, escaped, escaped)
-		return fmt.Sprintf("(%s IS NOT NULL AND %s IN (%s))", leftSQL, leftSQL, subquery), args, nil
-
-	default:
-		return "", nil, fmt.Errorf("operator %q is not supported for user name comparisons", node.Operator)
-	}
-}
-
 // generateLabelComparison matches global labels attached through item_labels.
 func (g *SQLGenerator) generateLabelComparison(node *ASTNode) (sql string, args []any, err error) {
 	prefix := g.aliasPrefix
@@ -979,14 +931,8 @@ func (g *SQLGenerator) generateComparison(node *ASTNode) (sql string, args []any
 		}
 	}
 
-	// User fields with string/identifier values resolve against users and groups
-	// instead of comparing an integer FK column against text. A bare identifier
-	// that names another field stays a column reference (assignee = reporter);
-	// quote it to select the literal username.
-	if node.Left.Type == NodeIdentifier && isUserField(g.entityType, node.Left.Value) && isUserNameNode(node.Right) {
-		if node.Right.Type != NodeIdentifier || !g.isFieldReferenceNode(node.Right) {
-			return g.generateUserComparison(node)
-		}
+	if ref, ok := g.resolveReference(node.Left, semantics); ok {
+		return g.matchReference(ref, node.Operator, []*ASTNode{node.Right})
 	}
 
 	// Non-scalar custom fields need storage-shape-specific SQL.
@@ -1024,28 +970,8 @@ func (g *SQLGenerator) generateComparison(node *ASTNode) (sql string, args []any
 	leftOnlyArgs := append([]any(nil), leftArgs...)
 	leftArgs = append(leftArgs, rightArgs...)
 
-	// Name values compare against the corresponding reference name field.
-	isReferenceFieldComparison := false
-	if node.Left.Type == NodeIdentifier &&
-		(node.Right.Type == NodeLiteral && node.Right.DataType == STRING ||
-			node.Right.Type == NodeIdentifier && semantics.bareIdentifierValue) {
-		if nameField := semantics.referenceNameField; nameField != "" {
-			// Replace the ID field with the name field for name comparisons.
-			leftSQL = nameField
-			isReferenceFieldComparison = true
-			// The name field substitution drops the original left expression,
-			// so the left-only arg list (which described the JSON extract) is
-			// no longer relevant for this branch.
-			leftOnlyArgs = nil
-		}
-	}
-
-	isCustomFieldComparison := false
-	if !isReferenceFieldComparison && node.Left.Type == NodeIdentifier {
-		isCustomFieldComparison = g.isCustomFieldIdentifier(node.Left.Value)
-	}
-	caseInsensitive := semantics.caseInsensitive &&
-		(semantics.referenceNameField == "" || isReferenceFieldComparison)
+	isCustomFieldComparison := node.Left.Type == NodeIdentifier && g.isCustomFieldIdentifier(node.Left.Value)
+	caseInsensitive := semantics.caseInsensitive
 
 	// Match Postgres date expression indexes; SQLite's string cast below matches
 	// its equivalent index shape.
@@ -1099,19 +1025,11 @@ func (g *SQLGenerator) generateComparison(node *ASTNode) (sql string, args []any
 			// Make status, priority, type, category comparisons case-insensitive
 			return fmt.Sprintf("LOWER(%s) = LOWER(%s)", leftSQL, rightSQL), leftArgs, nil
 		}
-		if isReferenceFieldComparison {
-			// For reference field comparisons, add NULL check to exclude items without the field
-			return fmt.Sprintf("(%s IS NOT NULL AND %s = %s)", leftSQL, leftSQL, rightSQL), leftArgs, nil
-		}
 		return fmt.Sprintf("%s = %s", leftSQL, rightSQL), leftArgs, nil
 	case "!=", "<>":
 		if caseInsensitive {
 			// Make status, priority, type, category comparisons case-insensitive
 			return fmt.Sprintf("LOWER(%s) != LOWER(%s)", leftSQL, rightSQL), leftArgs, nil
-		}
-		if isReferenceFieldComparison {
-			// For reference field comparisons, add NULL check to exclude items without the field
-			return fmt.Sprintf("(%s IS NOT NULL AND %s != %s)", leftSQL, leftSQL, rightSQL), leftArgs, nil
 		}
 		// Standard SQL NULL semantics: NULL != X is NULL (filtered out), so
 		// items without the custom field set don't match `cf_x != y`.
@@ -1153,10 +1071,6 @@ func (g *SQLGenerator) generateComparison(node *ASTNode) (sql string, args []any
 		copy(escapedArgs, leftArgs[:len(leftArgs)-1])
 		escapedArgs = append(escapedArgs, escapeLikePattern(leftArgs[len(leftArgs)-1]))
 
-		if isReferenceFieldComparison {
-			// For reference field comparisons, add NULL check to exclude items without the field
-			return fmt.Sprintf("(%s IS NOT NULL AND %s LIKE %s ESCAPE '\\')", leftSQL, leftSQL, "'%' || ? || '%'"), escapedArgs, nil
-		}
 		return fmt.Sprintf("%s LIKE %s ESCAPE '\\'", leftSQL, "'%' || ? || '%'"), escapedArgs, nil
 	default:
 		return "", nil, fmt.Errorf("unsupported comparison operator: %s", node.Operator)
@@ -1201,6 +1115,13 @@ func (g *SQLGenerator) generateInExpression(node *ASTNode) (sql string, args []a
 		}
 	}
 
+	if ref, ok := g.resolveReference(node.Field, semantics); ok {
+		if node.Values == nil || node.Values.Type != NodeList {
+			return "", nil, errors.New("IN expression requires a list of values")
+		}
+		return g.matchReference(ref, node.Operator, node.Values.Arguments)
+	}
+
 	// Per-kind dispatch for non-scalar custom fields. Same rationale as in
 	// generateComparison: multiselect/reference/linking need shape-aware SQL.
 	if node.Field.Type == NodeIdentifier {
@@ -1225,99 +1146,6 @@ func (g *SQLGenerator) generateInExpression(node *ASTNode) (sql string, args []a
 		return "", nil, errors.New("IN expression requires a list of values")
 	}
 
-	// Smart reference field handling: use the name field when any value is a name.
-	hasReferenceNameValue := false
-	for _, valueNode := range node.Values.Arguments {
-		if valueNode.DataType == STRING || (valueNode.DataType == IDENTIFIER && semantics.referenceNameField != "") {
-			hasReferenceNameValue = true
-			break
-		}
-	}
-
-	// If we have name values and this is a reference field, use the name field.
-	isReferenceFieldIn := false
-	if node.Field.Type == NodeIdentifier && hasReferenceNameValue {
-		if nameField := semantics.referenceNameField; nameField != "" {
-			// Replace the ID field with the name field for name comparisons.
-			fieldSQL = nameField
-			isReferenceFieldIn = true
-		}
-	}
-
-	// User field IN with string/identifier values: resolve group names and user
-	// usernames, emails, and full names to user IDs via subquery.
-	isUserFieldIn := false
-	if node.Field.Type == NodeIdentifier && isUserField(g.entityType, node.Field.Value) {
-		for _, valueNode := range node.Values.Arguments {
-			if valueNode.DataType == STRING || valueNode.DataType == IDENTIFIER {
-				isUserFieldIn = true
-				break
-			}
-		}
-	}
-
-	if isUserFieldIn {
-		// Partition the list: numeric literals compare to the FK directly, while
-		// strings and bare identifiers resolve through the name lookup. A mixed
-		// list must match either, so the clauses combine with OR (AND when
-		// negated).
-		var directValues []any
-		var nameValues []any
-		for _, valueNode := range node.Values.Arguments {
-			if valueNode.DataType == NUMBER {
-				directValues = append(directValues, g.convertLiteral(valueNode))
-			} else {
-				nameValues = append(nameValues, g.convertLiteral(valueNode))
-			}
-		}
-
-		negated := strings.EqualFold(node.Operator, "NOT IN")
-		comparison := "IN"
-		if negated {
-			comparison = "NOT IN"
-		}
-
-		clauses := make([]string, 0, 2)
-		args = append(args, fieldArgs...) // fieldSQL in the IS NOT NULL guard
-		if len(directValues) > 0 {
-			placeholders := make([]string, len(directValues))
-			for i := range placeholders {
-				placeholders[i] = "?"
-			}
-			args = append(args, fieldArgs...)
-			args = append(args, directValues...)
-			clauses = append(clauses, fmt.Sprintf("%s %s (%s)", fieldSQL, comparison, strings.Join(placeholders, ", ")))
-		}
-		if len(nameValues) > 0 {
-			placeholders := make([]string, len(nameValues))
-			for i := range placeholders {
-				placeholders[i] = "LOWER(?)"
-			}
-			placeholderList := strings.Join(placeholders, ", ")
-			args = append(args, fieldArgs...)
-			// Group name, username, email, and full name each repeat the values.
-			for i := 0; i < 4; i++ {
-				args = append(args, nameValues...)
-			}
-			groupSubquery := fmt.Sprintf(
-				"SELECT gm.user_id FROM group_members gm JOIN groups g ON gm.group_id = g.id WHERE LOWER(g.name) IN (%s)",
-				placeholderList,
-			)
-			userSubquery := fmt.Sprintf(
-				"SELECT u.id FROM users u WHERE LOWER(u.username) IN (%s) OR LOWER(u.email) IN (%s) OR LOWER(TRIM(u.first_name || ' ' || u.last_name)) IN (%s)",
-				placeholderList, placeholderList, placeholderList,
-			)
-			subquery := groupSubquery + " UNION " + userSubquery
-			clauses = append(clauses, fmt.Sprintf("%s %s (%s)", fieldSQL, comparison, subquery))
-		}
-
-		joiner := " OR "
-		if negated {
-			joiner = " AND "
-		}
-		return fmt.Sprintf("(%s IS NOT NULL AND (%s))", fieldSQL, strings.Join(clauses, joiner)), args, nil
-	}
-
 	// Custom field NUMERIC cast for IN expressions with number values.
 	// Both PostgreSQL ->> and SQLite ->> return TEXT, so CAST for numeric comparisons.
 	if node.Field.Type == NodeIdentifier && g.isCustomFieldIdentifier(node.Field.Value) {
@@ -1329,8 +1157,7 @@ func (g *SQLGenerator) generateInExpression(node *ASTNode) (sql string, args []a
 	var placeholders []string
 	args = append(args, fieldArgs...)
 
-	caseInsensitive := semantics.caseInsensitive &&
-		(semantics.referenceNameField == "" || isReferenceFieldIn)
+	caseInsensitive := semantics.caseInsensitive
 	for _, valueNode := range node.Values.Arguments {
 		if caseInsensitive {
 			placeholders = append(placeholders, "LOWER(?)")
@@ -1348,14 +1175,6 @@ func (g *SQLGenerator) generateInExpression(node *ASTNode) (sql string, args []a
 			return fmt.Sprintf("LOWER(%s) NOT IN (%s)", fieldSQL, placeholderList), args, nil
 		}
 		return fmt.Sprintf("LOWER(%s) IN (%s)", fieldSQL, placeholderList), args, nil
-	}
-
-	if isReferenceFieldIn {
-		// For reference field IN comparisons, add NULL check to exclude items without the field
-		if strings.EqualFold(node.Operator, "NOT IN") {
-			return fmt.Sprintf("(%s IS NOT NULL AND %s NOT IN (%s))", fieldSQL, fieldSQL, placeholderList), args, nil
-		}
-		return fmt.Sprintf("(%s IS NOT NULL AND %s IN (%s))", fieldSQL, fieldSQL, placeholderList), args, nil
 	}
 
 	if strings.EqualFold(node.Operator, "NOT IN") {

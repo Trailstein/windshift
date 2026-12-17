@@ -16,6 +16,7 @@ const (
 	CompletionValuesPriorities       CompletionValueSource = "priorities"
 	CompletionValuesUsers            CompletionValueSource = "users"
 	CompletionValuesTeams            CompletionValueSource = "teams"
+	CompletionValuesParents          CompletionValueSource = "parents"
 	CompletionValuesMilestones       CompletionValueSource = "milestones"
 	CompletionValuesIterations       CompletionValueSource = "iterations"
 	CompletionValuesProjects         CompletionValueSource = "projects"
@@ -63,7 +64,7 @@ var (
 		{Name: "startDate", Aliases: []string{"start_date", "start-date"}, ValueType: "date", Operators: orderedOperators},
 		{Name: "endDate", Aliases: []string{"end_date", "end-date"}, ValueType: "date", Operators: orderedOperators},
 		{Name: "assignee", Aliases: []string{"assigneeId", "assignee_id"}, ValueType: "number", ValueSource: CompletionValuesUsers, Operators: textOperators},
-		{Name: "team", Aliases: []string{"teamId", "team_id"}, ValueType: "number", ValueSource: CompletionValuesTeams, Operators: equalityOperators},
+		{Name: "team", Aliases: []string{"teamId", "team_id"}, ValueType: "string", ValueSource: CompletionValuesTeams, Operators: equalityOperators},
 		{Name: "creator", Aliases: []string{"creatorId", "creator_id"}, ValueType: "number", ValueSource: CompletionValuesUsers, Operators: textOperators},
 		{Name: "reporter", Aliases: []string{"reporterId", "reporter_id"}, ValueType: "number", ValueSource: CompletionValuesUsers, Operators: textOperators},
 		{Name: "milestone", ValueType: "string", ValueSource: CompletionValuesMilestones, Operators: textOperators},
@@ -87,7 +88,7 @@ var (
 		{Name: "requestTypeName", ValueType: "string", Operators: equalityOperators},
 		{Name: "customerOrganisation", Aliases: []string{"customer_organization", "organisation", "organization"}, ValueType: "string", Operators: equalityOperators},
 		{Name: "customerOrganisationId", Aliases: []string{"customer_organization_id"}, ValueType: "number", Operators: equalityOperators},
-		{Name: "parent", Aliases: []string{"parentId", "parent_id"}, ValueType: "number", Operators: equalityOperators},
+		{Name: "parent", Aliases: []string{"parentId", "parent_id"}, ValueType: "string", ValueSource: CompletionValuesParents, ValueField: "key", Operators: equalityOperators},
 		{Name: "isTask", Aliases: []string{"is_task"}, ValueType: "boolean", Operators: booleanOperators},
 		{Name: "slaBreached", Aliases: []string{"sla_breached"}, ValueType: "boolean", Operators: booleanOperators},
 		{Name: "slaPaused", Aliases: []string{"sla_paused"}, ValueType: "boolean", Operators: booleanOperators},
@@ -137,6 +138,8 @@ func CustomFieldCompletion(fieldType string) (valueType string, operators []stri
 	switch fieldType {
 	case "number":
 		return "number", slices.Clone(orderedOperators)
+	case "user":
+		return "number", slices.Clone(textOperators)
 	case "multi_milestone":
 		return "number", slices.Clone(equalityOperators)
 	case "checkbox", "boolean":

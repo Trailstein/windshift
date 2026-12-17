@@ -53,6 +53,7 @@ func registerCatalogRoutes(builder *routeBuilder, deps Deps) {
 		catalog:       deps.Catalog,
 		planning:      deps.Planning,
 		timeProjects:  deps.TimeProjects,
+		items:         deps.ItemApplication,
 	}, deps.ObjectTranslations))
 	builder.Read("/statuses", AuthAuthenticated, []string{"statuses:read"}, listStatuses(deps.Statuses, deps.ObjectTranslations))
 	builder.JSON(http.MethodPost, "/statuses", http.StatusCreated, false, AuthAuthenticated, []string{"statuses:write"}, createStatus(deps.CatalogMutations))

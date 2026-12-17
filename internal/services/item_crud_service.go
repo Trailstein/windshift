@@ -567,7 +567,7 @@ func (s *ItemCRUDService) resolveCollectionQLContext(ctx context.Context, qlQuer
 	return "", true, collectionWorkspaceID, collectionSort, nil
 }
 
-func (s *ItemCRUDService) evaluateQLContext(requestCtx context.Context, qlQuery string, functionCtx cql.FunctionContext) (qlSQL string, qlArgs []any, err error) {
+func (s *ItemCRUDService) evaluateQLContext(requestCtx context.Context, qlQuery string, functionCtx cql.FunctionContext, workspaceIDs []int) (qlSQL string, qlArgs []any, err error) {
 	if qlQuery == "" {
 		return "", nil, nil
 	}
@@ -580,7 +580,7 @@ func (s *ItemCRUDService) evaluateQLContext(requestCtx context.Context, qlQuery 
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to build custom field map: %w", err)
 	}
-	evaluator := cql.NewEvaluator(workspaceMap, customFieldMap, s.db.GetDriverName())
+	evaluator := cql.NewEvaluator(workspaceMap, customFieldMap, s.db.GetDriverName()).WithParentWorkspaceScope(workspaceIDs)
 	qlSQL, qlArgs, err = evaluator.EvaluateToSQL(qlQuery)
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %v", ErrQLQuery, err)
@@ -596,7 +596,7 @@ type resolvedItemListQL struct {
 	defaultSort           itemorder.Sort
 }
 
-func (s *ItemCRUDService) resolveItemListQLContext(ctx context.Context, qlQuery string, collectionID int, subQL string, userID int) (resolvedItemListQL, error) {
+func (s *ItemCRUDService) resolveItemListQLContext(ctx context.Context, qlQuery string, collectionID int, subQL string, userID int, workspaceIDs []int) (resolvedItemListQL, error) {
 	qlQuery, collectionResolved, collectionWorkspaceID, defaultSort, err := s.resolveCollectionQLContext(ctx, qlQuery, collectionID)
 	if err != nil {
 		return resolvedItemListQL{}, err
@@ -608,7 +608,7 @@ func (s *ItemCRUDService) resolveItemListQLContext(ctx context.Context, qlQuery 
 			qlQuery = "(" + qlQuery + ") AND (" + subQL + ")"
 		}
 	}
-	qlSQL, qlArgs, err := s.evaluateQLContext(ctx, qlQuery, cql.UserContext(userID))
+	qlSQL, qlArgs, err := s.evaluateQLContext(ctx, qlQuery, cql.UserContext(userID), workspaceIDs)
 	if err != nil {
 		return resolvedItemListQL{}, err
 	}
@@ -654,7 +654,7 @@ func (s *ItemCRUDService) GetBacklogItemsContext(ctx context.Context, params Bac
 		SearchQuery: params.SearchQuery,
 	}
 
-	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID)
+	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID, params.WorkspaceIDs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -685,16 +685,17 @@ func (s *ItemCRUDService) GetBacklogItemsContext(ctx context.Context, params Bac
 
 // ListWithQLParams contains parameters for listing items with QL support
 type ListWithQLParams struct {
-	WorkspaceID  int    // Single workspace filter (0 = all accessible)
-	CollectionID int    // Collection to resolve QL from (0 = none)
-	QLQuery      string // Direct QL query (overrides collection)
-	SubQLQuery   string // Sub-filter QL query (ANDed with base QL)
-	WorkspaceIDs []int  // Accessible workspace IDs for security filtering
-	UserID       int    // Authenticated user ID for currentUser() resolution
-	Filters      ItemFilters
-	Pagination   PaginationParams
-	SortBy       string
-	SortAsc      bool
+	WorkspaceID        int    // Single workspace filter (0 = all accessible)
+	CollectionID       int    // Collection to resolve QL from (0 = none)
+	QLQuery            string // Direct QL query (overrides collection)
+	SubQLQuery         string // Sub-filter QL query (ANDed with base QL)
+	WorkspaceIDs       []int  // Accessible workspace IDs for security filtering
+	ParentWorkspaceIDs []int
+	UserID             int // Authenticated user ID for currentUser() resolution
+	Filters            ItemFilters
+	Pagination         PaginationParams
+	SortBy             string
+	SortAsc            bool
 	// SortTerms is an explicit multi-key request sort. When empty, a resolved
 	// collection's saved default applies before the native rank order.
 	SortTerms        itemorder.Sort
@@ -730,7 +731,11 @@ func (s *ItemCRUDService) ListWithQLPageContext(ctx context.Context, params List
 func (s *ItemCRUDService) resolveListParams(ctx context.Context, params ListWithQLParams) (ItemListParams, error) {
 	filters := params.Filters
 
-	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID)
+	parentIDs := params.ParentWorkspaceIDs
+	if parentIDs == nil {
+		parentIDs = params.WorkspaceIDs
+	}
+	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID, parentIDs)
 	if err != nil {
 		return ItemListParams{}, err
 	}
@@ -778,7 +783,7 @@ func (s *ItemCRUDService) ListIDsWithQLPageContext(ctx context.Context, params L
 	}
 
 	qlQuery := strings.TrimSpace(params.QLQuery)
-	qlSQL, qlArgs, err := s.evaluateQLContext(ctx, qlQuery, cql.UserContext(params.UserID))
+	qlSQL, qlArgs, err := s.evaluateQLContext(ctx, qlQuery, cql.UserContext(params.UserID), params.WorkspaceIDs)
 	if err != nil {
 		return repository.ItemIDPage{}, err
 	}
@@ -813,7 +818,7 @@ func (s *ItemCRUDService) ListDistinctWorkspaceIDsWithQLContext(
 		return []int{}, nil
 	}
 
-	qlSQL, qlArgs, err := s.evaluateQLContext(ctx, strings.TrimSpace(qlQuery), cql.UserContext(userID))
+	qlSQL, qlArgs, err := s.evaluateQLContext(ctx, strings.TrimSpace(qlQuery), cql.UserContext(userID), workspaceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -847,7 +852,7 @@ func (s *ItemCRUDService) HierarchyDescendantsContext(ctx context.Context, param
 	if len(params.WorkspaceIDs) == 0 || len(params.RootIDs) == 0 {
 		return []repository.HierarchyRootGroup{}, nil
 	}
-	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID)
+	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID, params.WorkspaceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -876,7 +881,7 @@ func (s *ItemCRUDService) LevelCountsContext(ctx context.Context, params ListWit
 	if len(params.WorkspaceIDs) == 0 {
 		return []repository.HierarchyLevelCount{}, nil
 	}
-	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID)
+	resolvedQL, err := s.resolveItemListQLContext(ctx, params.QLQuery, params.CollectionID, params.SubQLQuery, params.UserID, params.WorkspaceIDs)
 	if err != nil {
 		return nil, err
 	}

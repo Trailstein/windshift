@@ -1132,6 +1132,17 @@ export class QLBuilder {
     )
       return false;
 
+    if (customFieldsById.get(lowerField)?.type === 'user' && node.operator !== '~') {
+      const operands = isIn ? node.values.values : [node.right];
+      const changesMeaning = operands.some(
+        (operand) =>
+          operand?.type === NodeType.IDENTIFIER ||
+          (operand?.dataType === TokenType.STRING &&
+            QLBuilder.formatValue(operand.value, 'user') === operand.value)
+      );
+      if (changesMeaning) return false;
+    }
+
     if (isIn) {
       const valueNodes = node.values?.values || [];
       const values = valueNodes.map(QLBuilder._builderNodeValue).filter((value) => value !== null);
