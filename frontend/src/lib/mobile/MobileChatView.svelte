@@ -7,6 +7,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import { chatStore, preprocessItemKeys } from '../stores/chatStore.svelte.js';
   import { buildChatContext } from '../features/chat/chatContext.js';
+  import RecoveredDraft from '../features/chat/RecoveredDraft.svelte';
   import { currentRoute, navigate } from '../router.js';
   import { itemModalStore } from '../stores/itemModalStore.svelte.js';
   import LazyMilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
@@ -125,6 +126,7 @@
   {/if}
 </div>
 
+<RecoveredDraft />
 <form class="composer" onsubmit={(e) => { e.preventDefault(); send(); }}>
   <Textarea
     bind:value={() => chatStore.draft, chatStore.setDraft}

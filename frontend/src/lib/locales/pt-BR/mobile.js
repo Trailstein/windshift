@@ -42,6 +42,7 @@ export default {
       title: 'Assistente',
       newChat: 'Nova conversa',
       draftSaveFailed: 'Não foi possível salvar o rascunho.',
+      recoveredDraft: 'Uma nova conversa foi iniciada em outro lugar. Aqui está seu rascunho anterior.',
       intro: 'Pergunte sobre seu trabalho',
       help: 'O assistente pode pesquisar itens, resumir e ajudar você a planejar.',
       review: 'Esta resposta pode precisar de revisão.',

@@ -1,4 +1,5 @@
 <script>
+  import WorkspaceRecordLink from './WorkspaceRecordLink.svelte';
   import Calendar from '@lucide/svelte/icons/calendar';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
   import Flag from '@lucide/svelte/icons/flag';
@@ -84,7 +85,7 @@
       const normalizedMilestones = milestonesArr
         .filter(m => !excludedStatuses.includes(m.status?.toLowerCase()) && isWithinWindow(m.target_date, now, cutoff))
         .map(m => ({
-          id: `milestone-${m.id}`,
+          id: m.id,
           title: m.name,
           deadline: m.target_date,
           type: 'milestone',
@@ -96,7 +97,7 @@
       const normalizedIterations = iterationsArr
         .filter(it => !excludedStatuses.includes(it.status?.toLowerCase()) && isWithinWindow(it.end_date, now, cutoff))
         .map(it => ({
-          id: `iteration-${it.id}`,
+          id: it.id,
           title: it.name,
           deadline: it.end_date,
           type: 'iteration',
@@ -172,7 +173,7 @@
     {#snippet children()}
       <div class="space-y-1">
         {#each upcomingEntries as entry}
-          <div
+          <WorkspaceRecordLink type={entry.type} id={entry.id} {workspaceId}
             class="flex items-center justify-between gap-4 rounded border border-[var(--ds-border,#e5e7eb)] bg-[var(--ds-surface-raised,#fff)] px-4 py-3 shadow-sm transition-shadow hover:shadow-md"
           >
             <div class="flex items-center gap-3 flex-1 min-w-0">
@@ -196,7 +197,7 @@
               </div>
             </div>
             <DueMark dueDate={entry.deadline} />
-          </div>
+          </WorkspaceRecordLink>
         {/each}
       </div>
     {/snippet}

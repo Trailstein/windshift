@@ -692,7 +692,7 @@
                         <CreatedChartWidget chartData={createdLast7DaysData} />
                       {/if}
                     {:else if widget.type === 'milestone-progress'}
-                      <MilestoneProgressWidget {milestones} />
+                      <MilestoneProgressWidget {milestones} {workspaceId} />
                     {:else if widget.type === 'story-points-by-assignee'}
                       <StoryPointsWidget {workspaceId} />
                     {:else if widget.type === 'support-metrics'}

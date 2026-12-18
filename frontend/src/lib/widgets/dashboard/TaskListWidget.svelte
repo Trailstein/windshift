@@ -2,6 +2,7 @@
   import CheckSquare from '@lucide/svelte/icons/square-check';
   import PenLine from '@lucide/svelte/icons/pen-line';
   import { authStore } from '../../stores/auth.svelte.js';
+  import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { items } from '../../api/items.js';
   import DashboardTaskList from './DashboardTaskList.svelte';
@@ -44,6 +45,10 @@
       tasks = [];
     }
   });
+
+  $effect(() => onWorkItemRefresh(() => {
+    if (currentUserId) void load();
+  }));
 
   async function load() {
     const v = ++version;

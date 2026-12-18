@@ -1,4 +1,5 @@
 <script>
+  import WorkspaceRecordLink from './WorkspaceRecordLink.svelte';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { iterations as iterationsApi } from '../api/planning.js';
@@ -154,8 +155,8 @@
           {@const percent = getPercentComplete(iteration.progress)}
           {@const counts = getItemCounts(iteration.progress)}
           {@const active = isActiveIteration(iteration)}
-          <div
-            class="rounded border px-4 py-3"
+          <WorkspaceRecordLink type="iteration" id={iteration.id} {workspaceId}
+            class="block rounded border px-4 py-3 transition-shadow hover:shadow-md"
             style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);"
           >
             <div class="flex items-center justify-between gap-2 mb-1">
@@ -214,7 +215,7 @@
                 {/if}
               </div>
             {/if}
-          </div>
+          </WorkspaceRecordLink>
         {/each}
       </div>
     {/snippet}

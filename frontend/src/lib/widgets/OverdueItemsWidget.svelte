@@ -1,4 +1,5 @@
 <script>
+  import WorkspaceRecordLink from './WorkspaceRecordLink.svelte';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { items as itemsApi } from '../api/items.js';
@@ -135,14 +136,14 @@
       <div class="space-y-1">
         {#each overdueItems as item}
           {@const overdueDays = getDaysOverdue(item.due_date)}
-          <div
+          <WorkspaceRecordLink type="item" id={item.id} {workspaceId}
             class="flex items-center justify-between gap-4 rounded border border-[var(--ds-border,#e5e7eb)] bg-[var(--ds-surface-raised,#fff)] px-4 py-3 shadow-sm transition-shadow hover:shadow-md"
           >
             <div class="flex items-center gap-3 flex-1 min-w-0">
               <div class="min-w-0">
                 <p class="text-sm truncate" dir="auto" style="color: var(--ds-text);">{item.title}</p>
                 <div class="flex flex-wrap items-center gap-3 text-xs mt-1" style="color: var(--ds-text-subtle);">
-                  <ItemKey itemKey={getItemKey(item)} />
+                  <ItemKey itemKey={getItemKey(item)} clickable={false} />
                   <span style="color: var(--ds-text-danger);">{formatDueDate(item.due_date)}</span>
                 </div>
               </div>
@@ -150,7 +151,7 @@
             {#if overdueDays > 0}
               <span class="text-xs font-medium whitespace-nowrap" style="color: var(--ds-text-danger);">{t('widgets.overdueItems.daysOverdue', { days: overdueDays })}</span>
             {/if}
-          </div>
+          </WorkspaceRecordLink>
         {/each}
       </div>
     {/snippet}

@@ -43,7 +43,7 @@ const (
 	AuthPendingPasskeyVerification = "passkey_verification"
 
 	pendingEnrollmentDuration   = 30 * time.Minute
-	pendingVerificationDuration = 5 * time.Minute
+	PendingVerificationDuration = 5 * time.Minute
 )
 
 func hashSessionToken(token string) string {
@@ -334,7 +334,7 @@ func (sm *SessionManager) SetAuthPending(sessionID int, pendingType string) erro
 	}
 	duration := pendingEnrollmentDuration
 	if pendingType == AuthPendingPasskeyVerification {
-		duration = pendingVerificationDuration
+		duration = PendingVerificationDuration
 	}
 	query := `UPDATE user_sessions SET enrollment_required = true, auth_pending_type = ?, expires_at = ? WHERE id = ?`
 	_, err := sm.db.ExecWrite(query, pendingType, time.Now().Add(duration), sessionID)

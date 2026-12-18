@@ -42,6 +42,7 @@ export default {
       title: 'Assistant',
       newChat: 'New chat',
       draftSaveFailed: 'Couldn’t save the draft.',
+      recoveredDraft: 'A new chat started elsewhere. Here’s your previous draft.',
       intro: 'Ask about your work',
       help: 'The assistant can search items, summarize, and help you plan.',
       review: 'This answer may need review.',

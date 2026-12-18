@@ -42,6 +42,7 @@ export default {
       title: 'Asystent',
       newChat: 'Nowy czat',
       draftSaveFailed: 'Nie udało się zapisać szkicu.',
+      recoveredDraft: 'W innym miejscu rozpoczęto nowy czat. Oto poprzedni szkic.',
       intro: 'Zapytaj o swoją pracę',
       help: 'Asystent potrafi wyszukiwać elementy, streszczać i pomagać w planowaniu.',
       review: 'Ta odpowiedź może wymagać sprawdzenia.',

@@ -28,6 +28,7 @@ let generalSessionId = 0;
 let draft = $state('');
 let savedDraft = '';
 let draftError = $state(false);
+let recoveredDraft = $state('');
 let draftTimer;
 let draftSave = null;
 
@@ -43,6 +44,9 @@ function applyGeneralSession(session, storedMessages, savedBeforeLoad = savedDra
   if (!sameSession) itemKeyMap = {};
 
   if (generalSessionId !== session.id) {
+    if (generalSessionId && !switchingConversation && draft && draft !== session.draft) {
+      recoveredDraft = draft;
+    }
     clearTimeout(draftTimer);
     draftSave = null;
     generalSessionId = session.id;
@@ -493,6 +497,7 @@ const unsubscribeAuth = authStore.subscribe(({ user, session, isAuthenticated })
   draftSave = null;
   historyPromise = null;
   generalSessionId = 0;
+  recoveredDraft = '';
   draft = savedDraft = '';
   draftError = false;
   messages = [];
@@ -562,6 +567,12 @@ export const chatStore = {
   },
   get draftError() {
     return draftError;
+  },
+  get recoveredDraft() {
+    return recoveredDraft;
+  },
+  dismissRecoveredDraft() {
+    recoveredDraft = '';
   },
   get ready() {
     return historyLoaded && !loading && !switchingConversation && !historyPromise;

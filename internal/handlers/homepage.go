@@ -214,13 +214,11 @@ func (h *HomepageHandler) GetHomepage(w http.ResponseWriter, r *http.Request) {
 	// Load all feed items through the same workspace-scoped list query used by
 	// the item collection surface. Revoked and deleted items are absent from the
 	// result map, so every feed below inherits the same visibility contract.
-	var authorizedItems []models.Item
 	if len(allItemActivities) > 0 {
-		itemDetails, items, err := h.getItemActivitiesBatch(r.Context(), allItemActivities, accessibleWorkspaceIDs)
+		itemDetails, err := h.getItemActivitiesBatch(r.Context(), allItemActivities, accessibleWorkspaceIDs)
 		if err != nil {
 			slog.Warn("error batch loading items", slog.String("component", "homepage"), slog.Any("error", err))
 		} else {
-			authorizedItems = items
 			// Distribute items to appropriate lists with correct timestamps
 			if viewedItems, ok := userActivity.ItemActivities[services.ActivityView]; ok {
 				for _, activity := range viewedItems {
@@ -272,10 +270,9 @@ func (h *HomepageHandler) GetHomepage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Load upcoming milestones based on user's recent activity - now uses batch approach
-	milestoneIDs := getUpcomingMilestones(authorizedItems, 3)
-	if len(milestoneIDs) > 0 {
-		milestoneStats, err := h.getMilestoneStatsBatch(milestoneIDs, accessibleWorkspaceIDs)
+	if h.planningService != nil {
+		_, location := services.ResolveTimezoneOrUTC(user.Timezone)
+		milestoneStats, err := h.upcomingMilestoneProgress(accessibleWorkspaceIDs, time.Now().In(location))
 		if err != nil {
 			slog.Warn("error loading milestone stats", slog.String("component", "homepage"), slog.Any("error", err))
 		} else {
@@ -339,12 +336,12 @@ func (h *HomepageHandler) getWorkspaceActivitiesBatch(visits []services.Workspac
 }
 
 // getItemActivitiesBatch loads item details through the canonical item list.
-func (h *HomepageHandler) getItemActivitiesBatch(ctx context.Context, activities map[int]services.ItemActivity, workspaceIDs []int) (map[int]ItemActivity, []models.Item, error) {
+func (h *HomepageHandler) getItemActivitiesBatch(ctx context.Context, activities map[int]services.ItemActivity, workspaceIDs []int) (map[int]ItemActivity, error) {
 	if len(activities) == 0 {
-		return map[int]ItemActivity{}, []models.Item{}, nil
+		return map[int]ItemActivity{}, nil
 	}
 	if h.itemCRUD == nil {
-		return nil, nil, fmt.Errorf("item query service not available")
+		return nil, fmt.Errorf("item query service not available")
 	}
 
 	// Build item ID list
@@ -355,7 +352,7 @@ func (h *HomepageHandler) getItemActivitiesBatch(ctx context.Context, activities
 
 	items, err := h.itemCRUD.ListByIDsContext(ctx, itemIDs, workspaceIDs)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	result := make(map[int]ItemActivity, len(items))
@@ -403,7 +400,7 @@ func (h *HomepageHandler) getItemActivitiesBatch(ctx context.Context, activities
 		result[itemActivity.ItemID] = itemActivity
 	}
 
-	return result, items, nil
+	return result, nil
 }
 
 func optionalString(value string) *string {
@@ -413,39 +410,10 @@ func optionalString(value string) *string {
 	return &value
 }
 
-// getUpcomingMilestones returns the most common milestones attached to the
-// authorized feed items, ordered deterministically.
-func getUpcomingMilestones(items []models.Item, limit int) []int {
-	if len(items) == 0 || limit <= 0 {
-		return []int{}
-	}
-
-	frequencies := make(map[int]int)
-	for _, item := range items {
-		for _, milestone := range item.Milestones {
-			frequencies[milestone.ID]++
-		}
-	}
-	ids := make([]int, 0, len(frequencies))
-	for id := range frequencies {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		if frequencies[ids[i]] == frequencies[ids[j]] {
-			return ids[i] < ids[j]
-		}
-		return frequencies[ids[i]] > frequencies[ids[j]]
-	})
-	if len(ids) > limit {
-		ids = ids[:limit]
-	}
-	return ids
-}
-
-// getMilestoneStatsBatch reuses the workspace-scoped planning progress query.
-func (h *HomepageHandler) getMilestoneStatsBatch(milestoneIDs, workspaceIDs []int) ([]MilestoneProgress, error) {
-	if h.planningService == nil {
-		return nil, fmt.Errorf("planning service not available")
+func (h *HomepageHandler) upcomingMilestoneProgress(workspaceIDs []int, today time.Time) ([]MilestoneProgress, error) {
+	milestoneIDs, err := h.planningService.UpcomingMilestoneIDs(workspaceIDs, today, 3)
+	if err != nil {
+		return nil, err
 	}
 
 	results := make([]MilestoneProgress, 0, len(milestoneIDs))

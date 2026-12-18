@@ -1,4 +1,5 @@
 <script>
+  import WorkspaceRecordLink from './WorkspaceRecordLink.svelte';
   import Flag from '@lucide/svelte/icons/flag';
   import EmptyState from '../components/EmptyState.svelte';
   import PieChartSegments from '../components/PieChartSegments.svelte';
@@ -7,7 +8,7 @@
   import { buildPieSegments } from '../utils/pieChart.js';
   import { objectDisplayName } from '../utils/systemLabels.js';
 
-  let { milestones = [] } = $props();
+  let { milestones = [], workspaceId = null } = $props();
 
   const radius = 48;
   const fallbackColors = ['#2563eb', '#0ea5e9', '#10b981', '#f97316', '#ec4899', '#8b5cf6', '#facc15', '#14b8a6'];
@@ -54,7 +55,8 @@
         {@const breakdown = normalizeBreakdown(milestone.status_breakdown)}
         {@const segments = buildSegments(breakdown, milestone.total_items)}
 
-        <div class="flex min-w-0 flex-col rounded-lg border border-ds-border bg-ds-surface p-4">
+        <WorkspaceRecordLink type="milestone" id={milestone.milestone_id} {workspaceId}
+          class="flex min-w-0 flex-col rounded-lg border border-ds-border bg-ds-surface p-4 transition-shadow hover:shadow-md">
           <div class="mb-3 flex items-start justify-between gap-3">
             <div class="flex min-w-0 items-center gap-2">
               <div
@@ -115,7 +117,7 @@
               {/if}
             </ul>
           </div>
-        </div>
+        </WorkspaceRecordLink>
       {/each}
     </div>
   {:else}

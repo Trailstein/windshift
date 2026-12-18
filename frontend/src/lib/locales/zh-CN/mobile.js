@@ -42,6 +42,7 @@ export default {
       title: '助手',
       newChat: '新对话',
       draftSaveFailed: '无法保存草稿。',
+      recoveredDraft: '已在其他位置开始新聊天。这是你之前的草稿。',
       intro: '问问你的工作',
       help: '助手可以搜索工作项、总结内容并帮你规划。',
       review: '此回答可能需要复核。',

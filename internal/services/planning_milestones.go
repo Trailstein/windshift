@@ -310,6 +310,28 @@ func (s *PlanningService) ListMilestones(params MilestoneListParams) ([]Mileston
 	return milestones, total, nil
 }
 
+// UpcomingMilestoneIDs selects the nearest deadlines in the reader's planning scope.
+func (s *PlanningService) UpcomingMilestoneIDs(workspaceIDs []int, today time.Time, limit int) ([]int, error) {
+	list := newPlanningListQuery("SELECT m.id FROM milestones m WHERE m.status IN ('planning', 'in-progress')", "")
+	list.addWorkspaceScope("m.workspace_id", "m.is_global", nil, workspaceIDs, true)
+	list.addFilter("m.target_date >= ?", today.Format(time.DateOnly))
+	query, args := list.paginated(" ORDER BY m.target_date, m.id", limit, 0)
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list upcoming milestones: %w", err)
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // GetMilestone retrieves a milestone by ID.
 func (s *PlanningService) GetMilestone(id int) (*MilestoneResult, error) {
 	row := s.db.QueryRow(milestoneSelectQuery+"\nWHERE m.id = ?", id)

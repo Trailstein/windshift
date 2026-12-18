@@ -42,6 +42,7 @@ export default {
       title: 'Assistente',
       newChat: 'Nuova chat',
       draftSaveFailed: 'Impossibile salvare la bozza.',
+      recoveredDraft: 'È stata avviata una nuova chat altrove. Ecco la tua bozza precedente.',
       intro: 'Chiedi del tuo lavoro',
       help: 'L’assistente può cercare elementi, riassumere e aiutarti a pianificare.',
       review: 'Questa risposta potrebbe richiedere una verifica.',

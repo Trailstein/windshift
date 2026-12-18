@@ -1,6 +1,7 @@
 <script>
   import ListChecks from '@lucide/svelte/icons/list-checks';
   import { authStore } from '../../stores/auth.svelte.js';
+  import { onWorkItemRefresh } from '../../stores/workItemRefresh.js';
   import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { items } from '../../api/items.js';
@@ -44,6 +45,10 @@
       tasks = [];
     }
   });
+
+  $effect(() => onWorkItemRefresh(() => {
+    if (currentUserId && personalWorkspaceId) void load(personalWorkspaceId);
+  }));
 
   async function load(workspaceId) {
     const v = ++version;

@@ -1595,14 +1595,9 @@ class CollectionStore {
    */
   moveBacklogItemToBoundary(item, boundary) {
     if (!item?.id) return;
-    const move = (list) => {
-      const others = list.filter((existing) => existing.id !== item.id);
-      return boundary === 'start' ? [item, ...others] : [...others, item];
-    };
-    this.backlogItems = move(this.backlogItems);
-    if (this.searchItems.some((existing) => existing.id === item.id)) {
-      this.searchItems = move(this.searchItems);
-    }
+    const others = this.backlogItems.filter((existing) => existing.id !== item.id);
+    this.backlogItems = boundary === 'start' ? [item, ...others] : [...others, item];
+    if (this.#searchQuery) return this.runSearch(this.#searchQuery);
   }
 
   /**

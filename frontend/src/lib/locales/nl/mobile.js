@@ -42,6 +42,7 @@ export default {
       title: 'Assistent',
       newChat: 'Nieuwe chat',
       draftSaveFailed: 'Het concept kon niet worden opgeslagen.',
+      recoveredDraft: 'Er is ergens anders een nieuwe chat gestart. Hier is je vorige concept.',
       intro: 'Vraag over je werk',
       help: 'De assistent kan items doorzoeken, samenvatten en je helpen plannen.',
       review: 'Dit antwoord moet mogelijk worden nagekeken.',

@@ -170,6 +170,7 @@ function createAuthStore() {
           return {
             success: false,
             passkey_required: true,
+            passkey_timeout_seconds: response.passkey_timeout_seconds,
             policy_message: response.policy_message,
           };
         }

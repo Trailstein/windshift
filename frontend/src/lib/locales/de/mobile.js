@@ -42,6 +42,7 @@ export default {
       title: 'Assistent',
       newChat: 'Neuer Chat',
       draftSaveFailed: 'Der Entwurf konnte nicht gespeichert werden.',
+      recoveredDraft: 'Ein neuer Chat wurde anderswo gestartet. Hier ist dein vorheriger Entwurf.',
       intro: 'Fragen Sie zu Ihrer Arbeit',
       help: 'Der Assistent kann Vorgänge durchsuchen, zusammenfassen und Ihnen bei der Planung helfen.',
       review: 'Diese Antwort sollte möglicherweise überprüft werden.',

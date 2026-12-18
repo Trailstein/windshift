@@ -42,6 +42,7 @@ export default {
       title: 'Assistant',
       newChat: 'Nouvelle conversation',
       draftSaveFailed: 'Impossible d’enregistrer le brouillon.',
+      recoveredDraft: 'Une nouvelle discussion a été lancée ailleurs. Voici votre brouillon précédent.',
       intro: 'Posez vos questions sur votre travail',
       help: 'L’assistant peut rechercher des éléments, résumer et vous aider à planifier.',
       review: 'Cette réponse peut nécessiter une vérification.',

@@ -56,13 +56,14 @@ type ChangePasswordRequest struct {
 
 // LoginResponse represents the login response
 type LoginResponse struct {
-	Success            bool         `json:"success"`
-	User               *models.User `json:"user,omitempty"`
-	Message            string       `json:"message,omitempty"`
-	EnrollmentRequired bool         `json:"enrollment_required,omitempty"`
-	PasskeyRequired    bool         `json:"passkey_required,omitempty"`
-	SSORequired        bool         `json:"sso_required,omitempty"`
-	PolicyMessage      string       `json:"policy_message,omitempty"`
+	Success               bool         `json:"success"`
+	User                  *models.User `json:"user,omitempty"`
+	Message               string       `json:"message,omitempty"`
+	EnrollmentRequired    bool         `json:"enrollment_required,omitempty"`
+	PasskeyRequired       bool         `json:"passkey_required,omitempty"`
+	PasskeyTimeoutSeconds int          `json:"passkey_timeout_seconds,omitempty"`
+	SSORequired           bool         `json:"sso_required,omitempty"`
+	PolicyMessage         string       `json:"policy_message,omitempty"`
 }
 
 // UserResponse represents the current user response
@@ -319,6 +320,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		response.Message = "Passkey enrollment required"
 		response.PolicyMessage = "Please enroll a passkey to complete authentication."
 	case passkeyRequired:
+		response.PasskeyTimeoutSeconds = int(auth.PendingVerificationDuration.Seconds())
 		response.Message = "Passkey verification required"
 		response.PolicyMessage = "Verify with your passkey to complete authentication."
 	default:

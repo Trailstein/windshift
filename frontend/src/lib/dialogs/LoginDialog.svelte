@@ -5,6 +5,7 @@
   import { ssoStore } from '../stores/sso.svelte.js';
 
   import { authPolicy } from '../api/admin.js';
+  import { auth } from '../api/auth.js';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Lock from '@lucide/svelte/icons/lock';
@@ -41,6 +42,7 @@
   let tryingFido = $state(false);
   let activeAttempt = $state(false);
   let committingPasskey = $state(false);
+  let verificationDeadline = $state(0);
   let enrollment = $state(false);
   let invalidField = $state('');
   let passwordInput = $state(null);
@@ -71,7 +73,7 @@
   // A missing flag means an older backend; keep offering passkeys then.
   const passkeyAvailable = $derived(policyStatus.passkey_available !== false);
   const standalonePasskey = $derived(
-    passkeyAvailable && !policyStatus.password_first_required &&
+    !verificationDeadline && passkeyAvailable && !policyStatus.password_first_required &&
       (!policyStatus.hide_password_form || policyStatus.passkey_required)
   );
   const passkeyPrimary = $derived(standalonePasskey && policyStatus.passkey_required);
@@ -124,6 +126,33 @@
     tryingFido = false;
   }
 
+  function verificationExpired() {
+    cancelPasskey();
+    verificationDeadline = 0;
+    validationError = t('auth.sessionExpired');
+  }
+
+  $effect(() => {
+    if (!verificationDeadline || committingPasskey || !isOpen) return;
+    const timer = setTimeout(verificationExpired, Math.max(0, verificationDeadline - Date.now()));
+    return () => clearTimeout(timer);
+  });
+
+  async function backToPassword() {
+    if (!verificationDeadline || committingPasskey) return;
+    cancelPasskey();
+    clearErrors();
+    verificationDeadline = 0;
+    activeAttempt = true;
+    try {
+      await auth.logout();
+    } catch (error) {
+      if (!destroyed && isOpen) validationError = error.message;
+    } finally {
+      activeAttempt = false;
+    }
+  }
+
   async function retryLoginOptions() {
     if (busy || retryingOptions) return;
     retryingOptions = true;
@@ -173,6 +202,7 @@
     tryingFido = false;
     activeAttempt = false;
     committingPasskey = false;
+    verificationDeadline = 0;
     enrollment = false;
     ssoError = null;
     ssoRequiredMessage = null;
@@ -198,7 +228,11 @@
   }
 
   async function handleFidoLogin() {
-    if (busy || !standalonePasskey) return;
+    if (busy || (!standalonePasskey && !verificationDeadline)) return;
+    if (verificationDeadline && Date.now() >= verificationDeadline) {
+      verificationExpired();
+      return;
+    }
     conditionalController?.abort();
     const controller = new AbortController();
     attemptController = controller;
@@ -209,6 +243,7 @@
   // prompt, so the copy has to cover both without telling an attacker which
   // one happened. Offering the password form keeps the way forward visible.
   function passkeyDismissedMessage(error) {
+    if (verificationDeadline && error?.name === 'NotAllowedError') return t('auth.usePasskey');
     if (error?.name !== 'NotAllowedError' || policyStatus.hide_password_form) return '';
     return t('auth.passkeyNotFound');
   }
@@ -250,7 +285,11 @@
       }
     } catch (error) {
       if (!controller.signal.aborted && !destroyed && isOpen && (!conditional || committingPasskey)) {
-        validationError = passkeyDismissedMessage(error) || deriveFidoError(error);
+        if (verificationDeadline && error?.status === 401) {
+          verificationExpired();
+        } else {
+          validationError = passkeyDismissedMessage(error) || deriveFidoError(error);
+        }
         authStore.clearError();
       }
     } finally {
@@ -277,7 +316,7 @@
   }
 
   async function handleSubmit() {
-    if (busy || policyStatus.hide_password_form) return;
+    if (busy || verificationDeadline || policyStatus.hide_password_form) return;
     clearErrors();
     if (!emailOrUsername.trim()) {
       await fieldError('username', t('auth.usernameRequired'));
@@ -303,6 +342,11 @@
         onsuccess?.();
         if (result.enrollment_required) navigate('/security?enroll=passkey');
       } else if (result.passkey_required) {
+        password = '';
+        showPassword = false;
+        if (result.passkey_timeout_seconds > 0) {
+          verificationDeadline = Date.now() + result.passkey_timeout_seconds * 1000;
+        }
         await runPasskey(controller);
       } else if (result.sso_required) {
         ssoRequiredMessage = result.policy_message;
@@ -371,6 +415,19 @@
       >
         <Spinner size="sm" />
         <span>{t('common.loading')}</span>
+      </div>
+    {:else if verificationDeadline}
+      <div class="space-y-3" data-testid="login-passkey-verification">
+        <p class="text-sm text-ds-text" role="status">
+          {t('auth.signInWithPasskey')} · <bdi>{emailOrUsername}</bdi>
+        </p>
+        <Button fullWidth variant="primary" disabled={busy} onclick={handleFidoLogin} dataTestid="login-retry-passkey">
+          <Key class="size-4" />
+          {tryingFido ? t('auth.passkeyProgress') : t('common.retry')}
+        </Button>
+        <Button fullWidth disabled={committingPasskey} onclick={backToPassword} dataTestid="login-back-password">
+          {t('common.back')}
+        </Button>
       </div>
     {:else}
     {#if $ssoStore.statusError}

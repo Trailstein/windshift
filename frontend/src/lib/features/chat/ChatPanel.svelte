@@ -13,6 +13,7 @@
   import { tick, untrack } from 'svelte';
   import MilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
   import ChatToolTrace from './ChatToolTrace.svelte';
+  import RecoveredDraft from './RecoveredDraft.svelte';
   import { chatStore, preprocessItemKeys } from '../../stores/chatStore.svelte.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { currentRoute } from '../../router.js';
@@ -491,6 +492,7 @@
 
     <!-- Input -->
     <div class="chat-divider shrink-0 border-t px-3 py-3">
+      <RecoveredDraft />
       {#if !freshGeneralFailed && !newGeneralFailed && (chatStore.conversationError || (chatStore.sessionType === 'general' && chatStore.draftError))}
         <p class="mb-2 text-sm text-ds-text-danger" role="alert">
           {chatStore.conversationError || t('mobile.chat.draftSaveFailed')}

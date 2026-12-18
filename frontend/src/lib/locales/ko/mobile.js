@@ -42,6 +42,7 @@ export default {
       title: '도우미',
       newChat: '새 채팅',
       draftSaveFailed: '초안을 저장하지 못했습니다.',
+      recoveredDraft: '다른 곳에서 새 채팅이 시작되었습니다. 이전 초안은 다음과 같습니다.',
       intro: '작업에 관해 질문해 보세요',
       help: '도우미가 항목 검색, 요약, 계획 수립을 도와드립니다.',
       review: '이 답변은 검토가 필요할 수 있습니다.',
