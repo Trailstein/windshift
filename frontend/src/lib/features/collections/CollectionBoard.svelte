@@ -262,6 +262,7 @@
   let boardGroupBy = $state(null);
   let excludeRightmostSwimlaneParents = $state(false);
   let swimlaneCollapsed = $state({});
+  let swimlaneHeaderHeights = $state({});
 
   // Per-board collapsed-column preferences.
   let collapsedColumns = $state({});
@@ -2217,7 +2218,12 @@
               data-testid={`board-lane-${lane.id}`}
             >
               {#if boardGroupingActive}
-                <div class="sticky top-0 z-40 flex items-center justify-between gap-3 px-3 py-2 border-b bg-ds-surface" style="border-color: var(--ctx-border, var(--ds-border));">
+                <div
+                  bind:offsetHeight={swimlaneHeaderHeights[lane.id]}
+                  class="sticky top-0 z-40 flex items-center justify-between gap-3 px-3 py-2 border-b bg-ds-surface"
+                  style="border-color: var(--ctx-border, var(--ds-border));"
+                  data-testid="board-swimlane-header"
+                >
                   <Button
                     variant="ghost"
                     size="sm"
@@ -2326,6 +2332,7 @@
                     {:else}
                     <BoardColumn
                       {column}
+                      headerOffset={boardGroupingActive ? swimlaneHeaderHeights[lane.id] : 0}
                       itemCount={columnTotal}
                       wipCount={columnModel.wipCount}
                       visibleItemCount={columnItems.length}

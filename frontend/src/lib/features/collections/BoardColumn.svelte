@@ -6,6 +6,7 @@
 
   let {
     column,
+    headerOffset = 0,
     itemCount = 0,
     wipCount = itemCount,
     visibleItemCount = itemCount,
@@ -24,6 +25,8 @@
     oncollapse = null,
     children,
   } = $props();
+
+  let headerHeight = $state(0);
 </script>
 
 <div
@@ -40,7 +43,10 @@
 >
   <span class="sr-only" data-testid={`board-column-status-${statusId}`} aria-hidden="true"></span>
   <div
-    class="border-b border-t-4 p-4"
+    bind:offsetHeight={headerHeight}
+    class="sticky z-10 border-b border-t-4 bg-ds-surface p-4"
+    style:top="{headerOffset}px"
+    data-testid="board-column-header"
     style="border-bottom-color: var(--ctx-border, var(--ds-border)); border-top-color: {column.color};"
   >
     <div class="flex items-center justify-between">
@@ -92,7 +98,13 @@
       {/if}
     </div>
   </div>
-  <div class="min-h-32 p-4">
+  <div class="column-body isolate min-h-32 p-4" style:--board-header-height="{headerOffset + headerHeight}px">
     {@render children?.()}
   </div>
 </div>
+
+<style>
+  .column-body :global(:focus) {
+    scroll-margin-top: var(--board-header-height);
+  }
+</style>
