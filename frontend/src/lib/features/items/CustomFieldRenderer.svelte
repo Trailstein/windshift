@@ -1081,12 +1081,7 @@
         autoOpen={pickerAutoOpen}
         {resolveMissingLabel}
         onOpen={() => onRequestOptions?.('users')}
-        onSelect={(selectedUser) => {
-          handleEditorChange(selectedUser ? {
-            id: selectedUser.id,
-            name: `${selectedUser.first_name} ${selectedUser.last_name}`.trim() || selectedUser.username
-          } : null);
-        }}
+        onSelect={(selectedUser) => handleEditorChange(selectedUser?.id ?? null)}
         onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'multi_user'}
