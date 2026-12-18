@@ -135,7 +135,7 @@
       <div class="space-y-1">
         <FormField class="contents" requiredMark={isRequired(field)}>
         <Label color="default" required={isRequired(field)}>{identifier === 'due_date' ? t('items.dueDate') : identifier === 'start_date' ? t('items.startDate') : t('common.endDate')}</Label>
-        <Input type="date" value={values[identifier] ?? ''} disabled={disabled} oninput={(e) => setValue(identifier, e.target.value)} />
+        <Input type="date" value={values[identifier] ?? ''} disabled={disabled} oninput={(e) => setValue(identifier, e.target.value || null)} />
         </FormField>
       </div>
     {:else if identifier === 'story_points' || identifier === 'estimate_minutes' || identifier === 'estimate'}

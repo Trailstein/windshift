@@ -12,6 +12,7 @@
   import ScreenFieldsForm from '../features/items/ScreenFieldsForm.svelte';
   import { screens } from '../api/configuration.js';
   import { t } from '../stores/i18n.svelte.js';
+  import { dateOnlyKey } from '../utils/dateFormatter.js';
   import { getShortcut, getShortcutDisplay, matchesShortcut } from '../utils/keyboardShortcuts.js';
 
   let {
@@ -54,7 +55,9 @@
     if (identifiers.has('iteration')) seeded.iteration_id = sourceItem.iteration_id ?? null;
     if (identifiers.has('project')) seeded.project_id = sourceItem.project_id ?? null;
     for (const key of ['due_date', 'start_date', 'end_date']) {
-      if (identifiers.has(key)) seeded[key] = sourceItem[key] ?? '';
+      if (!identifiers.has(key)) continue;
+      const date = dateOnlyKey(sourceItem[key]);
+      if (date) seeded[key] = date;
     }
     if (identifiers.has('story_points')) seeded.story_points = sourceItem.story_points ?? null;
     if (identifiers.has('estimate') || identifiers.has('estimate_minutes')) {
