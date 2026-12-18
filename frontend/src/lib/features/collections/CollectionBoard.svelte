@@ -89,6 +89,7 @@
   import { canRunBackgroundSync, onBackgroundSyncAvailable } from '../../utils/backgroundSync.js';
   import { useCollectionDragDrop } from '../../composables/useCollectionDragDrop.js';
   import { createDependencyLoader } from './dependencyLoader.svelte.js';
+  import { createBoardCardRegistry } from './boardCardRegistry.js';
   import { loadedVisibleItemIDs, visibleCardUserIDs } from './boardHydration.js';
   import { useCollectionSearch } from '../../composables/useCollectionSearch.svelte.js';
   import { invalidateSLAState } from '../sla/slaState.js';
@@ -134,18 +135,8 @@
   let itemsById = $derived(new Map(items.map((item) => [item.id, item])));
 
   // Optional card reads stay scoped to cards near the viewport.
-  let visibleBoardItemIds = $state(new Set());
-
-  function handleCardVisibility(itemId, visible) {
-    const next = new Set(visibleBoardItemIds);
-    if (visible) {
-      if (next.has(itemId)) return;
-      next.add(itemId);
-    } else if (!next.delete(itemId)) {
-      return;
-    }
-    visibleBoardItemIds = next;
-  }
+  const boardCards = createBoardCardRegistry();
+  onDestroy(boardCards.destroy);
 
   let transitions = $state([]);
   // A board move whose transition carries a screen pauses here until the
@@ -159,7 +150,7 @@
   // Global boards do not preload a user directory, so bare IDs need this read.
   $effect(() => {
     const ids = visibleCardUserIDs(
-      visibleBoardItemIds,
+      boardCards.visibleIds,
       itemsById,
       cardFields,
       customFieldDefinitions,
@@ -640,7 +631,6 @@
     if (view === setupViewSignature) return;
     setupViewSignature = view;
     dependencyLoader.reset();
-    visibleBoardItemIds = new Set();
     fetchedIterations = [];
     iterationFilterId = null;
     boardGroupBy = null;
@@ -691,7 +681,7 @@
   // Batch visibility updates before loading dependency links for nearby cards.
   $effect(() => {
     if (collectionStore.loading) return;
-    const ids = loadedVisibleItemIDs(visibleBoardItemIds, itemsById);
+    const ids = loadedVisibleItemIDs(boardCards.visibleIds, itemsById);
     if (ids.length > 0) {
       // Avoid subscribing this effect to cache writes.
       untrack(() => dependencyLoader.ensure(ids));
@@ -1346,16 +1336,6 @@
   // across columns, Enter opens the card, c quick-adds, / focuses search and
   // m opens the card's move menu.
   let focusedItemId = $state(null);
-  const boardCardElements = new Map();
-
-  function registerBoardCardElement(element, itemId) {
-    boardCardElements.set(itemId, element);
-    return {
-      destroy() {
-        boardCardElements.delete(itemId);
-      },
-    };
-  }
 
   // Filtered/grouped boards count loaded cards rather than the deferred server total.
   let deferredBoardPartition = $derived(
@@ -1546,7 +1526,7 @@
   $effect(() => {
     const itemId = focusedItemId;
     if (itemId == null) return;
-    const element = boardCardElements.get(itemId);
+    const element = boardCards.get(itemId);
     if (element && document.activeElement !== element) {
       element.focus();
     }
@@ -2404,11 +2384,10 @@
                                 focused={tabbableItemId === item.id}
                                 selected={selection.selectedIdSet.has(item.id)}
                                 selectionMode={selection.selectionMode}
-                                visible={visibleBoardItemIds.has(item.id)}
-                                onvisibilitychange={handleCardVisibility}
+                                visible={boardCards.visibleIds.has(item.id)}
                                 onselect={selection.handleSelectionClick}
                                 onopen={openItem}
-                                registerElement={registerBoardCardElement}
+                                registerElement={boardCards.register}
                               />
                             {/each}
                           </div>

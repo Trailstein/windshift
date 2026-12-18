@@ -49,7 +49,6 @@
     // checkbox. Outside this mode no selection control is rendered at all.
     selectionMode = false,
     visible = true,
-    onvisibilitychange = null,
     registerElement = null,
     onselect = null,
     onopen = null,
@@ -125,42 +124,11 @@
 
   let rootElement = $state(null);
 
-  // Let the board own a card-element registry for roving keyboard focus.
   $effect(() => {
     const element = rootElement;
     if (!element || !registerElement) return;
     const registration = registerElement(element, item.id);
     return () => registration?.destroy?.();
-  });
-
-  // Optional card reads (assignee hydration, dependencies, SLA) are owned by
-  // the board and only run for cards near the viewport.
-  $effect(() => {
-    const element = rootElement;
-    if (!element || !onvisibilitychange) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      onvisibilitychange(item.id, true);
-      return () => onvisibilitychange(item.id, false);
-    }
-
-    let lastVisible = null;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.target !== element) continue;
-          const nextVisible = entry.isIntersecting;
-          if (nextVisible === lastVisible) continue;
-          lastVisible = nextVisible;
-          onvisibilitychange(item.id, nextVisible);
-        }
-      },
-      { rootMargin: '200px', threshold: 0 }
-    );
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      if (lastVisible !== false) onvisibilitychange(item.id, false);
-    };
   });
 
   function avatarVariant(userId) {

@@ -81,7 +81,6 @@ export function createDependencyLoader(options = {}) {
 
   function applyChunk(generation, chunk, groups, error) {
     if (generation !== scopeGeneration) return;
-    const next = { ...entries };
     const settled = new Map();
     const timestamp = now();
 
@@ -92,7 +91,7 @@ export function createDependencyLoader(options = {}) {
       const group = error ? undefined : groups?.[id];
 
       if (!group) {
-        next[id] = priorUsable
+        entries[id] = priorUsable
           ? { ...prior, status: 'stale', failedAt: timestamp }
           : {
               status: 'error',
@@ -111,7 +110,7 @@ export function createDependencyLoader(options = {}) {
       const outgoing = Array.isArray(group.outgoing) ? group.outgoing : [];
       const incoming = Array.isArray(group.incoming) ? group.incoming : [];
       const hasMoreLinks = Boolean(group.has_more_links);
-      next[id] = {
+      entries[id] = {
         status: hasMoreLinks ? 'partial' : 'ready',
         hasData: true,
         outgoing,
@@ -124,7 +123,6 @@ export function createDependencyLoader(options = {}) {
       settled.set(id, true);
     }
 
-    entries = next;
     for (const [id, ok] of settled) resolveWaiters(id, ok);
   }
 
@@ -179,9 +177,8 @@ export function createDependencyLoader(options = {}) {
     }
 
     if (eligible.length > 0) {
-      const next = { ...entries };
       for (const id of eligible) {
-        next[id] = {
+        entries[id] = {
           status: 'pending',
           hasData: entries[id]?.hasData ?? false,
           outgoing: entries[id]?.outgoing ?? [],
@@ -193,8 +190,6 @@ export function createDependencyLoader(options = {}) {
         };
         inFlightIds.add(id);
       }
-      entries = next;
-
       for (const id of eligible) pending.push(waiterFor(id));
       stage(eligible);
     }
@@ -213,12 +208,10 @@ export function createDependencyLoader(options = {}) {
   }
 
   function invalidate(ids) {
-    const next = { ...entries };
     for (const id of ids ?? []) {
       const key = Number(id);
-      if (next[key]) next[key] = { ...next[key], status: 'stale' };
+      if (entries[key]) entries[key] = { ...entries[key], status: 'stale' };
     }
-    entries = next;
   }
 
   function reset() {
