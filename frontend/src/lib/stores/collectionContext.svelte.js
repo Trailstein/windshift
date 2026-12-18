@@ -32,12 +32,12 @@ import { workspaceDataStore } from './workspaceDataStore.svelte.js';
 
 const BOARD_VIEWS = new Set(['workspace-board', 'collection-board']);
 const LIST_VIEWS = new Set(['workspace-list', 'collection-list']);
+const TREE_VIEWS = new Set(['workspace-tree', 'collection-tree']);
 const BACKLOG_VIEWS = new Set(['workspace-backlog', 'collection-backlog']);
 // Tree/map/roadmap build a hierarchy from the loaded set. They are rooted at one
 // item-type level (see docs/400-tree-hierarchy-level-design.md).
 const HIERARCHY_VIEWS = new Set([
-  'workspace-tree',
-  'collection-tree',
+  ...TREE_VIEWS,
   'workspace-map',
   'collection-map',
   'workspace-roadmap',
@@ -194,6 +194,22 @@ class CollectionStore {
     return collectionSubFilterQL(this.subFilterQL, { hideCompleted: !this.showCompleted });
   }
 
+  get filteredTree() {
+    return this.#isFilteredTree(this.boardCollection);
+  }
+
+  #isFilteredTree(collection) {
+    return (
+      TREE_VIEWS.has(this.#currentView) && Boolean(this.subFilterQL || collection?.ql_query?.trim())
+    );
+  }
+
+  get treeLabelSort() {
+    return TREE_VIEWS.has(this.#currentView) && this.#sortBy === 'labels'
+      ? this.#sortDirection
+      : null;
+  }
+
   get effectiveBacklogSubFilterQL() {
     return backlogVisibilityQL(this.subFilterQL, this.#closedBacklogIterations);
   }
@@ -293,14 +309,15 @@ class CollectionStore {
         this.#readOptions(BACKGROUND_READ)
       )
       .then((result) => {
-        if (generation !== this.#generation || this.#levelCountsScope !== scope)
+        if (generation !== this.#generation || this.#levelCountsPromise !== promise)
           return this.levelCounts;
         this.levelCounts = Array.isArray(result) ? result : [];
         this.#levelCountsLoaded = true;
         return this.levelCounts;
       })
       .catch((error) => {
-        if (generation !== this.#generation) return this.levelCounts;
+        if (generation !== this.#generation || this.#levelCountsPromise !== promise)
+          return this.levelCounts;
         // Leave the scope unloaded so a later mount retries instead of pinning
         // an empty level set for the session. Background work with a visible
         // fallback, so log without a toast.
@@ -327,7 +344,8 @@ class CollectionStore {
     if (this.hierarchyLevel != null) return;
     const counts = await this.ensureLevelCounts(wsId, colId, this.effectiveSubFilterQL);
     if (loadId !== this.#loadId) return;
-    const level = defaultHierarchyLevel(buildHierarchyLevels(workspaceDataStore.itemTypes, counts));
+    const levels = buildHierarchyLevels(workspaceDataStore.itemTypes, counts);
+    const level = this.filteredTree ? levels[0]?.level : defaultHierarchyLevel(levels);
     if (level == null) return;
     this.hierarchyLevel = level;
     this.#persistHierarchyLevel(wsId, colId, view, level);
@@ -340,8 +358,8 @@ class CollectionStore {
   boardWorkspaceIds = $state([]);
   boardStatuses = $state([]);
   boardWorkspaceScopeLoaded = $state(false);
-  #sortBy = null;
-  #sortDirection = null;
+  #sortBy = $state(null);
+  #sortDirection = $state(null);
   // Matches the board's default ("Collection default"): the server applies the
   // collection's imported order, falling back to native rank. Starting at rank
   // would make the first board mount reload the page it just fetched.
@@ -365,7 +383,7 @@ class CollectionStore {
   #controller = new AbortController();
   #searchController = new AbortController();
   #changesWatermark = null;
-  #currentView = null;
+  #currentView = $state(null);
   #boardConfigurationKey = null;
   #boardConfigurationPromise = null;
   #boardConfigurationLoaded = false;
@@ -484,12 +502,6 @@ class CollectionStore {
     this.loading = true;
 
     try {
-      // Hierarchy views are always rooted at one level. Resolve and persist it
-      // before the item page so an unscoped mixed-level page never paints.
-      if (HIERARCHY_VIEWS.has(view)) {
-        await this.#ensureHierarchyLevel(wsId, colId, view, loadId);
-        if (loadId !== this.#loadId) return;
-      }
       const boardPartition = await this.#resolveBoardPartition(wsId, colId, view);
       if (loadId !== this.#loadId) return;
       // Reuse the collection already fetched for this scope. A hierarchy level
@@ -502,6 +514,10 @@ class CollectionStore {
       // named views, configure affordances) on every collection view, not just
       // the board where the board bootstrap normally populates it.
       if (collection) this.boardCollection = collection;
+      if (HIERARCHY_VIEWS.has(view)) {
+        await this.#ensureHierarchyLevel(wsId, colId, view, loadId);
+        if (loadId !== this.#loadId) return;
+      }
 
       const [itemsResult, backlogResult, deferredResult] = await Promise.all([
         loadsItems(view)
@@ -825,7 +841,7 @@ class CollectionStore {
         sub_ql: this.effectiveSubFilterQL || undefined,
         collection,
         requestOptions: this.#readOptions(),
-        ...this.#hierarchyFilters(),
+        ...this.#hierarchyFilters(collection),
         ...this.#itemSortOptions(),
         ...this.#boardExclusionFilter(boardPartition?.statusIds ?? null),
       });
@@ -1413,6 +1429,10 @@ class CollectionStore {
         collection,
       });
       this.dataGeneration += 1;
+      if (HIERARCHY_VIEWS.has(this.#currentView)) {
+        this.#levelCountsScope = null;
+        void this.ensureLevelCounts();
+      }
       void this.#requestCollectionTotal();
       return true;
     } catch (error) {
@@ -1476,7 +1496,8 @@ class CollectionStore {
     this.#sortBy = sortBy;
     this.#sortDirection = sortDirection;
     if (this.#wsId || this.#colId) {
-      this.setItemsPage(1);
+      if (TREE_VIEWS.has(this.#currentView)) this.reload();
+      else this.setItemsPage(1);
     }
   }
 
@@ -1706,7 +1727,7 @@ class CollectionStore {
       }
       const usesServerOrderedItems =
         BOARD_VIEWS.has(this.#currentView) ||
-        (LIST_VIEWS.has(this.#currentView) && (this.#sortBy || this.#sortDirection));
+        ((LIST_VIEWS.has(this.#currentView) || TREE_VIEWS.has(this.#currentView)) && this.#sortBy);
       if (hasNewVisibleItem || touchesBacklog || usesServerOrderedItems) {
         return await this.refresh({ reuseCollectionMetadata: true });
       }
@@ -1787,11 +1808,12 @@ class CollectionStore {
     this.itemRevision++;
     if (this.#hideCompletedItem(updated)) return;
     const idx = this.items.findIndex((i) => i.id === updated.id);
-    if (idx !== -1) Object.assign(this.items[idx], updated);
+    const snapshot = { ...updated, labels: updated.labels ?? [] };
+    if (idx !== -1) Object.assign(this.items[idx], snapshot);
     const bIdx = this.backlogItems.findIndex((i) => i.id === updated.id);
-    if (bIdx !== -1) Object.assign(this.backlogItems[bIdx], updated);
+    if (bIdx !== -1) Object.assign(this.backlogItems[bIdx], snapshot);
     const searchIdx = this.searchItems.findIndex((i) => i.id === updated.id);
-    if (searchIdx !== -1) Object.assign(this.searchItems[searchIdx], updated);
+    if (searchIdx !== -1) Object.assign(this.searchItems[searchIdx], snapshot);
   }
 
   #placementKey(item) {
@@ -1855,9 +1877,11 @@ class CollectionStore {
     const searched = new Map(this.searchItems.map((item) => [item.id, item]));
     const backlog = new Map(this.backlogItems.map((item) => [item.id, item]));
     for (const id of ids) {
-      Object.assign(loaded.get(id), snapshots.get(id));
-      if (backlog.has(id)) Object.assign(backlog.get(id), snapshots.get(id));
-      if (searched.has(id)) Object.assign(searched.get(id), snapshots.get(id));
+      const updated = snapshots.get(id);
+      const snapshot = { ...updated, labels: updated.labels ?? [] };
+      Object.assign(loaded.get(id), snapshot);
+      if (backlog.has(id)) Object.assign(backlog.get(id), snapshot);
+      if (searched.has(id)) Object.assign(searched.get(id), snapshot);
     }
     this.items = [...this.items];
     this.backlogItems = [...this.backlogItems];
@@ -1940,7 +1964,7 @@ class CollectionStore {
       return {};
     }
 
-    if (LIST_VIEWS.has(this.#currentView)) {
+    if (LIST_VIEWS.has(this.#currentView) || TREE_VIEWS.has(this.#currentView)) {
       const opts = {};
       if (this.#sortBy) opts.order_by = this.#sortBy;
       if (this.#sortDirection) opts.sort_direction = this.#sortDirection;
@@ -1953,7 +1977,8 @@ class CollectionStore {
   // Level scope for hierarchy item reads. Only applied once a level is
   // resolved; has_children rides along so expanders render before any subtree
   // load.
-  #hierarchyFilters() {
+  #hierarchyFilters(collection = this.boardCollection) {
+    if (this.#isFilteredTree(collection)) return { min_level: this.hierarchyLevel ?? 0 };
     if (HIERARCHY_VIEWS.has(this.#currentView) && this.hierarchyLevel != null) {
       return { level: this.hierarchyLevel, include_has_children: true };
     }

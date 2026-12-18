@@ -319,13 +319,16 @@
       .map((l) => l?.id)
       .filter((id) => Number.isFinite(id));
 
-    if (item) item.labels = result?.labels || [];
+    const target = item;
+    const previous = target.labels;
+    target.labels = result?.labels || [];
     editingLabels = false;
 
     try {
-      const updated = await labels.setForItem(item.id, labelIds);
-      if (item) item.labels = updated || [];
+      const updated = await labels.setForItem(target.id, labelIds);
+      target.labels = updated || [];
     } catch (err) {
+      target.labels = previous;
       console.error('Failed to save labels:', err);
       errorToast(err?.message || t('items.failedToSaveLabels'));
     }

@@ -1,7 +1,6 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import {
-    applyCollectionItem,
     collectionStore,
     scheduleCollectionReconciliation,
   } from '../../stores/collectionContext.js';
@@ -34,6 +33,7 @@
     listGridTemplateColumns,
   } from '../../utils/workItemListColumns.js';
   import ListCellRenderer from './ListCellRenderer.svelte';
+  import ListSortHeader from './ListSortHeader.svelte';
   import ColumnSelector from './ColumnSelector.svelte';
   import CollectionLevelFilter from './CollectionLevelFilter.svelte';
   import CollectionHierarchyLoadMore from './CollectionHierarchyLoadMore.svelte';
@@ -70,7 +70,6 @@
     getSubFilterQL: () => collectionStore.effectiveSubFilterQL,
   });
   let allItems = $derived(hierarchy.allItems);
-  let hierarchyIndex = $derived(hierarchy.hierarchyIndex);
   let loadedItemIds = $derived(new Set(allItems.map((item) => item.id)));
 
   let loading = $state(true);
@@ -175,7 +174,14 @@
   });
 
   function handleItemUpdated(data) {
-    applyCollectionItem(data.item);
+    hierarchy.patchItem(data.item.id, data.field === 'labels' ? { labels: data.value } : data.item);
+    scheduleCollectionReconciliation();
+  }
+
+  function toggleLabelSort() {
+    const current = collectionStore.treeLabelSort;
+    if (current === 'desc') collectionStore.setSorting(null, null);
+    else collectionStore.setSorting('labels', current === 'asc' ? 'desc' : 'asc');
   }
 
   function handleUpdateError(data) {
@@ -213,9 +219,6 @@
   const collapseAll = () => hierarchy.collapseAll();
   const expandAll = () => hierarchy.expandAll();
 
-  // A row shows a parent reference when its real parent is not drawn in the
-  // tree: base-level rows (parent above the picked level) and flattened rows
-  // (parent filtered out). Replaces the old synthetic ancestor row (GH #271).
   function parentReference(item) {
     if (item.parent_id == null || loadedItemIds.has(item.parent_id)) return null;
     // Prefer the server's permission-checked parent key; derive it only for the
@@ -329,6 +332,7 @@
       // Add the current item with its level and children info
       result.push({
         ...item,
+        contextOnly: hierarchy.isContext(item.id),
         level,
         hasChildren: hasChildren(item.id),
         isTestCase: false
@@ -533,8 +537,8 @@
       <!-- Tree View -->
       {#if allItems.length === 0}
         <EmptyState
-          title={t('collectionTree.noWorkItemsYet')}
-          description={t('collectionTree.createFirstWorkItem')}
+          title={collectionStore.filteredTree ? t('items.noItemsInFilter') : t('collectionTree.noWorkItemsYet')}
+          description={collectionStore.filteredTree ? '' : t('collectionTree.createFirstWorkItem')}
         />
       {:else}
         <!-- Table Container -->
@@ -542,7 +546,13 @@
           <!-- Table Header -->
           <TableHeaderBar columns={gridTemplateColumns} minWidth={gridMinWidth}>
             {#each listColumns as column (column.field_identifier)}
-              <div>{getListColumnLabel(column, customFieldDefinitions)}</div>
+              {#if column.field_identifier === 'labels'}
+                <ListSortHeader testid="tree-sort-labels" direction={collectionStore.treeLabelSort} onclick={toggleLabelSort}>
+                  {getListColumnLabel(column, customFieldDefinitions)}
+                </ListSortHeader>
+              {:else}
+                <div>{getListColumnLabel(column, customFieldDefinitions)}</div>
+              {/if}
             {/each}
             <div></div>
           </TableHeaderBar>
@@ -551,7 +561,7 @@
           <div bind:this={treeListElement} data-testid="tree-rows" data-row-count={treeData.length} style="--divide-color: var(--ds-border); overflow-anchor: none;">
             <VirtualRows items={treeData} getKey={collectionTreeRowKey}
               listElement={treeListElement}
-              identity={`tree:${workspaceId ?? ''}:${collectionId ?? ''}:${collectionStore.effectiveSubFilterQL}:${collectionStore.hierarchyLevel ?? ''}`}
+              identity={`tree:${workspaceId ?? ''}:${collectionId ?? ''}:${collectionStore.effectiveSubFilterQL}:${collectionStore.hierarchyLevel ?? ''}:${collectionStore.treeLabelSort ?? ''}`}
               layoutRevision={gridTemplateColumns}
             >
             {#snippet row(item, virtual)}
@@ -623,6 +633,8 @@
               <div
                 use:virtual.attach
                 data-testid={`tree-row-${item.id}`}
+                data-context={item.contextOnly ? 'true' : undefined}
+                class:opacity-70={item.contextOnly}
                 class="grid gap-4 items-center px-4 py-3 transition-colors group tree-row"
                 style="grid-template-columns: {gridTemplateColumns}; min-width: {gridMinWidth}; border-top: 1px solid var(--ctx-border, var(--ds-border));{virtual.index === 0 ? 'border-top-width: 0;' : ''}"
               >
@@ -641,7 +653,7 @@
                             {column}
                             {workspace}
                             keyBefore={parentChip}
-                            canEdit={workspacePermissions.canEdit(item.workspace_id)}
+                            canEdit={!item.contextOnly && workspacePermissions.canEdit(item.workspace_id)}
                             {statuses}
                             {statusCategories}
                             {priorities}
@@ -662,7 +674,7 @@
                         {column}
                         {workspace}
                         keyBefore={parentChip}
-                        canEdit={workspacePermissions.canEdit(item.workspace_id)}
+                        canEdit={!item.contextOnly && workspacePermissions.canEdit(item.workspace_id)}
                         {statuses}
                         {statusCategories}
                         {priorities}

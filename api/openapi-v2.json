@@ -120087,6 +120087,16 @@
             }
           },
           {
+            "description": "Restrict items to this hierarchy level or deeper, including level-independent subtasks.",
+            "in": "query",
+            "name": "min_level",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
             "description": "Restrict items to this hierarchy level or shallower.",
             "in": "query",
             "name": "max_level",

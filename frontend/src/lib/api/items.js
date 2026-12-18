@@ -363,7 +363,7 @@ export const items = {
    * that don't exist are silently omitted, matching getMany. Chunked under
    * the server's 500-id cap.
    */
-  getManyAncestors: async (ids = []) => {
+  getManyAncestors: async (ids = [], requestOptions = {}) => {
     const unique = [...new Set(ids)].filter((id) => id != null);
     if (unique.length === 0) return [];
     const chunks = [];
@@ -373,6 +373,7 @@ export const items = {
     const results = await Promise.all(
       chunks.map((chunk) =>
         fetchV2Data('/items/batch-ancestors', {
+          ...requestOptions,
           method: 'POST',
           body: JSON.stringify({ ids: chunk }),
         })

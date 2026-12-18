@@ -149,7 +149,7 @@ func (s *LabelApplicationService) SetForItem(actor AuditActor, itemID int, label
 			return err
 		}
 		if labelSetsDiffer(before, after) {
-			if err := recordLabelChangeFact(s.db, tx, item, before, after, actor); err != nil {
+			if err := s.recordAssignmentChange(tx, item, before, after, actor); err != nil {
 				return err
 			}
 		}
@@ -189,7 +189,7 @@ func (s *LabelApplicationService) AddToItem(actor AuditActor, itemID, labelID in
 			return err
 		}
 		if changed {
-			if err := recordLabelChangeFact(s.db, tx, item, before, after, actor); err != nil {
+			if err := s.recordAssignmentChange(tx, item, before, after, actor); err != nil {
 				return err
 			}
 		}
@@ -224,8 +224,17 @@ func (s *LabelApplicationService) RemoveFromItem(actor AuditActor, itemID, label
 		if err != nil {
 			return err
 		}
-		return recordLabelChangeFact(s.db, tx, item, before, after, actor)
+		return s.recordAssignmentChange(tx, item, before, after, actor)
 	})
+}
+
+// Standalone label edits must advance the item change log in the same
+// transaction. Workflow transitions already update the item themselves.
+func (s *LabelApplicationService) recordAssignmentChange(tx database.Tx, item *models.Item, before, after []models.Label, actor AuditActor) error {
+	if err := repository.NewItemRepository(s.db).TouchChanged(tx, item.ID, time.Now()); err != nil {
+		return err
+	}
+	return recordLabelChangeFact(s.db, tx, item, before, after, actor)
 }
 
 // labelSetsDiffer compares two label lists by membership.

@@ -70,9 +70,10 @@ type ItemFilters struct {
 	MilestoneID   *int
 	IterationID   *int
 	IterationIDs  []int
-	ParentID      *int    // nil = any, 0 = root items only
-	ParentIDIsSet bool    // true if ParentID filter should be applied
-	Level         *int    // Hierarchy level filter
+	ParentID      *int // nil = any, 0 = root items only
+	ParentIDIsSet bool // true if ParentID filter should be applied
+	Level         *int // Hierarchy level filter
+	MinLevel      *int
 	MaxLevel      *int    // Maximum hierarchy level filter
 	CreatedSince  *string // ISO date string
 	// CompletedSince constrains ONLY items in a completed status to those that
@@ -106,7 +107,7 @@ func (f ItemFilters) hasScalarFilters() bool {
 	return f.StatusID != nil || f.StatusIDNot != nil || f.PriorityID != nil ||
 		f.AssigneeID != nil || f.TeamID != nil || f.CreatorID != nil || f.ItemTypeID != nil ||
 		f.MilestoneID != nil || f.IterationID != nil || len(f.IterationIDs) != 0 || f.ParentIDIsSet ||
-		f.Level != nil || f.MaxLevel != nil || f.CreatedSince != nil ||
+		f.Level != nil || f.MinLevel != nil || f.MaxLevel != nil || f.CreatedSince != nil ||
 		f.CompletedSince != nil || f.CompletedActivitySince != nil || f.ItemID != nil
 }
 
@@ -211,6 +212,7 @@ var systemFieldSortColumns = map[string]string{
 	"assignee":       "i.assignee_id",
 	"team":           "i.team_id",
 	"milestone":      "(SELECT MIN(milestone_id) FROM item_milestones WHERE item_id = i.id)",
+	"labels":         "(SELECT MIN(LOWER(l.name)) FROM item_labels il JOIN labels l ON l.id = il.label_id WHERE il.item_id = i.id)",
 	"iteration":      "i.iteration_id",
 	"due_date":       "i.due_date",
 	"start_date":     "i.start_date",
@@ -863,6 +865,11 @@ func (r *ItemRepository) buildWhereClause(params ItemListParams) (whereClause st
 		args = append(args, *params.Filters.Level)
 	}
 
+	if params.Filters.MinLevel != nil {
+		whereClause += " AND (COALESCE(it.hierarchy_level, 0) >= ? OR it.hierarchy_level = ?)"
+		args = append(args, *params.Filters.MinLevel, models.HierarchyLevelGenericSubtask)
+	}
+
 	if params.Filters.MaxLevel != nil {
 		whereClause += " AND COALESCE(it.hierarchy_level, 0) >= 0 AND COALESCE(it.hierarchy_level, 0) <= ?"
 		args = append(args, *params.Filters.MaxLevel)
@@ -1110,6 +1117,9 @@ func (r *ItemRepository) buildOrderByClause(params ItemListParams) string {
 		)
 	}
 	if col, ok := systemFieldSortColumns[sortBy]; ok {
+		if sortBy == "labels" {
+			return fmt.Sprintf(" ORDER BY %s %s NULLS LAST, i.id ASC", col, direction)
+		}
 		if sortBy == "sla_deadline" || sortBy == "sla_urgency" {
 			// Items with no matching cycle sort last regardless of direction,
 			// and the item id breaks ties so pages cannot reshuffle.

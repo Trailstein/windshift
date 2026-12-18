@@ -23,6 +23,7 @@
     onClose = null,
     onSelect = () => {},
     onCancel = () => {},
+    children = null,
   } = $props();
 
   const resolvedPlaceholder = $derived(placeholder || t('pickers.selectLabels'));
@@ -35,13 +36,14 @@
 
   const labels = $derived([...(providedLabels ?? loadedLabels), ...createdLabels]);
   const hasProvidedLabels = $derived(providedLabels !== null);
-  const loading = $derived(hasProvidedLabels ? providedLoading : internalLoading);
+  let opened = $state(false);
+  const loading = $derived(providedLoading || (!hasProvidedLabels && internalLoading));
   const valueAsNames = $derived.by(() => parseLabelValue(value));
   const valueAsIds = $derived.by(() => labelIdsForNames(valueAsNames, labels));
 
   $effect(() => {
     loadKey;
-    if (!hasProvidedLabels && loadLabels) untrack(() => void refreshLabels(loadToken));
+    if (!hasProvidedLabels && loadLabels && (!children || opened)) untrack(() => void refreshLabels(loadToken));
     return () => {
       loadToken++;
       pendingCreates.clear();
@@ -121,6 +123,11 @@
 <BasePicker
   {id}
   value={valueAsIds}
+  values={valueAsIds}
+  {children}
+  ariaLabel={resolvedPlaceholder}
+  triggerTestid={children && testidPrefix ? testidPrefix : undefined}
+  searchTestid={children && testidPrefix ? `${testidPrefix}-search` : undefined}
   items={labels}
   {loading}
   {error}
@@ -135,8 +142,8 @@
   getValue={(label) => label?.id}
   getLabel={(label) => label?.name ?? ''}
   optionTestid={testidPrefix ? (option) => `${testidPrefix}-option-${option.value}` : null}
-  onOpen={() => onOpen?.()}
-  onClose={() => onClose?.()}
+  onOpen={() => { opened = true; onOpen?.(); }}
+  onClose={() => { opened = false; onClose?.(); }}
   onChange={handleChange}
   onCancel={() => onCancel?.()}
 >

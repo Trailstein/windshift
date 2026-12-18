@@ -988,7 +988,7 @@ func parseItemFilters(r *http.Request, filters *services.ItemFilters) error {
 		"status_id": &filters.StatusID, "priority_id": &filters.PriorityID,
 		"assignee_id": &filters.AssigneeID, "team_id": &filters.TeamID, "item_type_id": &filters.ItemTypeID,
 		"iteration_id": &filters.IterationID, "milestone_id": &filters.MilestoneID,
-		"id": &filters.ItemID, "level": &filters.Level, "max_level": &filters.MaxLevel,
+		"id": &filters.ItemID, "level": &filters.Level, "min_level": &filters.MinLevel, "max_level": &filters.MaxLevel,
 	} {
 		if query.Get(name) == "" || strings.Contains(query.Get(name), ",") {
 			continue

@@ -16,6 +16,7 @@
     onClose = null,
     onSelect = () => {},
     onCancel = () => {},
+    children = null,
   } = $props();
 
   function loadLabels() {
@@ -30,6 +31,7 @@
 </script>
 
 <ScopedLabelCombobox
+  {children}
   {id}
   {testidPrefix}
   bind:value

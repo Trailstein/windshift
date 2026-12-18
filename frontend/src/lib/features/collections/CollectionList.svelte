@@ -30,9 +30,7 @@
   import { getAppLocale } from '../../stores/appLocale.svelte.js';
   import { referenceDisplayCache } from '../../stores/referenceDisplayCache.svelte.js';
   import { objectDisplayName } from '../../utils/systemLabels.js';
-  import ArrowUp from '@lucide/svelte/icons/arrow-up';
-  import ArrowDown from '@lucide/svelte/icons/arrow-down';
-  import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+  import ListSortHeader from './ListSortHeader.svelte';
   import CheckSquare from '@lucide/svelte/icons/square-check';
   import Square from '@lucide/svelte/icons/square';
   import Plus from '@lucide/svelte/icons/plus';
@@ -593,20 +591,13 @@
             {/if}
             {#each listColumns as column (column.field_identifier)}
               {#if sortableFields.has(column.field_identifier)}
-                <button
-                  data-testid={`list-sort-${column.field_identifier}`}
-                  class="group inline-flex items-center gap-1 cursor-pointer select-none"
+                <ListSortHeader
+                  testid={`list-sort-${column.field_identifier}`}
+                  direction={sortKey === column.field_identifier ? sortDirection : null}
                   onclick={() => toggleSort(column.field_identifier)}
                 >
                   {getListColumnLabel(column, customFieldDefinitions)}
-                  {#if sortKey === column.field_identifier && sortDirection === 'asc'}
-                    <ArrowUp class="w-3.5 h-3.5" style="color: var(--ds-text-subtle);" />
-                  {:else if sortKey === column.field_identifier && sortDirection === 'desc'}
-                    <ArrowDown class="w-3.5 h-3.5" style="color: var(--ds-text-subtle);" />
-                  {:else}
-                    <ArrowUpDown class="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity" style="color: var(--ds-text-subtlest);" />
-                  {/if}
-                </button>
+                </ListSortHeader>
               {:else}
                 <div>{getListColumnLabel(column, customFieldDefinitions)}</div>
               {/if}

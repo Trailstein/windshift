@@ -1,8 +1,15 @@
 import { onDestroy, untrack } from 'svelte';
 import { items as itemsApi } from '../api/items.js';
 import { BACKGROUND_READ } from '../api/readScheduler.js';
+import {
+  findOrphansByMissingParent,
+  indexCollectionHierarchy,
+  mergeAncestorContext,
+} from '../features/collections/collectionHierarchy.js';
 import { collectionStore } from '../stores/collectionContext.js';
 import { collectionPreferences } from '../stores/collectionPreferences.svelte.js';
+import { surfaceError } from '../stores/toasts.svelte.js';
+import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
 
 const DEFAULT_PER_ROOT_LIMIT = 100;
 const RESPONSE_BUDGET = 400;
@@ -12,6 +19,27 @@ function compareItems(a, b) {
   const bIndex = b?.frac_index ?? '';
   if (aIndex !== bIndex) return aIndex < bIndex ? -1 : 1;
   return (a?.id ?? 0) - (b?.id ?? 0);
+}
+
+function firstLabel(item) {
+  let first = null;
+  for (const label of item.labels ?? []) {
+    const name = label.name.toLowerCase();
+    if (first === null || name < first) first = name;
+  }
+  return first;
+}
+
+function sortSiblings(items, direction) {
+  const keys = new Map(items.map((item) => [item.id, firstLabel(item)]));
+  items.sort((a, b) => {
+    const left = keys.get(a.id);
+    const right = keys.get(b.id);
+    if (left === right) return a.id - b.id;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return (left < right ? -1 : 1) * (direction === 'asc' ? 1 : -1);
+  });
 }
 
 function mergeById(existing, incoming) {
@@ -28,9 +56,8 @@ function mergeById(existing, incoming) {
 /**
  * Shared lazy hierarchy loader for the tree, map, and roadmap.
  *
- * The view selects one item-type level (see collectionStore.hierarchyLevel) and
- * the store owns the level-scoped base page. This composable owns everything
- * below it:
+ * A filtered Tree pages matches and loads their missing ancestor paths.
+ * Other views page roots at the selected level and load descendants lazily:
  *
  * - loads matching descendants only for expanded roots, in bounded batches,
  * - pages within a root for a per-row "Load more",
@@ -75,6 +102,8 @@ export function useCollectionHierarchy({
 
   const baseItems = $derived(collectionStore.items);
   const baseItemIds = $derived(new Set(baseItems.map((item) => item.id)));
+  const filteredTree = $derived(getView() === 'tree' && collectionStore.filteredTree);
+  let ancestorsByParent = $state({});
 
   const itemById = $derived.by(() => {
     const map = new Map();
@@ -86,6 +115,7 @@ export function useCollectionHierarchy({
   });
 
   const allItems = $derived.by(() => {
+    if (filteredTree) return mergeAncestorContext(baseItems, ancestorsByParent);
     const seen = new Set(baseItems.map((item) => item.id));
     const merged = [...baseItems];
     for (const group of Object.values(overlayByRoot)) {
@@ -119,6 +149,15 @@ export function useCollectionHierarchy({
   });
 
   const hierarchyIndex = $derived.by(() => {
+    const sort = getView() === 'tree' && collectionStore.treeLabelSort;
+    if (filteredTree) {
+      const index = indexCollectionHierarchy(allItems);
+      if (sort) {
+        sortSiblings(index.roots, sort);
+        for (const children of index.childrenByParent.values()) sortSiblings(children, sort);
+      }
+      return index;
+    }
     const baseIds = new Set(baseItems.map((item) => item.id));
     const ids = new Set(allItems.map((item) => item.id));
     const childrenByParent = new Map();
@@ -149,7 +188,10 @@ export function useCollectionHierarchy({
     // order. Only child buckets need a sort: flattening can merge descendants
     // from different depths into one parent, and the subtree read is
     // breadth-first.
-    for (const children of childrenByParent.values()) children.sort(compareItems);
+    for (const children of childrenByParent.values()) {
+      if (sort) sortSiblings(children, sort);
+      else children.sort(compareItems);
+    }
     return { roots, childrenByParent };
   });
 
@@ -182,7 +224,7 @@ export function useCollectionHierarchy({
   }
 
   function isLoaded(itemId) {
-    return loadedRoots.has(itemId) || completeDescendants.has(itemId);
+    return filteredTree || loadedRoots.has(itemId) || completeDescendants.has(itemId);
   }
 
   function isExposed(itemId) {
@@ -348,6 +390,7 @@ export function useCollectionHierarchy({
   }
 
   function persistExpanded() {
+    if (filteredTree && collectionStore.subFilterQL) return;
     const view = getView();
     if (!view) return;
     const workspaceId = getWorkspaceId();
@@ -421,23 +464,95 @@ export function useCollectionHierarchy({
   let lastGeneration = null;
   let lastScope = null;
   $effect(() => {
-    const signature = baseItems.map((item) => item.id).join(',');
+    if (collectionStore.loading) return;
+    const signature = baseItems
+      .map((item) => (filteredTree ? `${item.id}:${item.parent_id ?? ''}` : item.id))
+      .join(',');
     const generation = collectionStore.dataGeneration;
     const scope = JSON.stringify([
       getWorkspaceId(),
       getCollectionId(),
       getSubFilterQL(),
       getMaxDepth(),
+      filteredTree,
+      filteredTree ? collectionStore.hierarchyLevel : null,
     ]);
     untrack(() => syncBase(signature, generation, scope));
   });
 
+  async function loadMatchPaths(scopeChanged, generationChanged) {
+    const signal = controller.signal;
+    const missing = findOrphansByMissingParent(baseItems);
+    if (scopeChanged) ancestorsByParent = {};
+    const paths = {};
+    const parentByChild = new Map();
+    for (const [parent, [child]] of missing) {
+      if (!generationChanged && ancestorsByParent[parent])
+        paths[parent] = ancestorsByParent[parent];
+      else parentByChild.set(child.id, parent);
+    }
+    if (parentByChild.size) {
+      try {
+        const entries = await itemsApi.getManyAncestors([...parentByChild.keys()], {
+          ...BACKGROUND_READ,
+          signal,
+        });
+        if (signal.aborted) return;
+        const levels = new Map(
+          workspaceDataStore.itemTypes.map((type) => [type.id, type.hierarchy_level])
+        );
+        for (const { item_id, ancestors } of entries) {
+          let parent = parentByChild.get(item_id);
+          const path = [];
+          for (let i = ancestors.length - 1; i >= 0; i--) {
+            const ancestor = ancestors[i];
+            if (ancestor.id !== parent || baseItemIds.has(parent)) break;
+            const level = levels.get(ancestor.item_type_id);
+            if (level != null && level < collectionStore.hierarchyLevel) break;
+            path.unshift(ancestor);
+            parent = ancestor.parent_id;
+          }
+          paths[parentByChild.get(item_id)] = path;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        surfaceError(error, { context: 'loadMatchPaths' });
+      }
+    }
+    ancestorsByParent = paths;
+    const stored = readStoredExpanded();
+    const parents = hierarchyIndex.childrenByParent;
+    const roots = new Set(hierarchyIndex.roots.map((item) => item.id));
+    const next = new Set();
+    for (const id of parents.keys()) {
+      if (collectionStore.subFilterQL) {
+        if (scopeChanged || !previousParents.has(id) || expanded.has(id)) next.add(id);
+      } else if (stored?.has(id) ?? (roots.has(id) || !baseItemIds.has(id))) {
+        next.add(id);
+      }
+    }
+    previousParents = new Set(parents.keys());
+    expanded = next;
+  }
+
+  let previousParents = new Set();
   function syncBase(signature, generation, scope) {
     const generationChanged = lastGeneration !== null && lastGeneration !== generation;
     lastGeneration = generation;
     const scopeChanged = lastScope !== scope;
     lastScope = scope;
 
+    if (filteredTree) {
+      if (!scopeChanged && !generationChanged && signature === baseSignature) return;
+      resetReads();
+      overlayByRoot = {};
+      loadedRoots = new Set();
+      previousBaseIds = null;
+      baseSignature = signature;
+      void loadMatchPaths(scopeChanged, generationChanged);
+      return;
+    }
+    if (scopeChanged) ancestorsByParent = {};
     if (!scopeChanged && signature === baseSignature) {
       if (generationChanged) {
         if (readStoredExpanded() == null) {
@@ -490,6 +605,11 @@ export function useCollectionHierarchy({
   }
 
   return {
+    isContext: (id) => filteredTree && !baseItemIds.has(id),
+    patchItem(id, patch) {
+      if (baseItemIds.has(id)) collectionStore.patchItem(id, patch);
+      else if (!filteredTree && itemById.has(id)) Object.assign(itemById.get(id), patch);
+    },
     get allItems() {
       return allItems;
     },

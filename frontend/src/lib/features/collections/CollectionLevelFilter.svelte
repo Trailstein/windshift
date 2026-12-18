@@ -39,7 +39,7 @@
   // Fallback for the rare case where the store could not resolve a level (for
   // example the counts request failed and no item types were known yet).
   $effect(() => {
-    if (collectionStore.hierarchyLevel != null) return;
+    if (collectionStore.loading || collectionStore.hierarchyLevel != null) return;
     if (loadingCounts || levels.length === 0) return;
     const level = defaultHierarchyLevel(levels);
     if (level != null) collectionStore.setHierarchyLevel(level);

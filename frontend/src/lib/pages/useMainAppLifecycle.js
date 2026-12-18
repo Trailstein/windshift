@@ -2,6 +2,7 @@ import { useEventListener } from 'runed';
 import { onMount } from 'svelte';
 import { ADMIN_UI_MUTATION_EVENT } from '../api/core.js';
 import { desktopBridge } from '../desktop/bridge.svelte.js';
+import { invalidateCollectionViews } from '../services/appShellHandlers.js';
 import {
   resetAuthenticatedShellState,
   runAuthenticatedShellBootstrap,
@@ -127,7 +128,8 @@ export function useMainAppLifecycle({
       void workspacesStore.reload();
     };
     // Successful reference-data mutations drop the caches they invalidated.
-    const unregisterReferenceDataInvalidation = registerReferenceDataInvalidation();
+    const unregisterReferenceDataInvalidation =
+      registerReferenceDataInvalidation(invalidateCollectionViews);
     // The homepage only marks its snapshot stale here; the mounted Homepage
     // component refreshes it. One coordinator owns the event so this is not a
     // second independent listener.

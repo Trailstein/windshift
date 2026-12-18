@@ -26,6 +26,7 @@
   } from '../../pickers/pickerConfigs.js';
   import UserCellValue from './UserCellValue.svelte';
   import IterationCellEditor from './IterationCellEditor.svelte';
+  import LabelCellEditor from './LabelCellEditor.svelte';
   import MilestoneCellValue from './MilestoneCellValue.svelte';
   import ItemStatusPicker from '../../pickers/ItemStatusPicker.svelte';
   import { objectDisplayName } from '../../utils/systemLabels.js';
@@ -196,6 +197,9 @@
         {/if}
       </div>
     </div>
+
+  {:else if column.field_identifier === 'labels'}
+    <LabelCellEditor {item} {canEdit} {onitemUpdated} {onupdateError} />
 
   {:else if column.field_identifier === 'status'}
     <!-- Status / Task Checkbox -->

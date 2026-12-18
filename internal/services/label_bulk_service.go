@@ -191,7 +191,7 @@ func (s *LabelApplicationService) applyItemLabels(actor AuditActor, item *models
 		if err := s.labels.ApplyItemLabelDeltaTx(context.Background(), tx, item.ID, added, removed); err != nil {
 			return err
 		}
-		if err := recordLabelChangeFact(s.db, tx, item, before, after, actor); err != nil {
+		if err := s.recordAssignmentChange(tx, item, before, after, actor); err != nil {
 			return err
 		}
 		changed = true

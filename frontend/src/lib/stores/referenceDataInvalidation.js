@@ -1,4 +1,5 @@
 import { API_MUTATION_EVENT } from '../api/core.js';
+import { notifyItemMutation } from '../utils/crossTabSync.js';
 import { collectionEditorOptions } from './collectionEditorOptions.svelte.js';
 import { workspaceDataStore } from './workspaceDataStore.svelte.js';
 
@@ -118,9 +119,18 @@ export function invalidateWorkspaceConfiguration(
 }
 
 /** Subscribe the app shell to successful mutations. Returns an unsubscribe. */
-export function registerReferenceDataInvalidation() {
+export function registerReferenceDataInvalidation(invalidateItems = () => {}) {
   if (typeof window === 'undefined') return () => {};
-  const handler = (event) => applyReferenceInvalidation(event?.detail?.endpoint);
+  const handler = (event) => {
+    const endpoint = event?.detail?.endpoint;
+    const assignment = /^\/items\/(?:(\d+)\/labels(?:\/\d+)?|bulk-labels)$/.exec(endpoint);
+    if (assignment) {
+      notifyItemMutation({ itemId: assignment[1] ?? null });
+      invalidateItems();
+      return;
+    }
+    applyReferenceInvalidation(endpoint);
+  };
   window.addEventListener(API_MUTATION_EVENT, handler);
   return () => window.removeEventListener(API_MUTATION_EVENT, handler);
 }
