@@ -65,22 +65,16 @@
     { id: 'auto_reject', name: 'Auto-reject the request' },
   ];
 
-  const APPROVER_SOURCES = [
-    { id: 'creator', name: 'Creator' },
-    { id: 'assignee', name: 'Assignee' },
-    { id: 'current_user', name: 'Person who triggered the approval' },
-    { id: 'user', name: 'Specific user' },
-    { id: 'regular_field', name: 'Regular field (assignee_id, creator_id, …)' },
-    { id: 'custom_field', name: 'Custom field (user-typed)' },
-    { id: 'role', name: 'Workspace role' },
-    { id: 'group', name: 'Group' },
-  ];
-
-  const REGULAR_FIELD_OPTIONS = [
-    { id: 'assignee_id', name: 'assignee_id' },
-    { id: 'creator_id', name: 'creator_id' },
-    { id: 'reporter_id', name: 'reporter_id' },
-  ];
+  const sourceOptions = $derived([
+    { value: 'creator', label: t('approvalSets.approverSourceCreator') },
+    { value: 'assignee', label: t('approvalSets.approverSourceAssignee') },
+    { value: 'current_user', label: t('approvalSets.approverSourceCurrentUser') },
+    { value: 'user', label: t('approvalSets.approverSourceUser') },
+    { value: 'regular_field', label: t('approvalSets.approverSourceRegularField') },
+    { value: 'custom_field', label: t('approvalSets.approverSourceCustomField') },
+    { value: 'role', label: t('approvalSets.approverSourceRole') },
+    { value: 'group', label: t('approvalSets.approverSourceGroup') },
+  ]);
 
   let approvalSetId = $state(null);
   let isNewMode = $state(false);
@@ -94,6 +88,18 @@
   let roles = $state([]);
   let userCustomFields = $state([]);
   let transitions = $state([]);
+
+  const sourceDetails = $derived({
+    user: { key: 'user_id', label: t('approvalSets.approverUser') },
+    regular_field: {
+      key: 'field_identifier',
+      label: t('approvalSets.approverFieldIdentifier'),
+      items: ['assignee_id', 'creator_id', 'reporter_id'].map(id => ({ id, name: id })),
+    },
+    custom_field: { key: 'field_id', label: t('approvalSets.approverFieldId'), items: userCustomFields },
+    role: { key: 'role_id', label: t('approvalSets.approverRole'), items: roles },
+    group: { key: 'group_id', label: t('approvalSets.approverGroup'), items: groups },
+  });
 
   let formData = $state({
     name: '',
@@ -284,20 +290,28 @@
     return normalizeStep({ display_order: displayOrder, name: 'Approval', approver_source: 'assignee' }, displayOrder);
   }
 
-  // Keep escalation fields coherent: switching to "No escalation" should
-  // wipe the timer and target so saved data matches what the user sees.
-  // Switching to an active action with no timer set seeds a sensible default
-  // so the user can't save a "reassign in 0 hours" misconfiguration.
+  function clearSourceDetails(step, prefix) {
+    for (const { key } of Object.values(sourceDetails)) {
+      step[`${prefix}_${key}`] = key === 'field_identifier' ? '' : null;
+    }
+  }
+
+  function sourceError(step, prefix, label) {
+    const source = step[`${prefix}_source`];
+    if (!source) return t('validation.requiredField', { field: label });
+    const detail = sourceDetails[source];
+    if (!detail || step[`${prefix}_${detail.key}`]) return null;
+    return `${label}: ${t('validation.requiredField', { field: detail.label })}`;
+  }
+
   function syncEscalationFields(step) {
+    if (step.escalation_action !== 'reassign') {
+      step.escalation_target_source = '';
+      clearSourceDetails(step, 'escalation_target');
+      step.max_escalations = null;
+    }
     if (!step.escalation_action) {
       step.escalation_after_hours = null;
-      step.escalation_target_source = '';
-      step.escalation_target_field_identifier = '';
-      step.escalation_target_field_id = null;
-      step.escalation_target_role_id = null;
-      step.escalation_target_group_id = null;
-      step.escalation_target_user_id = null;
-      step.max_escalations = null;
     } else if (!step.escalation_after_hours || step.escalation_after_hours < 1) {
       step.escalation_after_hours = 24;
     }
@@ -349,6 +363,12 @@
           return `Step #${j + 1}: count quorum requires count >= 1.`;
         if (step.quorum_mode === 'percent' && (!step.quorum_percent || step.quorum_percent < 1 || step.quorum_percent > 100))
           return `Step #${j + 1}: percent quorum must be 1..100.`;
+        const approverError = sourceError(step, 'approver', t('approvalSets.approverSource'));
+        if (approverError) return `${step.name} · ${approverError}`;
+        if (step.escalation_action === 'reassign') {
+          const targetError = sourceError(step, 'escalation_target', t('approvalSets.escalationTarget'));
+          if (targetError) return `${step.name} · ${targetError}`;
+        }
       }
     }
     return null;
@@ -394,6 +414,40 @@
     navigate('/admin/approval-sets');
   }
 </script>
+
+{#snippet sourceFields(step, prefix, idx, sIdx)}
+  {@const escalation = prefix === 'escalation_target'}
+  {@const testId = escalation ? 'approval-escalation' : 'approval-approver'}
+  {@const source = step[`${prefix}_source`]}
+  {@const detail = sourceDetails[source]}
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+    <FormField class="mb-0" required label={t(escalation ? 'approvalSets.escalationTarget' : 'approvalSets.approverSource')}>
+      <NativeSelect
+        bind:value={step[`${prefix}_source`]}
+        onchange={() => clearSourceDetails(step, prefix)}
+        options={sourceOptions}
+        placeholder={escalation ? '…' : ''}
+        dataTestid={`${testId}-source-${idx}-${sIdx}`}
+        size="small"
+      />
+    </FormField>
+    {#if detail}
+      {@const key = `${prefix}_${detail.key}`}
+      <FormField class="mb-0" required label={detail.label}>
+        {#if source === 'user'}
+          <UserPicker bind:value={step[key]} {users} />
+        {:else}
+          <NativeSelect
+            bind:value={step[key]}
+            options={[{ value: source === 'regular_field' ? '' : null, label: '…' }, ...detail.items.map(item => ({ value: item.id, label: item.name }))]}
+            dataTestid={`${testId}-value-${idx}-${sIdx}`}
+            size="small"
+          />
+        {/if}
+      </FormField>
+    {/if}
+  </div>
+{/snippet}
 
 <div class="flex-1 min-h-0 overflow-y-auto p-6" style="background-color: var(--ds-surface);" data-testid="approval-set-detail-scroll">
   <div class="max-w-5xl mx-auto">
@@ -486,6 +540,7 @@
           <div class="border rounded" style="border-color: var(--ds-border); background: var(--ds-surface-raised);">
             <div class="flex items-center gap-2 pr-4">
             <button type="button"
+                    data-testid="approval-status-{idx}"
                     class="ds-focus-ring flex-1 flex items-center justify-between p-4 text-left"
                     onclick={() => toggleStatusExpand(idx)}>
               <div class="flex items-center gap-3 min-w-0">
@@ -610,6 +665,7 @@
                       <div class="border rounded" style="border-color: var(--ds-border);">
                         <div class="flex items-center gap-2 pr-3">
                         <button type="button" class="ds-focus-ring flex-1 flex items-center justify-between p-3 text-left"
+                                data-testid="approval-step-{idx}-{sIdx}"
                                 onclick={() => toggleStepExpand(idx, sIdx)}>
                           <div class="flex items-center gap-2 min-w-0">
                             {#if stepExpanded}<ChevronUp class="w-4 h-4" />{:else}<ChevronDown class="w-4 h-4" />{/if}
@@ -681,65 +737,7 @@
                               </div>
                             </div>
 
-                            <div class="grid grid-cols-2 gap-3">
-                              <div>
-                                <FormField class="contents">
-                                <Label>{t('approvalSets.approverSource')}</Label>
-                                <NativeSelect
-                                  bind:value={step.approver_source}
-                                  options={APPROVER_SOURCES.map((source) => ({ value: source.id, label: source.name }))}
-                                  size="small"
-                                />
-                                </FormField>
-                              </div>
-                              <div>
-                                {#if step.approver_source === 'regular_field'}
-                                  <FormField class="contents">
-                                  <Label>{t('approvalSets.approverFieldIdentifier')}</Label>
-                                  <NativeSelect
-                                    bind:value={step.approver_field_identifier}
-                                    options={[{ value: '', label: '…' }, ...REGULAR_FIELD_OPTIONS.map((field) => ({ value: field.id, label: field.name }))]}
-                                    size="small"
-                                  />
-                                  </FormField>
-                                {:else if step.approver_source === 'custom_field'}
-                                  <FormField class="contents">
-                                  <Label>{t('approvalSets.approverFieldId')}</Label>
-                                  <NativeSelect
-                                    bind:value={step.approver_field_id}
-                                    options={[{ value: null, label: '…' }, ...userCustomFields.map((field) => ({ value: field.id, label: field.name }))]}
-                                    size="small"
-                                  />
-                                  </FormField>
-                                {:else if step.approver_source === 'role'}
-                                  <FormField class="contents">
-                                  <Label>{t('approvalSets.approverRole')}</Label>
-                                  <NativeSelect
-                                    bind:value={step.approver_role_id}
-                                    options={[{ value: null, label: '…' }, ...roles.map((role) => ({ value: role.id, label: role.name }))]}
-                                    size="small"
-                                  />
-                                  </FormField>
-                                {:else if step.approver_source === 'group'}
-                                  <FormField class="contents">
-                                  <Label>{t('approvalSets.approverGroup')}</Label>
-                                  <NativeSelect
-                                    bind:value={step.approver_group_id}
-                                    options={[{ value: null, label: '…' }, ...groups.map((group) => ({ value: group.id, label: group.name }))]}
-                                    size="small"
-                                  />
-                                  </FormField>
-                                {:else if step.approver_source === 'user'}
-                                  <FormField class="contents">
-                                  <Label>{t('approvalSets.approverUser')}</Label>
-                                  <UserPicker
-                                    bind:value={step.approver_user_id}
-                                    {users}
-                                  />
-                                  </FormField>
-                                {/if}
-                              </div>
-                            </div>
+                            {@render sourceFields(step, 'approver', idx, sIdx)}
 
                             <Checkbox
                               bind:checked={step.allow_self_approval}
@@ -798,6 +796,7 @@
                                     <label class="flex items-start gap-2 text-sm cursor-pointer p-2 rounded border"
                                            style="border-color: {isSelected ? 'var(--ds-border-bold)' : 'var(--ds-border)'}; background: var(--ds-surface);">
                                       <Radio bind:groupValue={step.escalation_action} value={a.id}
+                                             dataTestid={`approval-escalation-${a.id || 'disabled'}-${idx}-${sIdx}`}
                                              onchange={() => syncEscalationFields(step)} class="mt-0.5" />
                                       <div class="flex-1 min-w-0">
                                         <div style="color: var(--ds-text);">{a.name}</div>
@@ -817,8 +816,8 @@
 
                                 <!-- Per-action sub-config -->
                                 {#if step.escalation_action && step.escalation_action !== ''}
-                                  <div class="mt-3 pl-4 border-l-2 space-y-2" style="border-color: var(--ds-border-bold);">
-                                    <div>
+                                  <div class="mt-3 pl-4 border-l-2 space-y-2" data-testid="approval-escalation-settings-{idx}-{sIdx}" style="border-color: var(--ds-border-bold);">
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                       <TextField
                                         label={t('approvalSets.escalationAfterHours')}
                                         type="number"
@@ -827,30 +826,19 @@
                                         size="small"
                                         bind:value={step.escalation_after_hours}
                                       />
+                                      {#if step.escalation_action === 'reassign'}
+                                        <TextField
+                                          label={t('approvalSets.maxEscalations')}
+                                          type="number"
+                                          min="1"
+                                          placeholder="∞"
+                                          size="small"
+                                          bind:value={step.max_escalations}
+                                        />
+                                      {/if}
                                     </div>
                                     {#if step.escalation_action === 'reassign'}
-                                      <div class="grid grid-cols-2 gap-3">
-                                        <div>
-                                          <FormField class="contents">
-                                          <Label>{t('approvalSets.escalationTarget')}</Label>
-                                          <NativeSelect
-                                            bind:value={step.escalation_target_source}
-                                            options={[{ value: '', label: '…' }, ...APPROVER_SOURCES.map((source) => ({ value: source.id, label: source.name }))]}
-                                            size="small"
-                                          />
-                                          </FormField>
-                                        </div>
-                                        <div>
-                                          <TextField
-                                            label={t('approvalSets.maxEscalations')}
-                                            type="number"
-                                            min="1"
-                                            placeholder="∞"
-                                            size="small"
-                                            bind:value={step.max_escalations}
-                                          />
-                                        </div>
-                                      </div>
+                                      {@render sourceFields(step, 'escalation_target', idx, sIdx)}
                                       <p class="text-xs" style="color: var(--ds-text-subtle);">
                                         {t('approvalSets.chainedNote')}
                                       </p>
