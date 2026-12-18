@@ -4975,6 +4975,14 @@ END $$;
 		ApplySQLite:   applySQLiteApprovalTriggerNullable,
 		Postgres:      `ALTER TABLE approval_requests ALTER COLUMN triggered_by_user_id DROP NOT NULL`,
 	},
+	{
+		Version:       "20261218_workspace_alert_rules",
+		Name:          "Add workspace alert rules for bound teams",
+		CheckSQLite:   sqliteTableCheck("workspace_alert_rules"),
+		CheckPostgres: pgTableCheck("workspace_alert_rules"),
+		SQLite:        workspaceAlertRulesSchema,
+		Postgres:      workspaceAlertRulesSchemaPostgres,
+	},
 }
 
 const userItemActivityRecencyIndexes = `

@@ -1129,6 +1129,9 @@ const (
 	ActionSLAMetricDelete           = "sla_metric.delete"
 	ActionSLATeamBindingCreate      = "sla_team_binding.create"
 	ActionSLATeamBindingDelete      = "sla_team_binding.delete"
+	ActionWorkspaceAlertRuleCreate  = "workspace_alert_rule.create"
+	ActionWorkspaceAlertRuleUpdate  = "workspace_alert_rule.update"
+	ActionWorkspaceAlertRuleDelete  = "workspace_alert_rule.delete"
 
 	// Object translation administration
 	ActionObjectTranslationUpdate = "object_translation.update"
@@ -1269,6 +1272,7 @@ const (
 	ResourceSLAWarningThreshold = "sla_warning_threshold"
 	ResourceSLAMetric           = "sla_metric"
 	ResourceSLATeamBinding      = "sla_team_binding"
+	ResourceWorkspaceAlertRule  = "workspace_alert_rule"
 
 	// Object translation administration
 	ResourceObjectTranslation = "object_translation"

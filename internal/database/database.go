@@ -141,6 +141,9 @@ var slaSchema string
 //go:embed schema/sla_warning_thresholds.sql
 var slaWarningThresholdsSchema string
 
+//go:embed schema/workspace_alert_rules.sql
+var workspaceAlertRulesSchema string
+
 //go:embed schema/sla_import.sql
 var slaImportSchema string
 

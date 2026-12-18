@@ -148,6 +148,9 @@ var slaSchemaPostgres string
 //go:embed schema/sla_warning_thresholds_postgres.sql
 var slaWarningThresholdsSchemaPostgres string
 
+//go:embed schema/workspace_alert_rules_postgres.sql
+var workspaceAlertRulesSchemaPostgres string
+
 //go:embed schema/sla_import_postgres.sql
 var slaImportSchemaPostgres string
 
@@ -690,6 +693,7 @@ func (p *PostgresDB) getPostgresSchemaFiles() []schemaFile {
 		{"teams_postgres.sql", teamsSchemaPostgres},
 		{"sla_postgres.sql", slaSchemaPostgres},
 		{"sla_warning_thresholds_postgres.sql", slaWarningThresholdsSchemaPostgres},
+		{"workspace_alert_rules_postgres.sql", workspaceAlertRulesSchemaPostgres},
 		{"sla_import_postgres.sql", slaImportSchemaPostgres},
 		{"incidents_postgres.sql", incidentsSchemaPostgres},
 		{"condition_sets_postgres.sql", conditionSetsSchemaPostgres},
