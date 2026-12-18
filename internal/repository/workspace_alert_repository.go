@@ -9,7 +9,8 @@ import (
 	"windshift/internal/models"
 )
 
-// WorkspaceAlertRepository owns workspace_alert_rules.
+// WorkspaceAlertRepository owns workspace_alert_rules and
+// user_workspace_alert_optouts.
 type WorkspaceAlertRepository struct {
 	db database.Database
 }
@@ -85,6 +86,66 @@ func (r *WorkspaceAlertRepository) Delete(ctx context.Context, workspaceID, rule
 		return fmt.Errorf("delete workspace alert rule: %w", err)
 	}
 	return requireAffected(result)
+}
+
+// ListSubscriptions returns the workspaces whose bound alert rules target a
+// team the user belongs to directly or through a group.
+func (r *WorkspaceAlertRepository) ListSubscriptions(ctx context.Context, userID int) ([]models.WorkspaceAlertSubscription, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT w.id, w.name, o.user_id IS NOT NULL
+		FROM workspace_alert_rules r
+		JOIN team_workspace_bindings b ON b.team_id = r.team_id AND b.workspace_id = r.workspace_id
+		JOIN workspaces w ON w.id = r.workspace_id
+		LEFT JOIN user_workspace_alert_optouts o ON o.workspace_id = w.id AND o.user_id = ?
+		WHERE r.team_id IN (
+			SELECT team_id FROM team_members WHERE user_id = ?
+			UNION
+			SELECT tg.team_id FROM team_groups tg JOIN group_members gm ON gm.group_id = tg.group_id WHERE gm.user_id = ?
+		)
+		ORDER BY w.name, w.id`, userID, userID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list workspace alert subscriptions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var subscriptions []models.WorkspaceAlertSubscription
+	for rows.Next() {
+		var subscription models.WorkspaceAlertSubscription
+		if err := rows.Scan(&subscription.WorkspaceID, &subscription.WorkspaceName, &subscription.Muted); err != nil {
+			return nil, fmt.Errorf("scan workspace alert subscription: %w", err)
+		}
+		subscriptions = append(subscriptions, subscription)
+	}
+	return subscriptions, rows.Err()
+}
+
+// SetMuted stores or clears a user's opt-out for one workspace.
+func (r *WorkspaceAlertRepository) SetMuted(ctx context.Context, userID, workspaceID int, muted bool) error {
+	query := `DELETE FROM user_workspace_alert_optouts WHERE user_id = ? AND workspace_id = ?`
+	if muted {
+		query = `INSERT INTO user_workspace_alert_optouts (user_id, workspace_id) VALUES (?, ?)
+			ON CONFLICT (user_id, workspace_id) DO NOTHING`
+	}
+	if _, err := r.db.ExecWriteContext(ctx, query, userID, workspaceID); err != nil {
+		return fmt.Errorf("set workspace alert opt-out: %w", err)
+	}
+	return nil
+}
+
+// MutedUsers returns the users who opted out of a workspace's alerts.
+func (r *WorkspaceAlertRepository) MutedUsers(ctx context.Context, workspaceID int) (map[int]bool, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT user_id FROM user_workspace_alert_optouts WHERE workspace_id = ?`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("list workspace alert opt-outs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	muted := map[int]bool{}
+	for rows.Next() {
+		var userID int
+		if err := rows.Scan(&userID); err != nil {
+			return nil, fmt.Errorf("scan workspace alert opt-out: %w", err)
+		}
+		muted[userID] = true
+	}
+	return muted, rows.Err()
 }
 
 func (r *WorkspaceAlertRepository) query(ctx context.Context, query string, args ...any) ([]models.WorkspaceAlertRule, error) {

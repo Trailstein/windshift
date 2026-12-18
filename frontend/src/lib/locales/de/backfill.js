@@ -1053,6 +1053,8 @@ export default {
       "openTeamBindings": "Teamzugriff öffnen",
       "loadFailed": "Alarmierungseinstellungen konnten nicht geladen werden",
       "saveFailed": "Alarmierungseinstellung konnte nicht gespeichert werden",
+      "profileTitle": "Arbeitsbereich-Alarmierung",
+      "profileDescription": "Sie erhalten Alarme aus diesen Arbeitsbereichen, weil eines Ihrer Teams dort gebunden ist. Schalten Sie einen Arbeitsbereich aus, um nur noch die normalen Benachrichtigungen zu erhalten – etwa zu Ihren eigenen Vorgängen und zu Erwähnungen.",
     },
     "serviceLevels": {
       "addCondition": "Bedingung hinzufügen",

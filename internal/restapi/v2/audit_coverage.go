@@ -341,6 +341,7 @@ var auditSpecRegistry = map[string]AuditKind{
 	"putTeamsTeamIdWorkingCalendarsCalendarId":                     AuditRecorder,
 	"putTimeProjectCategoriesOrder":                                AuditService,
 	"putTransitionsTransitionIdScreen":                             AuditRecorder,
+	"putUsersMeWorkspaceAlertsWorkspaceId":                         AuditRecorder,
 	"putWorkflowsWorkflowIdTransitions":                            AuditService,
 	"putWorkspaceRolesWorkspaceRoleId":                             AuditService,
 	"putWorkspacesWorkspaceIdAlertRulesRuleId":                     AuditRecorder,

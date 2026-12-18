@@ -22,3 +22,11 @@ type WorkspaceAlertRule struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 	TeamName    string    `json:"team_name,omitempty"`
 }
+
+// WorkspaceAlertSubscription is a workspace whose alert rules reach a user
+// through team membership, and whether the user muted them.
+type WorkspaceAlertSubscription struct {
+	WorkspaceID   int    `json:"workspace_id"`
+	WorkspaceName string `json:"workspace_name"`
+	Muted         bool   `json:"muted"`
+}

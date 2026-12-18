@@ -1079,6 +1079,8 @@ export default {
       openTeamBindings: 'Open team access',
       loadFailed: 'Failed to load alerting settings',
       saveFailed: 'Failed to save the alert setting',
+      profileTitle: 'Workspace alerting',
+      profileDescription: 'You receive alerts from these workspaces because one of your teams is bound to them. Turn a workspace off to receive only your regular notifications, such as for your own items and mentions.',
     },
     serviceLevels: {
       tabs: {

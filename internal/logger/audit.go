@@ -1132,6 +1132,7 @@ const (
 	ActionWorkspaceAlertRuleCreate  = "workspace_alert_rule.create"
 	ActionWorkspaceAlertRuleUpdate  = "workspace_alert_rule.update"
 	ActionWorkspaceAlertRuleDelete  = "workspace_alert_rule.delete"
+	ActionWorkspaceAlertMuteUpdate  = "workspace_alert_mute.update"
 
 	// Object translation administration
 	ActionObjectTranslationUpdate = "object_translation.update"
@@ -1273,6 +1274,7 @@ const (
 	ResourceSLAMetric           = "sla_metric"
 	ResourceSLATeamBinding      = "sla_team_binding"
 	ResourceWorkspaceAlertRule  = "workspace_alert_rule"
+	ResourceWorkspaceAlertMute  = "workspace_alert_mute"
 
 	// Object translation administration
 	ResourceObjectTranslation = "object_translation"

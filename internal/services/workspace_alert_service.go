@@ -95,8 +95,9 @@ func (s *WorkspaceAlertService) validate(ctx context.Context, rule *models.Works
 	return ErrWorkspaceAlertTeamNotBound
 }
 
-// recipients returns the unfiltered members of every bound team whose rule
-// matches the event. Teams without eligible members contribute nobody.
+// recipients returns the members of every bound team whose rule matches the
+// event, except users who muted the workspace. Permissions are checked by the
+// caller. Teams without eligible members contribute nobody.
 func (s *WorkspaceAlertService) recipients(ctx context.Context, event *NotificationEvent) ([]int, error) {
 	if s == nil {
 		return nil, nil
@@ -118,5 +119,37 @@ func (s *WorkspaceAlertService) recipients(ctx context.Context, event *Notificat
 		}
 		userIDs = append(userIDs, members...)
 	}
-	return userIDs, nil
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	muted, err := s.repo.MutedUsers(ctx, event.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(userIDs, func(userID int) bool { return muted[userID] }), nil
+}
+
+// ListSubscriptions returns the workspaces whose alert rules reach the user.
+func (s *WorkspaceAlertService) ListSubscriptions(ctx context.Context, userID int) ([]models.WorkspaceAlertSubscription, error) {
+	return s.repo.ListSubscriptions(ctx, userID)
+}
+
+// SetMuted mutes or unmutes workspace alerting for the user. Only workspaces
+// whose alert rules reach the user can be changed.
+func (s *WorkspaceAlertService) SetMuted(ctx context.Context, userID, workspaceID int, muted bool) (*models.WorkspaceAlertSubscription, error) {
+	subscriptions, err := s.repo.ListSubscriptions(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range subscriptions {
+		if subscriptions[i].WorkspaceID != workspaceID {
+			continue
+		}
+		if err := s.repo.SetMuted(ctx, userID, workspaceID, muted); err != nil {
+			return nil, err
+		}
+		subscriptions[i].Muted = muted
+		return &subscriptions[i], nil
+	}
+	return nil, repository.ErrNotFound
 }

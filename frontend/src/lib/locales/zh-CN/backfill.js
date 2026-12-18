@@ -1095,6 +1095,8 @@ export default {
       "openTeamBindings": "打开团队访问",
       "loadFailed": "无法加载告警设置",
       "saveFailed": "无法保存告警设置",
+      "profileTitle": "工作区告警",
+      "profileDescription": "由于您的某个团队绑定到这些工作区，您会收到来自它们的告警。关闭某个工作区后，您只会收到常规通知，例如有关您自己的事项和提及的通知。",
     },
     "serviceLevels": {
       "addCondition": "添加条件",

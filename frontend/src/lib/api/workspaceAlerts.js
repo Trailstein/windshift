@@ -16,4 +16,10 @@ export const workspaceAlerts = {
     }),
   remove: (workspaceId, ruleId) =>
     fetchV2Data(`${base(workspaceId)}/${ruleId}`, { method: 'DELETE' }),
+  listMine: () => fetchV2Data('/users/me/workspace-alerts'),
+  setMuted: (workspaceId, muted) =>
+    fetchV2Data(`/users/me/workspace-alerts/${workspaceId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ muted }),
+    }),
 };

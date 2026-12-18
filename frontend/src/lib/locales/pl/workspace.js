@@ -1111,6 +1111,8 @@ export default {
       openTeamBindings: 'Otwórz dostęp zespołu',
       loadFailed: 'Nie udało się wczytać ustawień alertów',
       saveFailed: 'Nie udało się zapisać ustawienia alertu',
+      profileTitle: 'Alerty przestrzeni roboczych',
+      profileDescription: 'Otrzymujesz alerty z tych przestrzeni roboczych, ponieważ jest z nimi powiązany jeden z Twoich zespołów. Wyłącz przestrzeń, aby otrzymywać tylko zwykłe powiadomienia, np. o Twoich elementach i wzmiankach.',
     },
     serviceLevels: {
       tabs: {

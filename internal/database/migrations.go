@@ -4983,6 +4983,14 @@ END $$;
 		SQLite:        workspaceAlertRulesSchema,
 		Postgres:      workspaceAlertRulesSchemaPostgres,
 	},
+	{
+		Version:       "20261218_user_workspace_alert_optouts",
+		Name:          "Let users mute workspace alerting",
+		CheckSQLite:   sqliteTableCheck("user_workspace_alert_optouts"),
+		CheckPostgres: pgTableCheck("user_workspace_alert_optouts"),
+		SQLite:        userWorkspaceAlertOptoutsSchema,
+		Postgres:      userWorkspaceAlertOptoutsSchemaPostgres,
+	},
 }
 
 const userItemActivityRecencyIndexes = `

@@ -1079,6 +1079,8 @@ export default {
       openTeamBindings: 'Teamtoegang openen',
       loadFailed: 'Waarschuwingsinstellingen laden mislukt',
       saveFailed: 'Waarschuwingsinstelling opslaan mislukt',
+      profileTitle: 'Werkruimtewaarschuwingen',
+      profileDescription: 'Je ontvangt waarschuwingen uit deze werkruimten omdat een van je teams eraan gekoppeld is. Zet een werkruimte uit om alleen je gewone meldingen te ontvangen, zoals over je eigen items en vermeldingen.',
     },
     serviceLevels: {
       tabs: {

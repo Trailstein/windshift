@@ -12,12 +12,19 @@ import (
 
 // registerWorkspaceAlertRoutes publishes alert rules that notify teams bound to
 // a workspace on the v2 session surface. Managing them requires workspace
-// administration and is done from the workspace settings.
+// administration and is done from the workspace settings. Every user can mute
+// the alerting of workspaces that reach them from their profile.
 func registerWorkspaceAlertRoutes(builder *routeBuilder, deps Deps) {
 	builder.SessionRead("/workspaces/{workspace_id}/alert-rules", listWorkspaceAlertRules(deps))
 	builder.SessionJSON(http.MethodPost, "/workspaces/{workspace_id}/alert-rules", http.StatusCreated, false, createWorkspaceAlertRule(deps))
 	builder.SessionJSON(http.MethodPut, "/workspaces/{workspace_id}/alert-rules/{rule_id}", http.StatusOK, false, updateWorkspaceAlertRule(deps))
 	builder.SessionCommand(http.MethodDelete, "/workspaces/{workspace_id}/alert-rules/{rule_id}", deleteWorkspaceAlertRule(deps))
+	builder.SessionRead("/users/me/workspace-alerts", listMyWorkspaceAlerts(deps))
+	builder.SessionJSON(http.MethodPut, "/users/me/workspace-alerts/{workspace_id}", http.StatusOK, false, setMyWorkspaceAlertMuted(deps))
+}
+
+type workspaceAlertMuteRequest struct {
+	Muted bool `json:"muted"`
 }
 
 type workspaceAlertRuleRequest struct {
@@ -93,6 +100,57 @@ func deleteWorkspaceAlertRule(deps Deps) commandOperation {
 		}
 		logger.Record(r, logger.ActionWorkspaceAlertRuleDelete, logger.ResourceWorkspaceAlertRule, &ruleID, "", map[string]any{"workspace_id": workspaceID})
 		return nil
+	}
+}
+
+func listMyWorkspaceAlerts(deps Deps) readOperation[[]models.WorkspaceAlertSubscription] {
+	return func(r *http.Request) ([]models.WorkspaceAlertSubscription, error) {
+		if deps.WorkspaceAlerts == nil {
+			return nil, newError(http.StatusNotFound, "not_found", "Workspace alerts are not available")
+		}
+		user, err := principal(r)
+		if err != nil {
+			return nil, err
+		}
+		subscriptions, err := deps.WorkspaceAlerts.ListSubscriptions(r.Context(), user.ID)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		visible := []models.WorkspaceAlertSubscription{}
+		for _, subscription := range subscriptions {
+			ok, err := deps.Access.CanViewWorkspace(user.ID, subscription.WorkspaceID)
+			if err != nil {
+				return nil, internalError(err)
+			}
+			if ok {
+				visible = append(visible, subscription)
+			}
+		}
+		return visible, nil
+	}
+}
+
+func setMyWorkspaceAlertMuted(deps Deps) jsonOperation[workspaceAlertMuteRequest, *models.WorkspaceAlertSubscription] {
+	return func(r *http.Request, request workspaceAlertMuteRequest) (*models.WorkspaceAlertSubscription, error) {
+		if deps.WorkspaceAlerts == nil {
+			return nil, newError(http.StatusNotFound, "not_found", "Workspace alerts are not available")
+		}
+		user, workspaceID, err := principalAndWorkspace(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireWorkspace(deps.Access.CanViewWorkspace, user.ID, workspaceID); err != nil {
+			return nil, err
+		}
+		subscription, err := deps.WorkspaceAlerts.SetMuted(r.Context(), user.ID, workspaceID, request.Muted)
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, newError(http.StatusNotFound, "not_found", "Workspace has no alerting for this user")
+		}
+		if err != nil {
+			return nil, internalError(err)
+		}
+		logger.Record(r, logger.ActionWorkspaceAlertMuteUpdate, logger.ResourceWorkspaceAlertMute, &workspaceID, "", map[string]any{"workspace_id": workspaceID, "muted": request.Muted})
+		return subscription, nil
 	}
 }
 

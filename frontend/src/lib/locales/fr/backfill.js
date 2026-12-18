@@ -1253,6 +1253,8 @@ export default {
       "openTeamBindings": "Ouvrir l’accès des équipes",
       "loadFailed": "Impossible de charger les paramètres d’alerte",
       "saveFailed": "Impossible d’enregistrer le paramètre d’alerte",
+      "profileTitle": "Alertes des espaces de travail",
+      "profileDescription": "Vous recevez des alertes de ces espaces de travail, car l’une de vos équipes y est liée. Désactivez un espace pour ne recevoir que vos notifications habituelles, par exemple sur vos propres éléments et vos mentions.",
     },
     "serviceLevels": {
       "addCondition": "Ajouter une condition",
