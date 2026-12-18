@@ -41,10 +41,12 @@
   let {
     nameInputRef = $bindable(null),
     formStore = workItemFormStore,
+    workspaceOptions = null,
   } = $props();
 
   // Use the store
   let store = $derived(formStore);
+  const workspaceChoices = $derived(workspaceOptions ?? $workspacesStore.regularWorkspaces);
 
   // Track priority object for display (not persisted)
   let selectedPriorityObj = $state(null);
@@ -134,8 +136,8 @@
   // workspaces where item.create is held (the create endpoint denies the
   // rest with 404).
   $effect(() => {
-    if (!store.formData.workspace_id && store.storedWorkspaceId && $workspacesStore.regularWorkspaces.length > 0) {
-      store.applyStoredWorkspace($workspacesStore.regularWorkspaces.filter((workspace) => workspacePermissions.canCreate(workspace.id)));
+    if (!store.formData.workspace_id && store.storedWorkspaceId && workspaceChoices.length > 0) {
+      store.applyStoredWorkspace(workspaceChoices.filter((workspace) => workspacePermissions.canCreate(workspace.id)));
     }
   });
 
@@ -165,7 +167,7 @@
 
   // Auto-select first workspace if only one exists
   $effect(() => {
-    const workspaces = $workspacesStore.regularWorkspaces;
+    const workspaces = workspaceChoices;
     if (workspaces.length === 1 && !store.formData.workspace_id && workspacePermissions.canCreate(workspaces[0].id)) {
       store.setWorkspace(workspaces[0]);
     }
@@ -173,8 +175,8 @@
 
   // Sync selectedWorkspace when formData.workspace_id changes externally
   $effect(() => {
-    if (store.formData.workspace_id && $workspacesStore.regularWorkspaces.length > 0) {
-      const workspace = $workspacesStore.regularWorkspaces.find(w => w.id === store.formData.workspace_id);
+    if (store.formData.workspace_id && workspaceChoices.length > 0) {
+      const workspace = workspaceChoices.find(w => w.id === store.formData.workspace_id);
       if (workspace && (!store.selectedWorkspace || store.selectedWorkspace.id !== workspace.id)) {
         store.selectedWorkspace = workspace;
       }
@@ -259,7 +261,7 @@
   <!-- Field Chips Row -->
   <div class="flex flex-wrap items-center gap-2 pt-2 border-t" style="border-color: var(--ds-border);">
     <!-- Item Type Chip -->
-    {#if store.availableItemTypes.length >= 1}
+    {#if store.availableItemTypes.length && (!workspaceOptions || store.formData.workspace_id)}
       <!-- Keep the picker inert until the workspace's config set resolves:
            applying its item-type restrictions late re-renders the option list
            (and can switch the selection), which hijacks an in-flight click
@@ -280,7 +282,7 @@
         {/snippet}
         {#snippet itemSnippet({ item })}
           <ItemTypeIcon itemType={item} />
-          <span>{objectDisplayName(item, 'item_type')}</span>
+          <span data-testid={`create-item-type-name-${item.id}`}>{objectDisplayName(item, 'item_type')}</span>
         {/snippet}
       </ChipPicker>
     {/if}

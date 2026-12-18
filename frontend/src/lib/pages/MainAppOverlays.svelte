@@ -21,6 +21,7 @@
     createModalInitialType = 'work-item',
     createModalWorkspaceId = null,
     createModalParentContext = null,
+    createModalBoardContext = null,
     createModalSkipNavigate = false,
     onclosecreate,
     onclosecommand = () => {},
@@ -199,6 +200,8 @@
     initialType={createModalInitialType}
     initialWorkspaceId={createModalWorkspaceId}
     initialParentContext={createModalParentContext}
+    boardContext={createModalBoardContext}
+    lockedType={createModalBoardContext ? 'work-item' : null}
     skipNavigate={createModalSkipNavigate}
     onclose={onclosecreate}
   />

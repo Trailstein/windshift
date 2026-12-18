@@ -15,6 +15,8 @@
   import { items } from '../api/items.js';
   import ItemTypeIcon from '../components/ItemTypeIcon.svelte';
   import ItemKey from '../components/ItemKey.svelte';
+  import StatusPill from '../components/StatusPill.svelte';
+  import Columns3 from '@lucide/svelte/icons/columns-3';
   import { childItemTypesForParent, canHaveChildren } from '../utils/hierarchy.js';
   import { collections } from '../api/collections.js';
   import X from '@lucide/svelte/icons/x';
@@ -26,6 +28,7 @@
   import FileText from '@lucide/svelte/icons/file-text';
   import { t } from '../stores/i18n.svelte.js';
   import Button from '../components/Button.svelte';
+  import AlertBox from '../components/AlertBox.svelte';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
   import CreateFormFrame from '../forms/CreateFormFrame.svelte';
   import ChipPicker from '../pickers/ChipPicker.svelte';
@@ -55,16 +58,62 @@
     initialType = 'work-item',
     initialWorkspaceId = null,
     initialParentContext = null,
+    boardContext = null,
     skipNavigate = false,
     onclose = null,
     oncreated = null
   } = $props();
+
+  const workspaceOptions = $derived(boardContext?.workspaces() ?? null);
+  const boardWorkspace = $derived(workspaceOptions?.find(workspace =>
+    workspace.id === workItemFormStore.formData.workspace_id
+  ));
+  const configReady = $derived(boardWorkspace &&
+    workItemFormStore.configSetLoadedForWorkspace === boardWorkspace.id);
+  const boardType = $derived(configReady && workItemFormStore.currentConfigSet
+    ? workItemFormStore.selectedItemType : null);
+  let workflow = $state.raw(null);
+
+  $effect(() => {
+    const workspaceId = boardWorkspace?.id;
+    const typeId = boardType?.id;
+    workflow = null;
+    if (!isOpen || !workspaceId || !typeId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    workspaces.getStatuses(workspaceId, typeId, { signal }).then(statuses => {
+      if (!signal.aborted) workflow = { statuses };
+    }).catch(error => {
+      if (signal.aborted) return;
+      surfaceError(error, { silent: true, context: 'boardCreateStatuses' });
+      workflow = { failed: true };
+    });
+    return () => controller.abort();
+  });
+
+  const placement = $derived(boardContext?.placement(boardWorkspace, boardType, workflow?.statuses));
+  const destination = $derived(boardContext?.spotlight(workItemFormStore.formData, workItemFormStore.parentItem));
+  const boardWarning = $derived.by(() => {
+    if (!boardContext) return null;
+    if (!typeAllowed || (configReady && workItemFormStore.itemTypesLoaded && !boardType)) {
+      return t('collections.boardCreateUnavailable');
+    }
+    if (!boardType) return null;
+    if (!placement) return t('collections.boardCreateStatusUnavailable', { column: boardContext.name });
+    if (!placement.verified || workflow?.failed || boardContext.searching() || !destination ||
+        (boardContext.iteration && workItemFormStore.formData.iteration_id !== boardContext.iteration.id)) {
+      return t('collections.boardCreateMayBeHidden');
+    }
+    return null;
+  });
+  const spotlight = $derived(boardWarning ? null : destination);
 
   const localMilestoneWorkspaceId = $derived(
     initialWorkspaceId && workspacePermissions.canEdit(initialWorkspaceId) ? Number(initialWorkspaceId) : null
   );
 
   const canCreateWorkItem = $derived.by(() => {
+    if (workspaceOptions) return workspaceOptions.length > 0 || !$workspacesStore.loaded;
     if (typeof workspacePermissions.canCreate !== 'function') return true;
     if (workspacePermissions.loading) return true;
     const personalId = $workspacesStore.personalWorkspace?.id;
@@ -299,6 +348,7 @@
     if (!typeAllowed) return false;
     switch (selectedType) {
       case 'work-item':
+        if (boardContext && (!boardType || !placement || !workflow)) return false;
         return workItemFormStore.formData.name.trim() !== '' && workItemFormStore.formData.workspace_id;
       case 'milestone':
         return milestoneFormData.name.trim() !== '' && milestoneFormData.target_date;
@@ -455,7 +505,7 @@
   }
 
   async function handleSubmit() {
-    if (submitting || !typeAllowed) return;
+    if (submitting || !isFormValid) return;
     submitting = true;
     try {
       if (selectedType === 'work-item') {
@@ -465,6 +515,7 @@
         }
 
         const formData = workItemFormStore.getFormData();
+        if (boardContext) formData.status_id = placement.statusId;
 
         if (!formData.workspace_id) {
           errorToast('Please select a workspace');
@@ -499,16 +550,19 @@
         }
 
         window.dispatchEvent(new CustomEvent('refresh-work-items', {
-          detail: { item: result, itemId: result.id, parentId: formData.parent_id ?? null }
+          detail: {
+            item: result, itemId: result.id, parentId: formData.parent_id ?? null,
+            ...(boardContext && { boardCreate: true }),
+          }
         }));
         oncreated?.(result);
 
         // When creating a child issue, stay on the parent so the user can see the new
         // child appear in the children list rather than being navigated away.
-        const shouldNavigate = !formData.parent_id && shouldNavigateAfterCreate($currentRoute.view);
+        const shouldNavigate = !boardContext && !formData.parent_id && shouldNavigateAfterCreate($currentRoute.view);
         if (shouldNavigate) {
           navigate(`/workspaces/${formData.workspace_id}/items/${result.id}`);
-        } else {
+        } else if (!boardContext) {
           showCreatedItemToast(result);
         }
         recoverableItemId = null;
@@ -647,6 +701,17 @@
   });
 
   $effect(() => {
+    if (!isOpen || !boardContext) return;
+    const { allowsType, milestoneId, iteration } = boardContext;
+    untrack(() => {
+      workItemFormStore.setItemTypeFilter(allowsType);
+      if (milestoneId) workItemFormStore.formData.milestone_ids = [milestoneId];
+      if (iteration) workItemFormStore.formData.iteration_id = iteration.id;
+    });
+    return () => untrack(() => workItemFormStore.setItemTypeFilter(null));
+  });
+
+  $effect(() => {
     if (isOpen && initialParentContext) {
       untrack(() => workItemFormStore.setParentItem(
         initialParentContext.parent,
@@ -685,7 +750,7 @@
     if ($workspacesStore.regularWorkspaces.length === 0) {
       await loadWorkspaces();
     }
-    const workspace = $workspacesStore.regularWorkspaces.find(w => w.id === workspaceIdNum);
+    const workspace = (workspaceOptions ?? $workspacesStore.regularWorkspaces).find(w => w.id === workspaceIdNum);
     if (workspace) {
       // Skip the work-item pre-selection when item.create is missing; the
       // picker offers the alternatives instead of a guaranteed denial.
@@ -720,7 +785,21 @@
 </script>
 
 <!-- shortcut-guard-exempt: Cmd+Enter is dispatched by the active overlay through onKeydown. -->
-<ModalBackdrop bind:show={isOpen} onKeydown={handleKeydown} initialFocus='input:not([type="hidden"]):not([tabindex="-1"])' opacity={0.4} align="top" paddingTop="pt-16" scrollable zIndex={60} closeOnClick={false} onclose={close}>
+<ModalBackdrop
+  bind:show={isOpen}
+  {spotlight}
+  spotlightPanelWidth="38rem"
+  returnFocus={boardContext?.trigger}
+  onKeydown={handleKeydown}
+  initialFocus='input:not([type="hidden"]):not([tabindex="-1"])'
+  opacity={0.4}
+  align="top"
+  paddingTop="pt-16"
+  scrollable
+  zIndex={60}
+  closeOnClick={false}
+  onclose={close}
+>
     <CreateFormFrame dataTestid="create-modal" maxWidth="max-w-xl">
       {#snippet header()}
         <!-- Type Selector FIRST (independent of workspace) -->
@@ -746,10 +825,12 @@
         <!-- Workspace Selector (only for work-items) -->
         {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
           <WorkspacePicker
+            items={workspaceOptions}
+            disabled={workspaceOptions?.length === 0}
             value={workItemFormStore.formData.workspace_id}
             multiple={false}
             filterWorkspace={(workspace) => workspacePermissions.canCreate(workspace.id)}
-            placeholder={t('workspaces.workspace')}
+            placeholder={t(boardContext ? 'workspaces.selectWorkspace' : 'workspaces.workspace')}
             ariaLabel={t('workspaces.workspace')}
             triggerTestid="create-workspace-chip"
             searchTestid="create-workspace-chip-search"
@@ -799,7 +880,7 @@
           <ChevronRight size={14} style="color: var(--ds-text-subtle);" />
         {/if}
 
-        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && !lockedType}
+        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && (!lockedType || boardContext)}
           <ChipPicker
             value={pickedParent?.id ?? null}
             items={parentItems}
@@ -851,6 +932,7 @@
       {#snippet body()}
         {#if typeAllowed && selectedType === 'work-item'}
           <WorkItemForm
+            {workspaceOptions}
             bind:nameInputRef={nameInputRef}
           />
         {:else if typeAllowed && selectedType === 'milestone'}
@@ -878,9 +960,28 @@
             bind:nameInputRef={nameInputRef}
           />
         {/if}
+        {#if boardWarning}
+          <AlertBox id="board-create-warning" role="status" class="mt-3" variant="warning" message={boardWarning} />
+        {/if}
       {/snippet}
 
       {#snippet footer()}
+        {#if boardContext && placement}
+          <div class="mr-auto flex min-w-0 items-center gap-2 pr-3 text-ds-text-subtle" data-testid="create-board-destination">
+            <Columns3 size={16} class="shrink-0" />
+            <div class="truncate" title={boardContext.name}>
+              <StatusPill name={boardContext.name} color={boardContext.color} />
+            </div>
+            {#if spotlight?.laneName}
+              <ChevronRight size={12} class="shrink-0" />
+              <span class="truncate text-xs" title={spotlight.laneName}>{spotlight.laneName}</span>
+            {/if}
+            {#if boardContext.iteration && workItemFormStore.formData.iteration_id === boardContext.iteration.id}
+              <ChevronRight size={12} class="shrink-0" />
+              <span class="truncate text-xs" title={boardContext.iteration.name}>{boardContext.iteration.name}</span>
+            {/if}
+          </div>
+        {/if}
         <Button
           id="create-modal-submit"
           onclick={handleSubmit}

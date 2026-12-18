@@ -83,6 +83,7 @@ class WorkItemFormStore {
   selectedWorkspace = $state(null);
   parentItem = $state(null);
   restrictedItemTypes = $state(null);
+  #itemTypeFilter = null;
 
   // === Data Loading State ===
   users = $state([]);
@@ -156,6 +157,7 @@ class WorkItemFormStore {
     return { signal: this.#controller.signal };
   }
   #milestonesLoadToken = 0;
+  #configLoadToken = 0;
   #iterationsLoadToken = 0;
   #timeProjectsLoadToken = 0;
 
@@ -469,7 +471,7 @@ class WorkItemFormStore {
     }
     try {
       const workspace = await workspaces.get(workspaceId, this.#readOptions());
-      if (generation !== this.#generation) return;
+      if (generation !== this.#generation || this.formData.workspace_id !== workspaceId) return;
       this.workspaceDetails = workspace;
       await Promise.all([
         this.loadMilestones(workspaceId),
@@ -477,7 +479,7 @@ class WorkItemFormStore {
         this.loadTimeProjects(workspaceId),
       ]);
     } catch (error) {
-      if (generation !== this.#generation) return;
+      if (generation !== this.#generation || this.formData.workspace_id !== workspaceId) return;
       console.error('Failed to load workspace details:', error);
       this.workspaceDetails = null;
       this.#filterMilestones();
@@ -511,9 +513,12 @@ class WorkItemFormStore {
     }
   }
 
-  /**
-   * Update available item types based on restrictions and config set.
-   */
+  setItemTypeFilter(filter) {
+    if (this.#itemTypeFilter === filter) return;
+    this.#itemTypeFilter = filter;
+    this.#updateAvailableItemTypes();
+  }
+
   #updateAvailableItemTypes() {
     let baseTypes = this.itemTypes;
 
@@ -532,15 +537,13 @@ class WorkItemFormStore {
       baseTypes = baseTypes.filter((t) => allowedItemTypeIds.includes(t.id));
     }
 
+    if (this.#itemTypeFilter) {
+      baseTypes = baseTypes.filter((type) => this.#itemTypeFilter(this.selectedWorkspace, type));
+    }
     this.availableItemTypes = sortItemTypesByHierarchy(baseTypes);
 
     // Auto-select first item type if current is invalid
-    if (
-      this.availableItemTypes.length > 0 &&
-      !this.availableItemTypes.find((t) => t.id === this.formData.item_type_id)
-    ) {
-      this.formData.item_type_id = this.availableItemTypes[0].id;
-    }
+    if (!this.selectedItemType) this.formData.item_type_id = this.availableItemTypes[0]?.id ?? null;
 
     // Load templates for the resolved type so a mandatory template auto-applies
     // before the create modal's editor mounts (WI-438).
@@ -570,11 +573,11 @@ class WorkItemFormStore {
    * the parts the create flow needs onto currentConfigSet.
    */
   async loadConfigSetForWorkspace(workspaceId) {
-    const generation = this.#generation;
+    const token = ++this.#configLoadToken;
     if (this.configSetLoadedForWorkspace === workspaceId) return;
     try {
       const config = await this.#effectiveConfig(workspaceId, null);
-      if (generation !== this.#generation) return;
+      if (token !== this.#configLoadToken) return;
       this.currentConfigSet = config
         ? {
             priorities_detailed: config.priorities || [],
@@ -585,7 +588,7 @@ class WorkItemFormStore {
       this.configSetLoadedForWorkspace = workspaceId;
       this.#updateAvailableItemTypes();
     } catch (error) {
-      if (generation !== this.#generation) return;
+      if (token !== this.#configLoadToken) return;
       console.error('Failed to load config set:', error);
       this.currentConfigSet = null;
       this.configSetLoadedForWorkspace = workspaceId;
@@ -696,6 +699,11 @@ class WorkItemFormStore {
     if (this.formData.workspace_id && this.formData.workspace_id !== nextWorkspaceID) {
       this.formData.label_names = [];
       this.selectedLabels = [];
+      this.formData.milestone_ids = this.formData.milestone_ids.filter(
+        (id) => !this.milestones.some((milestone) => milestone.id === id && !milestone.is_global)
+      );
+      if (!this.selectedIteration?.is_global) this.formData.iteration_id = null;
+      this.formData.project_id = null;
     }
     this.selectedWorkspace = workspace;
     this.formData.workspace_id = nextWorkspaceID;
@@ -1106,6 +1114,7 @@ class WorkItemFormStore {
    * Reset form state while keeping loaded reference data.
    */
   resetForm() {
+    this.#configLoadToken++;
     this.formData = defaultFormData({
       itemTypeId: this.availableItemTypes.length > 0 ? this.availableItemTypes[0].id : null,
     });
@@ -1126,6 +1135,7 @@ class WorkItemFormStore {
 
     // Reset cache keys to force reload for new workspace/item type
     this.configSetLoadedForWorkspace = null;
+    this.setItemTypeFilter(null);
     this.screenFieldsLoadedForKey = null;
     this.storedItemTypeApplied = false;
     this.configSetDefaultApplied = false;

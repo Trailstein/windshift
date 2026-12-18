@@ -7,7 +7,6 @@
   import TransitionScreenModal from '../../dialogs/TransitionScreenModal.svelte';
   import { resolveTransitionScreen } from '../../utils/transitionScreens.js';
   import { collections as collectionsApi } from '../../api/collections.js';
-  import { workspaces as workspacesApi } from '../../api/workspaces.js';
   import { iterations as iterationsApi } from '../../api/planning.js';
   import { navigate } from '../../router.js';
   import {
@@ -16,7 +15,6 @@
     scheduleCollectionReconciliation,
   } from '../../stores/collectionContext.js';
   import { useGradientStyles, loadWorkspaceGradient } from '../../stores/workspaceGradient.svelte.js';
-  import QuickAddForm from './QuickAddForm.svelte';
   import { resolveCreatedItemMembership } from './collectionService.js';
   import {
     boardStatusIdForItem,
@@ -46,6 +44,7 @@
   } from './swimlanes.js';
   import { confirm } from '../../composables/useConfirm.js';
   import { resolveBoardWorkspaces } from './boardWorkspaces.js';
+  import { boardCreateScope } from './boardCreateScope.js';
   import { infoToast, successToast, warningToast, surfaceError } from '../../stores/toasts.svelte.js';
   import Plus from '@lucide/svelte/icons/plus';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -185,8 +184,6 @@
   const dependencyLoader = createDependencyLoader({ batchWindowMs: 32 });
   onDestroy(dependencyLoader.reset);
 
-  // Quick-add state per column
-  let quickAddState = $state({});
   let workspaces = $derived($workspacesStore.regularWorkspaces || []);
   let directoryReady = $derived($workspacesStore.loaded);
   // A directory that failed before ever loading leaves quick-add without any
@@ -229,8 +226,11 @@
   let creatableWorkspaces = $derived(
     availableWorkspaces.filter((workspace) => workspacePermissions.canCreate(workspace.id))
   );
-  const quickAddItemTypesByWorkspace = new Map();
-  let quickAddTypeLoadToken = 0;
+  const resolvePlacement = $derived(boardCreateScope(
+    collectionStore.boardCollection?.ql_query,
+    collectionStore.effectiveSubFilterQL,
+    statuses,
+  ));
 
   // Backlog functionality
   let backlogItems = $derived(collectionStore.backlogItems);
@@ -297,13 +297,33 @@
     try {
       const newItem = detail.item ?? (await itemsApi.get(detail.itemId));
       const membership = await resolveCreatedItemMembership(newItem, createdItemScope());
+      const fromBoard = detail.changes?.some(change => change.boardCreate && change.itemId === newItem.id);
       if (membership === 'member') {
         // A create event can arrive more than once (modal event plus a delta or
         // cross-tab frame). insertCreatedItem deduplicates by id and routes an
         // item without a status to the backlog.
         collectionStore.insertCreatedItem(newItem, { backlog: !newItem.status_id });
+        if (fromBoard && searchActive) await collectionStore.runSearch(search.query);
       } else if (membership === 'unknown') {
         scheduleCollectionReconciliation();
+      }
+      if (fromBoard) {
+        if (membership === 'nonmember' ||
+            (membership === 'member' && searchActive && !collectionStore.searchError && !itemsById.has(newItem.id)) ||
+            (iterationFilterId && newItem.iteration_id !== iterationFilterId)) {
+          const workspace = availableWorkspaces.find(w => w.id === newItem.workspace_id)?.name
+            || t('collections.anotherWorkspace');
+          const reason = collectionId
+            ? t('collections.collectionFiltersReason')
+            : t('collections.workspaceFilterReason');
+          showCreatedItemOutsideViewToast(newItem, {
+            message: t('collections.cardCreatedOutsideView', { workspace, reason }),
+            onOpen: () => openItemById(newItem.id, newItem),
+          });
+        } else {
+          showCreatedItemToast(newItem);
+          if (collectionStore.itemsHasMore) warningToast(t('collections.boardItemsTruncated'));
+        }
       }
     } catch (error) {
       console.error('Failed to load new item:', error);
@@ -312,226 +332,66 @@
 
   $effect(() => onWorkItemRefresh(handleRefreshWorkItems));
 
-  // Quick-add functions
-
-  // Children in a swimlane must be exactly one hierarchy level below its parent.
-  function quickAddTypesFor(parentItem, sourceTypes = itemTypes) {
-    const parentType = parentItem?.item_type_id
-      ? (sourceTypes || []).find(type => type.id === parentItem.item_type_id)
-      : null;
-    const candidates = parentType
-      ? childItemTypesForParent(sourceTypes, parentType)
-      : (sourceTypes || []).filter((type) => !isGenericSubtaskType(type));
-    return candidates.slice().sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+  function laneWorkspaces(lane, column) {
+    const owner = lane.parent?.workspace_id ?? (lane.milestone?.is_global ? null : lane.milestone?.workspace_id);
+    const choices = columnWorkspaces.get(column.id) ?? [];
+    return owner ? choices.filter(candidate => Number(candidate.id) === Number(owner)) : choices;
   }
 
-  function preferredQuickAddTypeId(availableTypes) {
-    let preferredId = availableTypes[0]?.id ?? null;
-    try {
-      const savedId = parseInt(localStorage.getItem('board-quickadd-last-item-type-id') || '', 10);
-      if (savedId && availableTypes.some(type => type.id === savedId)) {
-        preferredId = savedId;
-      }
-    } catch (e) { /* ignore storage errors */ }
-    return preferredId;
+  function creationContext(lane) {
+    if (directoryUnavailable) return null;
+    if (lane.dimension === BOARD_GROUP_BY_MILESTONE && !lane.isUnassigned && !lane.milestone) return null;
+    if (!lane.parent) return itemTypes.some(type => !isGenericSubtaskType(type)) ? {} : null;
+    const parentType = itemTypes.find(type => type.id === lane.parent.item_type_id);
+    const allowedItemTypes = parentType ? childItemTypesForParent(itemTypes, parentType) : [];
+    return allowedItemTypes.length ? { parent: lane.parent, allowedItemTypes } : null;
   }
 
-  async function loadQuickAddItemTypes(quickAddKey, selectedWorkspaceId) {
-    const state = quickAddState[quickAddKey];
-    if (!state || !selectedWorkspaceId) return;
-
-    const numericWorkspaceId = Number(selectedWorkspaceId);
-    const loadToken = ++quickAddTypeLoadToken;
-    state.typeLoadToken = loadToken;
-    state.loadingTypes = true;
-    state.availableTypes = [];
-    state.itemTypeId = null;
-
-    try {
-      let workspaceItemTypes = quickAddItemTypesByWorkspace.get(numericWorkspaceId);
-      if (!workspaceItemTypes) {
-        const currentWorkspaceId = Number(workspaceId);
-        const storeWorkspaceId = Number(workspaceDataStore.workspaceId);
-        if (currentWorkspaceId === numericWorkspaceId && storeWorkspaceId === numericWorkspaceId) {
-          workspaceItemTypes = itemTypes || [];
-        } else {
-          workspaceItemTypes = await workspacesApi.getItemTypes(numericWorkspaceId);
-        }
-        quickAddItemTypesByWorkspace.set(numericWorkspaceId, workspaceItemTypes || []);
-      }
-
-      const currentState = quickAddState[quickAddKey];
-      if (
-        !currentState ||
-        currentState.typeLoadToken !== loadToken ||
-        Number(currentState.workspaceId) !== numericWorkspaceId
-      ) return;
-
-      const availableTypes = quickAddTypesFor(currentState.parentItem, workspaceItemTypes);
-      currentState.availableTypes = availableTypes;
-      currentState.itemTypeId = preferredQuickAddTypeId(availableTypes);
-      currentState.error = availableTypes.length > 0
-        ? null
-        : 'No item types are available for this workspace';
-    } catch (error) {
-      const currentState = quickAddState[quickAddKey];
-      if (!currentState || currentState.typeLoadToken !== loadToken) return;
-      console.error('Failed to load workspace item types:', error);
-      currentState.error = 'Failed to load item types for this workspace';
-    } finally {
-      const currentState = quickAddState[quickAddKey];
-      if (currentState?.typeLoadToken === loadToken) {
-        currentState.loadingTypes = false;
-      }
+  function columnSpotlight(lane, column, formData, parent) {
+    let destination = lane;
+    if (lane.dimension === BOARD_GROUP_BY_MILESTONE) {
+      const key = milestoneLaneKeyForItem(formData);
+      destination = boardSwimlanes.find(candidate => candidate.key === key);
+    } else if (lane.dimension === BOARD_GROUP_BY_ITEM_TYPE) {
+      if (formData.item_type_id === boardGroupBy?.itemTypeId) return null;
+      destination = boardSwimlanes.find(candidate => candidate.parent?.id === parent?.id)
+        ?? boardSwimlanes.find(candidate => candidate.isUnassigned);
     }
-  }
-
-  function quickAddWorkspacesForLane(lane) {
-    const laneMilestoneId = lane?.dimension === BOARD_GROUP_BY_MILESTONE
-      ? milestoneIdForLaneKey(lane.key)
-      : null;
-    const laneMilestone = laneMilestoneId == null
-      ? null
-      : milestoneLanesReferenceById.get(laneMilestoneId);
-    // A workspace-local milestone can only be attached to an item in its own
-    // workspace; global milestones work everywhere.
-    return laneMilestone && !laneMilestone.is_global && laneMilestone.workspace_id != null
-      ? creatableWorkspaces.filter(
-          (candidate) => Number(candidate.id) === Number(laneMilestone.workspace_id)
-        )
-      : creatableWorkspaces;
-  }
-
-  function initQuickAdd(columnId, statusId, quickAddKey = columnId, parentItem = null, lane = null) {
-    const parentId = parentItem?.id ?? null;
-    const laneMilestoneId = lane?.dimension === BOARD_GROUP_BY_MILESTONE
-      ? milestoneIdForLaneKey(lane.key)
-      : null;
-    const laneMilestone = laneMilestoneId == null
-      ? null
-      : milestoneLanesReferenceById.get(laneMilestoneId);
-    const laneWorkspaces = quickAddWorkspacesForLane(lane);
-
-    const preselectedWorkspaceId = parentItem?.workspace_id
-      ?? laneMilestone?.workspace_id
-      ?? (laneWorkspaces.length === 1 ? laneWorkspaces[0].id : null);
-
-    quickAddState[quickAddKey] = {
-      show: true,
-      workspaceId: preselectedWorkspaceId,
-      itemTypeId: null,
-      availableTypes: [],
-      loadingTypes: Boolean(preselectedWorkspaceId),
-      statusId,
-      parentId,
-      parentItem,
-      laneMilestoneId,
-      title: '',
-      error: null
+    if (!destination || !boardScrollElement) return null;
+    const key = `${destination.id}-${column.id}-${column.status_ids[0]}`;
+    return {
+      target: boardScrollElement.querySelector(`[data-status-column-key="${CSS.escape(key)}"]`),
+      viewport: boardScrollElement,
+      topInset: swimlaneHeaderHeights[destination.id] ?? 0,
+      laneName: destination.isDefault ? null : destination.title,
+      color: column.color,
     };
-
-    if (preselectedWorkspaceId) {
-      void loadQuickAddItemTypes(quickAddKey, preselectedWorkspaceId);
-    }
-
-    setTimeout(() => {
-      const textarea = /** @type {HTMLTextAreaElement | null} */ (document.querySelector(`textarea[data-quick-add-parent="${quickAddKey}"]`));
-      if (textarea) textarea.focus();
-    }, 0);
   }
 
-  function cancelQuickAdd(quickAddKey) {
-    delete quickAddState[quickAddKey];
-  }
-
-  function updateQuickAddField(quickAddKey, field, value) {
-    if (quickAddState[quickAddKey]) {
-      quickAddState[quickAddKey][field] = value;
-      quickAddState[quickAddKey].error = null;
-      if (field === 'workspaceId') {
-        void loadQuickAddItemTypes(quickAddKey, value);
-      }
-    }
-  }
-
-  async function createColumnItem(quickAddKey) {
-    const state = quickAddState[quickAddKey];
-    if (!state) return;
-
-    if (!state.workspaceId) {
-      quickAddState[quickAddKey].error = 'Please select a workspace';
-      return;
-    }
-    if (state.loadingTypes) {
-      quickAddState[quickAddKey].error = 'Item types are still loading';
-      return;
-    }
-    if (!state.itemTypeId) {
-      quickAddState[quickAddKey].error = 'Please select an item type';
-      return;
-    }
-    if (!state.title?.trim()) {
-      quickAddState[quickAddKey].error = 'Please enter a title';
-      return;
-    }
-
-    try {
-      const payload = {
-        workspace_id: state.workspaceId,
-        item_type_id: state.itemTypeId,
-        title: state.title.trim(),
-        description: '',
-        status_id: state.statusId
-      };
-      if (state.parentId) {
-        payload.parent_id = state.parentId;
-      }
-      if (state.laneMilestoneId != null) {
-        payload.milestone_ids = [state.laneMilestoneId];
-      }
-
-      const newItem = await itemsApi.create(payload);
-
-      // A collection can span several allowed workspaces while applying other
-      // filters. Only add the new item locally when it matches the full view.
-      const membership = await resolveCreatedItemMembership(newItem, createdItemScope());
-
-      if (membership === 'unknown') {
-        // Never guess membership after a failed verification; reconcile instead.
-        scheduleCollectionReconciliation();
-      } else if (membership === 'nonmember') {
-        const selectedWorkspace = availableWorkspaces.find(w => w.id === state.workspaceId);
-        const workspaceName = selectedWorkspace?.name || t('collections.anotherWorkspace');
-        const reason = collectionId
-          ? t('collections.collectionFiltersReason')
-          : t('collections.workspaceFilterReason');
-        showCreatedItemOutsideViewToast(newItem, {
-          message: t('collections.cardCreatedOutsideView', { workspace: workspaceName, reason }),
-          onOpen: () => openItemById(newItem.id, newItem),
-        });
-      }
-
-      try {
-        localStorage.setItem('board-quickadd-last-item-type-id', String(state.itemTypeId));
-      } catch (e) { /* ignore storage errors */ }
-
-      if (membership === 'member') {
-        // The create endpoint returns the complete permission-masked item, so it
-        // can be added directly without an immediate GET of the same item.
-        collectionStore.insertCreatedItem(newItem);
-
-        // Toast feedback
-        showCreatedItemToast(newItem);
-        if (collectionStore.itemsHasMore) {
-          warningToast(t('collections.boardItemsTruncated'));
-        }
-      }
-
-      cancelQuickAdd(quickAddKey);
-    } catch (error) {
-      console.error('Failed to create item:', error);
-      quickAddState[quickAddKey].error = 'Failed to create item: ' + (error.message || error);
-    }
+  function openColumnCreate(lane, column, trigger) {
+    const context = creationContext(lane);
+    if (!context || (directoryReady && !laneWorkspaces(lane, column).length)) return;
+    const placement = (workspace, type, workflowStatuses) =>
+      resolvePlacement(column.status_ids, workspace, type, workflowStatuses);
+    window.dispatchEvent(new CustomEvent('show-create-modal', {
+      detail: {
+        type: 'work-item',
+        parentContext: context.parent ? context : null,
+        boardContext: {
+          trigger,
+          placement,
+          allowsType: (workspace, type) =>
+            type.id !== selectedGroupByItemType?.id && Boolean(placement(workspace, type)),
+          name: objectDisplayName(column, 'status'),
+          color: getVisibleColor(column.color),
+          milestoneId: lane.milestone?.id,
+          iteration: allIterations.find(iteration => iteration.id === iterationFilterId),
+          searching: () => searchActive,
+          workspaces: () => laneWorkspaces(lane, column),
+          spotlight: (formData, parent) => columnSpotlight(lane, column, formData, parent),
+        },
+      },
+    }));
   }
 
   onMount(async () => {
@@ -1192,6 +1052,10 @@
   let displayColumns = $derived(buildDisplayColumns(boardConfig, statuses));
 
   let validColumns = $derived(displayColumns.filter(col => col.status_ids?.length > 0));
+  const columnWorkspaces = $derived(new Map(validColumns.map(column => [
+    column.id,
+    creatableWorkspaces.filter(candidate => resolvePlacement(column.status_ids, candidate)),
+  ])));
   let rightmostBoardColumn = $derived(validColumns[validColumns.length - 1] ?? null);
   let rightmostBoardColumnStatusIds = $derived(new Set(rightmostBoardColumn?.status_ids || []));
   // Statuses in completed categories. A card in one of these is treated as
@@ -1407,15 +1271,12 @@
     return targetColumn.items[Math.min(itemIndex, targetColumn.items.length - 1)]?.id ?? null;
   }
 
-  function openQuickAddForFocusedCard(itemId) {
+  function createFromFocusedCard(itemId, target) {
     const location = locateFocusedCard(itemId);
     if (!location) return;
     const { lane, columnIndex } = location;
     const column = lane.columns[columnIndex].column;
-    const laneQuickAddTypes = quickAddTypesFor(lane.lane.parent ?? null);
-    if (laneQuickAddTypes.length === 0 || quickAddWorkspacesForLane(lane.lane).length === 0) return;
-    const quickAddKey = `${lane.lane.id}-${column.id}`;
-    initQuickAdd(column.id, column.status_ids[0], quickAddKey, lane.lane.parent ?? null, lane.lane);
+    openColumnCreate(lane.lane, column, target);
   }
 
   function handleBoardCardKeydown(event) {
@@ -1450,7 +1311,8 @@
     }
     if (event.key === 'c' || event.key === 'C') {
       event.preventDefault();
-      openQuickAddForFocusedCard(itemId);
+      event.stopPropagation();
+      createFromFocusedCard(itemId, target);
       return;
     }
     if (event.key === 'm' || event.key === 'M') {
@@ -2024,6 +1886,7 @@
                   </button>
                   {#if activeLocalIteration}
                     <button
+                      data-testid="board-iteration-filter-active"
                       class="px-3 py-1.5 transition-colors border-l"
                       style="border-color: var(--ctx-border, var(--ds-border)); {iterationFilterId === activeLocalIteration.id
                         ? 'background-color: var(--ctx-surface-raised, var(--ds-surface-raised)); color: var(--ds-text); font-weight: var(--ds-weight-medium);'
@@ -2187,10 +2050,7 @@
         >
           {#each boardSwimlanes as lane (lane.id)}
             {@const laneExpanded = isSwimlaneExpanded(lane.id)}
-            <!-- No type can legally be created under this lane's item (the lane
-                 groups by the lowest hierarchy level), so the column loses its
-                 add affordance rather than opening a form that cannot submit. -->
-            {@const laneQuickAddTypes = quickAddTypesFor(lane.parent ?? null)}
+            {@const canAdd = creationContext(lane) !== null}
             <section
               class={boardGroupingActive ? 'rounded-lg border overflow-clip' : ''}
               style={boardGroupingActive ? `${styles.glassStyle?.(10) ?? ''} border-color: var(--ctx-border, var(--ds-border));` : ''}
@@ -2271,7 +2131,8 @@
                 <div class="grid gap-6 {boardGroupingActive ? 'p-4' : ''}" style="grid-template-columns: {boardGridTemplate()};">
                   {#each validColumns as column (column.id)}
                     {@const columnModel = boardColumnsByLane.get(lane.id).get(column.id)}
-                    {@const quickAddKey = `${lane.id}-${column.id}`}
+                    {@const onadd = canAdd && (!directoryReady || laneWorkspaces(lane, column).length)
+                      ? event => openColumnCreate(lane, column, event.currentTarget) : null}
                     {@const columnItems = columnModel.items}
                     {@const columnTotal = columnModel.total}
                     {@const hiddenColumnItemCount = columnModel.hiddenItemCount}
@@ -2322,32 +2183,15 @@
                       swimlaneDimension={lane.dimension ?? ''}
                       swimlaneKey={lane.key ?? ''}
                       statusId={column.status_ids[0]}
-                      quickAddOpen={quickAddState[quickAddKey]?.show}
                       columnStyle={styles.columnStyle(12)}
                       textStyle={styles.glassTextStyle}
                       subtleTextStyle={styles.glassSubtleTextStyle}
                       dndAction={registerBoardColumn}
-                      onadd={laneQuickAddTypes.length > 0 && !directoryUnavailable && (!directoryReady || quickAddWorkspacesForLane(lane).length > 0)
-                        ? () => initQuickAdd(column.id, column.status_ids[0], quickAddKey, lane.parent ?? null, lane)
-                        : null}
+                      {onadd}
                       oncollapse={() => toggleColumnCollapse(column.id)}
                     >
-                        {#if quickAddState[quickAddKey]?.show}
-                          <div class="mb-3">
-                            <QuickAddForm
-                              parentId={quickAddKey}
-                              formState={quickAddState[quickAddKey]}
-                              workspaces={quickAddWorkspacesForLane(lane)}
-                              directoryLoading={!directoryReady}
-                              cardBgStyle={styles.cardStyle(8)}
-                              onUpdateField={updateQuickAddField}
-                              onCreate={createColumnItem}
-                              onCancel={cancelQuickAdd}
-                            />
-                          </div>
-                        {/if}
-                        {#if columnItems.length === 0 && !quickAddState[quickAddKey]?.show}
-                          <BoardEmptyState textStyle={styles.glassSubtleTextStyle} />
+                        {#if columnItems.length === 0}
+                          <BoardEmptyState {onadd} textStyle={styles.glassSubtleTextStyle} />
                         {:else}
                           {#if hiddenColumnItemCount > 0}
                             <p class="text-xs mb-3" style={styles.glassSubtleTextStyle}>

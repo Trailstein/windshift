@@ -16,7 +16,6 @@
     swimlaneDimension = '',
     swimlaneKey = '',
     statusId = column?.status_ids?.[0] ?? '',
-    quickAddOpen = false,
     columnStyle = 'background-color: var(--ds-surface-raised); border-color: var(--ds-border);',
     textStyle = 'color: var(--ds-text);',
     subtleTextStyle = 'color: var(--ds-text-subtle);',
@@ -32,7 +31,7 @@
 <div
   use:dndAction={statusId}
   class="relative rounded border shadow-sm transition-colors"
-  style="{columnStyle} {quickAddOpen ? 'z-index: 30;' : ''}"
+  style={columnStyle}
   data-testid="board-column"
   id={`board-column-status-${statusId}`}
   data-status-column
