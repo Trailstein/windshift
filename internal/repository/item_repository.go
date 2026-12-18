@@ -786,12 +786,17 @@ func (r *ItemRepository) GetCustomFieldValuesRaw(itemID int) (sql.NullString, er
 	return data, nil
 }
 
-func (r *ItemRepository) GetCustomFieldValuesRawTx(ctx context.Context, tx database.Tx, itemID int) (sql.NullString, error) {
-	var data sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT custom_field_values FROM items WHERE id = ?`, itemID).Scan(&data); err != nil {
-		return sql.NullString{}, mapItemErr(err, "get custom field values")
+func (r *ItemRepository) GetUserCustomFieldValueTx(ctx context.Context, tx database.Tx, itemID, fieldID int) (any, error) {
+	var raw sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT CASE WHEN EXISTS (
+			SELECT 1 FROM custom_field_definitions WHERE id = ? AND field_type IN ('user', 'multi_user')
+		) THEN custom_field_values END
+		FROM items WHERE id = ?`, fieldID, itemID).Scan(&raw)
+	if err != nil {
+		return nil, mapItemErr(err, "get user custom field value")
 	}
-	return data, nil
+	return decodeItemCustomFieldValue(raw, fieldID)
 }
 
 // UpdateDescription replaces only an item's description. Import workflows use
@@ -1340,12 +1345,17 @@ func (r *ItemRepository) GetItemCustomFieldValue(itemID, customFieldID int) (any
 	if err := r.db.QueryRow(`SELECT custom_field_values FROM items WHERE id = ?`, itemID).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("load item custom_field_values: %w", err)
 	}
+	value, _ := decodeItemCustomFieldValue(raw, customFieldID)
+	return value, nil
+}
+
+func decodeItemCustomFieldValue(raw sql.NullString, customFieldID int) (any, error) {
 	if !raw.Valid || raw.String == "" {
 		return nil, nil
 	}
 	var values map[string]any
 	if err := json.Unmarshal([]byte(raw.String), &values); err != nil {
-		return nil, nil //nolint:nilerr // treat malformed blob as "no value present"
+		return nil, err
 	}
 	return values[strconv.Itoa(customFieldID)], nil
 }

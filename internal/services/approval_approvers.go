@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"windshift/internal/database"
 	"windshift/internal/models"
 	"windshift/internal/repository"
+	"windshift/internal/validation"
 )
 
 // approvalActor is the polymorphic actor for an approval action — exactly one
@@ -296,15 +296,11 @@ func (s *ApprovalService) resolveCustomFieldApprovers(ctx context.Context, tx da
 	if step.ApproverFieldID == nil {
 		return nil, errors.New("custom_field source requires approver_field_id")
 	}
-	raw, err := repository.NewItemRepository(s.db).GetCustomFieldValuesRawTx(ctx, tx, itemID)
-	if err != nil || !raw.Valid || raw.String == "" {
+	value, err := repository.NewItemRepository(s.db).GetUserCustomFieldValueTx(ctx, tx, itemID, *step.ApproverFieldID)
+	if err != nil {
 		return nil, err
 	}
-	var values map[string]any
-	if err := json.Unmarshal([]byte(raw.String), &values); err != nil {
-		return nil, err
-	}
-	return userListFromValue(values[fmt.Sprintf("%d", *step.ApproverFieldID)]), nil
+	return userListFromValue(value), nil
 }
 
 func resolveRoleApprovers(ctx context.Context, tx database.Tx, step models.ApprovalStep, workspaceID int) ([]resolvedApprover, error) {
@@ -350,31 +346,23 @@ func scanResolvedApprovers(rows *sql.Rows, roleID, groupID *int) ([]resolvedAppr
 	return out, rows.Err()
 }
 
-// userListFromValue interprets a custom-field value as a user id or list of user ids.
+// userListFromValue resolves stored user IDs and picker references, never display names.
 func userListFromValue(v any) []resolvedApprover {
-	switch val := v.(type) {
-	case float64:
-		if val > 0 {
-			return []resolvedApprover{{UserID: int(val)}}
+	entries, ok := v.([]any)
+	if !ok {
+		entries = []any{v}
+	}
+	var out []resolvedApprover
+	for _, entry := range entries {
+		if ref, ok := entry.(map[string]any); ok {
+			entry = ref["id"]
 		}
-	case int:
-		if val > 0 {
-			return []resolvedApprover{{UserID: val}}
+		if text, ok := entry.(string); ok {
+			entry = strings.TrimSpace(text)
 		}
-	case []any:
-		var out []resolvedApprover
-		for _, item := range val {
-			if uid, ok := toInt(item); ok && uid > 0 {
-				out = append(out, resolvedApprover{UserID: uid})
-			}
-		}
-		return out
-	case string:
-		var n int
-		_, err := fmt.Sscanf(strings.TrimSpace(val), "%d", &n)
-		if err == nil && n > 0 {
-			return []resolvedApprover{{UserID: n}}
+		if id, ok := validation.CoerceOptionID(entry); ok && id > 0 {
+			out = append(out, resolvedApprover{UserID: id})
 		}
 	}
-	return nil
+	return out
 }

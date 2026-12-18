@@ -26,6 +26,7 @@
   import TruncatedFieldValue from '../../components/TruncatedFieldValue.svelte';
   import { onDestroy } from 'svelte';
   import { referenceDisplayCache } from '../../stores/referenceDisplayCache.svelte.js';
+  import { customFieldUserName } from '../../utils/customFieldUsers.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { formatCustomFieldDate } from '../../utils/dateFormatter.js';
   import { fieldOptionsObject, parseFieldOptions, resolveOptionLabel, resolveOptionLabels } from '../../utils/optionUtils.js';
@@ -472,7 +473,7 @@
     if (user) {
       return {
         id: user.id,
-        name: `${user.first_name} ${user.last_name}`.trim() || user.username
+        name: customFieldUserName(user)
       };
     }
     return null;
@@ -1081,7 +1082,7 @@
         autoOpen={pickerAutoOpen}
         {resolveMissingLabel}
         onOpen={() => onRequestOptions?.('users')}
-        onSelect={(selectedUser) => handleEditorChange(selectedUser?.id ?? null)}
+        onSelect={(user) => handleEditorChange(user ? { id: user.id, name: customFieldUserName(user) } : null)}
         onCancel={handleEditorCancel}
       />
     {:else if field.field_type === 'multi_user'}
