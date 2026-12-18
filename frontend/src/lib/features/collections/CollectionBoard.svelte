@@ -2150,7 +2150,7 @@
            axes; the horizontal scrollbar sits at the bottom of the area. -->
       <div
         bind:this={boardScrollElement}
-        class="min-h-0 min-w-0 max-w-full flex-1 w-full overflow-auto overscroll-contain"
+        class="@container min-h-0 min-w-0 max-w-full flex-1 w-full overflow-auto overscroll-contain"
         data-testid="board-scroll-container"
         onfocusin={(event) => {
           const target = event.target;
@@ -2211,17 +2211,17 @@
                  add affordance rather than opening a form that cannot submit. -->
             {@const laneQuickAddTypes = quickAddTypesFor(lane.parent ?? null)}
             <section
-              class={boardGroupingActive ? 'rounded-lg border overflow-hidden' : ''}
+              class={boardGroupingActive ? 'rounded-lg border overflow-clip' : ''}
               style={boardGroupingActive ? `${styles.glassStyle?.(10) ?? ''} border-color: var(--ctx-border, var(--ds-border));` : ''}
               data-board-swimlane={lane.id}
               data-testid={`board-lane-${lane.id}`}
             >
               {#if boardGroupingActive}
-                <div class="flex items-center justify-between gap-3 px-3 py-2 border-b" style="border-color: var(--ctx-border, var(--ds-border));">
+                <div class="sticky top-0 z-40 flex items-center justify-between gap-3 px-3 py-2 border-b bg-ds-surface" style="border-color: var(--ctx-border, var(--ds-border));">
                   <Button
                     variant="ghost"
                     size="sm"
-                    class="flex-1 justify-start px-2"
+                    class="sticky start-3 min-w-0 max-w-[calc(100cqi-8rem)] flex-1 justify-start px-2"
                     style="color: var(--ds-text);"
                     onclick={() => toggleSwimlane(lane.id)}
                   >
@@ -2247,7 +2247,7 @@
                       />
                     {/if}
                     <span class="min-w-0 flex-1 text-left">
-                      <span class="block font-medium truncate">{lane.title}</span>
+                      <span class="block font-medium truncate" data-testid="board-swimlane-title">{lane.title}</span>
                       {#if lane.parent}
                         <span class="block text-xs truncate" style="color: var(--ds-text-subtle);">
                           <ItemKey item={lane.parent} {workspace} clickable={false} /> · {t('collections.itemTypeLaneHint', { type: objectDisplayName(selectedGroupByItemType, 'item_type') })}
