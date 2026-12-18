@@ -316,6 +316,9 @@ export default {
     quorumCount: 'Nombre (exactement N approbateurs)',
     quorumPercent: 'Pourcentage (N % du groupe, arrondi au supérieur)',
     quorumCountValue: 'Nombre',
+    fixedCountHelp: 'Le nombre requis reste fixe même si moins d’approbateurs sont disponibles.',
+    splitVoteHelp: 'Si tout le monde vote sans qu’aucun camp n’atteigne le quorum, la demande est rejetée.',
+    selfApprovalRequired: 'Activez l’auto-approbation ou choisissez une autre personne que celle qui a déclenché la demande.',
     quorumPercentValue: 'Pourcentage (1–100)',
     rejectionPolicy: 'Rejet',
     rejectionAnyFails: 'Tout rejet fait échouer l’étape',
@@ -340,7 +343,7 @@ export default {
 
     onLeave: 'En cas d’absence de l’approbateur',
     onLeaveUseSubstitute: 'Utiliser un remplaçant (par défaut)',
-    onLeaveUseSubstituteDesc: 'Utilise le remplaçant défini pour le congé. Déclenche une escalade si aucun remplaçant n’est configuré.',
+    onLeaveUseSubstituteDesc: 'Utilise le remplaçant désigné. À défaut, l’approbateur absent est ignoré si l’escalade est activée, sinon il est conservé.',
     onLeaveSkip: 'Ignorer l’approbateur',
     onLeaveSkipDesc: 'Retirer du groupe l’utilisateur absent. Déclenche une escalade si le groupe devient vide.',
     onLeaveKeep: 'Conserver l’approbateur',
@@ -348,7 +351,7 @@ export default {
 
     fallbackTitle: 'Si l’approbateur ne peut pas décider',
     fallbackDesc: 'Ces deux règles forment une chaîne de secours unique. La première gère les approbateurs en congé planifié ; la seconde sert de filet de sécurité lorsque la gestion des absences échoue ou qu’aucune décision n’intervient à temps.',
-    fallbackConnector: 'Si la règle d’absence ci-dessus produit un groupe vide (pas de remplaçant ou l’exclusion vide le groupe), l’escalade se déclenche immédiatement sans attendre la minuterie.',
+    fallbackConnector: 'Si la règle d’absence ne laisse aucun approbateur, l’escalade se déclenche à la prochaine vérification, sans attendre le délai.',
 
     escalation: 'Lorsqu’aucune décision n’intervient à temps',
     escalationDisabled: 'Pas d’escalade',

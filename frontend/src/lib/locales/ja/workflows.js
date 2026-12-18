@@ -321,6 +321,9 @@ export default {
     quorumCount: '人数（承認者がちょうどN人）',
     quorumPercent: '割合（承認者プールのN%、切り上げ）',
     quorumCountValue: '人数',
+    fixedCountHelp: '承認可能な人数が少ない場合でも、必要な人数は変わりません。',
+    splitVoteHelp: '全員が投票しても賛否いずれも定足数に達しない場合、申請は却下されます。',
+    selfApprovalRequired: '自己承認を有効にするか、承認を開始した人以外を選択してください。',
     quorumPercentValue: '割合（1～100）',
     rejectionPolicy: '却下',
     rejectionAnyFails: '却下が1件でもあればステップは失敗',
@@ -345,7 +348,7 @@ export default {
     onLeave: '承認者が休暇中の場合',
     onLeaveUseSubstitute: '代理人を使用（デフォルト）',
     onLeaveUseSubstituteDesc:
-      '休暇記録に設定された代理人を使用します。代理人が設定されていない場合はエスカレーションに切り替わります。',
+      '指定された代理人を使用します。代理人がいない場合、エスカレーションが有効なときだけ休暇中の承認者を除外します。',
     onLeaveSkip: '承認者をスキップ',
     onLeaveSkipDesc:
       '休暇中のユーザーを承認者プールから外します。プールが空になった場合はエスカレーションします。',
@@ -355,7 +358,7 @@ export default {
     fallbackDesc:
       'この2つのルールは一連のフォールバックを構成します。1つ目は予定された休暇中の承認者を処理し、2つ目は休暇の処理が失敗した場合や、期限内に判断が得られない場合のセーフティネットです。',
     fallbackConnector:
-      '上記の休暇ルールで承認者プールが空になった場合（代理人がいない、またはスキップでプールが空になった場合）、タイマーを待たずにすぐにエスカレーションが実行されます。',
+      '休暇ルールの適用で承認者がいなくなった場合、タイマーを待たずに次の確認時にエスカレーションを実行します。',
     escalation: '期限内に判断が得られない場合',
     escalationDisabled: 'エスカレーションなし',
     escalationDisabledDesc:

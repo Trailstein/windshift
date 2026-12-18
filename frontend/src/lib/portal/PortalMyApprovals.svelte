@@ -129,15 +129,15 @@
       <div class="p-6 rounded" style="background-color: var(--ds-surface-card); border: 1px solid var(--ds-border);">
         <h4 class="text-lg font-medium mb-4" style="color: var(--ds-text);">Steps</h4>
         <div class="space-y-2">
-          {#each req.step_instances ?? [] as si (si.id)}
+          {#each req.step_instances ?? [] as si, index (si.id)}
             <div class="flex items-start gap-3 p-3 rounded" style="background-color: var(--ds-surface-raised);">
               <div class="text-xs font-mono w-6 text-center pt-1" style="color: var(--ds-text-subtle);">
-                {si.display_order + 1}
+                {index + 1}
               </div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-sm" style="color: var(--ds-text);">
-                    Step {si.display_order + 1}
+                    Step {index + 1}
                   </span>
                   <Badge size="xs" variant={statusVariant(si.status)}>{si.status}</Badge>
                 </div>

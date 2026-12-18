@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"time"
@@ -223,7 +224,9 @@ func (s *ConfigSetImportService) validateReferences(ctx context.Context, tpl *Co
 					}
 				case models.ConditionTypeUserInGroup:
 					if name, _ := c.Config["group_name"].(string); name != "" {
-						if id, _ := s.lookupGroupID(ctx, name); id == 0 {
+						if id, err := lookupGroupID(ctx, s.db, name); err != nil {
+							return err
+						} else if id == 0 {
 							missing = append(missing, UnresolvedRef{
 								Kind: UnresolvedKindGroup, Name: name,
 								Path: fmt.Sprintf("condition_sets/%s/transition_conditions/%d/conditions/%d", set.Name, ti, ci),
@@ -240,6 +243,9 @@ func (s *ConfigSetImportService) validateReferences(ctx context.Context, tpl *Co
 		for si, ss := range set.SetStatuses {
 			for stepi, step := range ss.Steps {
 				path := fmt.Sprintf("approval_sets/%s/set_statuses/%d/steps/%d", set.Name, si, stepi)
+				if err := validateApprovalTrigger(step.Name, step.ApproverSource, step.EscalationAction, step.EscalationTargetSource, step.AllowSelfApproval); err != nil {
+					return NewServiceError(http.StatusBadRequest, err.Error())
+				}
 				if step.ApproverRoleName != "" {
 					if id, _ := s.lookupRoleID(ctx, step.ApproverRoleName); id == 0 {
 						missing = append(missing, UnresolvedRef{
@@ -249,7 +255,9 @@ func (s *ConfigSetImportService) validateReferences(ctx context.Context, tpl *Co
 					}
 				}
 				if step.ApproverGroupName != "" {
-					if id, _ := s.lookupGroupID(ctx, step.ApproverGroupName); id == 0 {
+					if id, err := lookupGroupID(ctx, s.db, step.ApproverGroupName); err != nil {
+						return err
+					} else if id == 0 {
 						missing = append(missing, UnresolvedRef{
 							Kind: UnresolvedKindGroup, Name: step.ApproverGroupName,
 							Path: path + ".approver",
@@ -273,7 +281,9 @@ func (s *ConfigSetImportService) validateReferences(ctx context.Context, tpl *Co
 					}
 				}
 				if step.EscalationTargetGroupName != "" {
-					if id, _ := s.lookupGroupID(ctx, step.EscalationTargetGroupName); id == 0 {
+					if id, err := lookupGroupID(ctx, s.db, step.EscalationTargetGroupName); err != nil {
+						return err
+					} else if id == 0 {
 						missing = append(missing, UnresolvedRef{
 							Kind: UnresolvedKindGroup, Name: step.EscalationTargetGroupName,
 							Path: path + ".escalation_target",
@@ -446,7 +456,10 @@ func (s *ConfigSetImportService) apply(ctx context.Context, tx database.Tx, tpl 
 				return 0, nil, fmt.Errorf("condition_set %q: insert transition: %w", set.Name, err)
 			}
 			for _, c := range tc.Conditions {
-				cfg := s.rewriteConditionConfigForImport(c.Type, c.Config, customFieldNameToID, ctx)
+				cfg, err := s.rewriteConditionConfigForImport(ctx, tx, c.Type, c.Config, customFieldNameToID)
+				if err != nil {
+					return 0, nil, fmt.Errorf("condition_set %q: %w", set.Name, err)
+				}
 				if err := validateConditionMap(c.Type, c.Mode, cfg); err != nil {
 					return 0, nil, fmt.Errorf("condition_set %q: %w", set.Name, err)
 				}
@@ -899,7 +912,7 @@ func (s *ConfigSetImportService) createCondition(ctx context.Context, tx databas
 
 // rewriteConditionConfigForImport reverses the export rewrites: name fields
 // → integer IDs. Returns a fresh map (does not mutate the input).
-func (s *ConfigSetImportService) rewriteConditionConfigForImport(condType string, cfg map[string]any, customFieldNameToID map[string]int, ctx context.Context) map[string]any {
+func (s *ConfigSetImportService) rewriteConditionConfigForImport(ctx context.Context, tx database.Tx, condType string, cfg map[string]any, customFieldNameToID map[string]int) (map[string]any, error) {
 	out := make(map[string]any, len(cfg))
 	for k, v := range cfg {
 		out[k] = v
@@ -915,9 +928,11 @@ func (s *ConfigSetImportService) rewriteConditionConfigForImport(condType string
 		s.rewriteFieldRefForImport(out, customFieldNameToID)
 	case models.ConditionTypeUserInGroup:
 		if name, ok := out["group_name"].(string); ok && name != "" {
-			if id, _ := s.lookupGroupID(ctx, name); id > 0 {
-				out["group_id"] = id
+			id, err := importGroupID(ctx, tx, name)
+			if err != nil {
+				return nil, err
 			}
+			out["group_id"] = *id
 			delete(out, "group_name")
 		}
 		s.rewriteFieldRefForImport(out, customFieldNameToID)
@@ -931,7 +946,7 @@ func (s *ConfigSetImportService) rewriteConditionConfigForImport(condType string
 			delete(out, "custom_field_name")
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *ConfigSetImportService) rewriteFieldRefForImport(cfg map[string]any, customFieldNameToID map[string]int) {
@@ -977,11 +992,17 @@ func (s *ConfigSetImportService) createApprovalStep(ctx context.Context, tx data
 	// Resolve identity refs (already verified to exist in phase 1).
 	approverFieldID := resolveCustomFieldID(step.ApproverCustomFieldName, customFieldNameToID)
 	approverRoleID, _ := s.lookupRoleIDIfNotEmpty(ctx, step.ApproverRoleName)
-	approverGroupID, _ := s.lookupGroupIDIfNotEmpty(ctx, step.ApproverGroupName)
+	approverGroupID, err := importGroupID(ctx, tx, step.ApproverGroupName)
+	if err != nil {
+		return err
+	}
 	approverUserID, _ := s.lookupUserIDIfNotEmpty(ctx, step.ApproverUserEmail)
 	escTargetFieldID := resolveCustomFieldID(step.EscalationTargetCustomFieldName, customFieldNameToID)
 	escTargetRoleID, _ := s.lookupRoleIDIfNotEmpty(ctx, step.EscalationTargetRoleName)
-	escTargetGroupID, _ := s.lookupGroupIDIfNotEmpty(ctx, step.EscalationTargetGroupName)
+	escTargetGroupID, err := importGroupID(ctx, tx, step.EscalationTargetGroupName)
+	if err != nil {
+		return err
+	}
 	escTargetUserID, _ := s.lookupUserIDIfNotEmpty(ctx, step.EscalationTargetUserEmail)
 
 	quorumMode := step.QuorumMode
@@ -997,7 +1018,7 @@ func (s *ConfigSetImportService) createApprovalStep(ctx context.Context, tx data
 		onLeave = models.ApprovalOnLeaveUseSubstitute
 	}
 
-	_, err := tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO approval_steps
 			(approval_set_status_id, display_order, name,
 			 quorum_mode, quorum_count, quorum_percent, rejection_policy,
@@ -1043,13 +1064,18 @@ func (s *ConfigSetImportService) lookupRoleID(ctx context.Context, name string) 
 	return id, err
 }
 
-func (s *ConfigSetImportService) lookupGroupID(ctx context.Context, name string) (int, error) {
-	var id int
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM groups WHERE LOWER(group_name) = LOWER(?)`, name).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+func lookupGroupID(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, name string) (int, error) {
+	var id, matches int
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(MIN(id), 0), COUNT(*) FROM groups WHERE LOWER(name) = LOWER(?)`, name).Scan(&id, &matches)
+	if err != nil {
+		return 0, fmt.Errorf("resolve group %q: %w", name, err)
 	}
-	return id, err
+	if matches > 1 {
+		return 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("ambiguous group name %q", name))
+	}
+	return id, nil
 }
 
 func (s *ConfigSetImportService) lookupUserID(ctx context.Context, email string) (int, error) {
@@ -1072,13 +1098,16 @@ func (s *ConfigSetImportService) lookupRoleIDIfNotEmpty(ctx context.Context, nam
 	return &id, nil
 }
 
-func (s *ConfigSetImportService) lookupGroupIDIfNotEmpty(ctx context.Context, name string) (*int, error) {
+func importGroupID(ctx context.Context, tx database.Tx, name string) (*int, error) {
 	if name == "" {
 		return nil, nil
 	}
-	id, err := s.lookupGroupID(ctx, name)
-	if err != nil || id == 0 {
+	id, err := lookupGroupID(ctx, tx, name)
+	if err != nil {
 		return nil, err
+	}
+	if id == 0 {
+		return nil, fmt.Errorf("group %q not found", name)
 	}
 	return &id, nil
 }

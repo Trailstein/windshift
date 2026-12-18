@@ -308,6 +308,9 @@ export default {
     quorumCount: 'Numero (esattamente N approvatori)',
     quorumPercent: 'Percentuale (N% del gruppo, arrotondata per eccesso)',
     quorumCountValue: 'Numero',
+    fixedCountHelp: 'Il numero richiesto resta fisso anche se sono disponibili meno approvatori.',
+    splitVoteHelp: 'Se tutti votano e nessuna delle due parti raggiunge il quorum, la richiesta viene respinta.',
+    selfApprovalRequired: 'Abilita l’autoapprovazione o scegli una persona diversa da chi ha avviato la richiesta.',
     quorumPercentValue: 'Percentuale (1–100)',
     rejectionPolicy: 'Rifiuto',
     rejectionAnyFails: 'Qualsiasi rifiuto fa fallire il passaggio',
@@ -332,7 +335,7 @@ export default {
 
     onLeave: 'Se l’approvatore è assente',
     onLeaveUseSubstitute: 'Usa il sostituto (predefinito)',
-    onLeaveUseSubstituteDesc: 'Rispetta il sostituto indicato nell’assenza. Se non è configurato alcun sostituto, ricorre all’escalation.',
+    onLeaveUseSubstituteDesc: 'Usa il sostituto designato. Se manca, esclude l’approvatore assente solo quando l’escalation è attiva.',
     onLeaveSkip: 'Salta l’approvatore',
     onLeaveSkipDesc: 'Esclude l’utente assente dal gruppo. Avvia l’escalation se il gruppo resta vuoto.',
     onLeaveKeep: 'Mantieni l’approvatore',
@@ -340,7 +343,7 @@ export default {
 
     fallbackTitle: 'Se l’approvatore non può decidere',
     fallbackDesc: 'Queste due regole formano un’unica catena di riserva. La prima gestisce gli approvatori in assenza pianificata; la seconda è la rete di sicurezza quando la gestione delle assenze non funziona o la decisione non arriva in tempo.',
-    fallbackConnector: 'Se la regola sulle assenze qui sopra lascia il gruppo vuoto (nessun sostituto, oppure il salto svuota il gruppo), l’escalation scatta subito invece di attendere il timer.',
+    fallbackConnector: 'Se la regola sulle assenze non lascia approvatori idonei, l’escalation scatta al prossimo controllo senza attendere il timer.',
 
     escalation: 'Se la decisione non arriva in tempo',
     escalationDisabled: 'Nessuna escalation',

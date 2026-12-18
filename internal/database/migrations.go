@@ -4966,6 +4966,15 @@ END $$;
 		SQLite:        userItemActivityRecencyIndexes,
 		Postgres:      userItemActivityRecencyIndexes,
 	},
+	{
+		Version:       "20261218_approval_trigger_nullable",
+		Name:          "Allow initial approvals for portal and system submissions",
+		CheckSQLite:   `SELECT COUNT(*) FROM pragma_table_info('approval_requests') WHERE name='triggered_by_user_id' AND "notnull"=0`,
+		CheckPostgres: `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='approval_requests' AND column_name='triggered_by_user_id' AND is_nullable='YES'`,
+		SQLite:        "approval-trigger-nullable:v1",
+		ApplySQLite:   applySQLiteApprovalTriggerNullable,
+		Postgres:      `ALTER TABLE approval_requests ALTER COLUMN triggered_by_user_id DROP NOT NULL`,
+	},
 }
 
 const userItemActivityRecencyIndexes = `
@@ -7842,11 +7851,7 @@ func applySQLiteBindingCreatorNullable(db Database) (retErr error) {
 	return nil
 }
 
-// applySQLiteBoardConfigurationOwnership reconciles duplicate and ownerless
-// board configurations, then rebuilds the table with the exactly-one-owner
-// check the fresh schema declares. SQLite cannot add a CHECK constraint in
-// place, so the rows are copied into a fresh table and swapped.
-func applySQLiteBoardConfigurationOwnership(db Database) (retErr error) {
+func rebuildSQLiteTable(db Database, table string, statements []string) (retErr error) {
 	sqliteDB, ok := db.(*SQLiteDB)
 	if !ok {
 		return fmt.Errorf("expected SQLite database, got %T", db)
@@ -7874,15 +7879,53 @@ func applySQLiteBoardConfigurationOwnership(db Database) (retErr error) {
 		}()
 	}
 
-	boardSeq, hasBoardSeq := readSQLiteSequence(ctx, conn, "board_configurations")
+	seq, hasSeq := readSQLiteSequence(ctx, conn, table)
 
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin board_configurations rebuild: %w", err)
+		return fmt.Errorf("begin %s rebuild: %w", table, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	statements := []string{
+	if hasSeq {
+		statements = append(statements, sqliteSequenceFloorStatements(table, seq)...)
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("rebuild %s: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit %s rebuild: %w", table, err)
+	}
+	return nil
+}
+
+func applySQLiteApprovalTriggerNullable(db Database) error {
+	return rebuildSQLiteTable(db, "approval_requests", []string{
+		`CREATE TABLE approval_requests_migration (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+			approval_set_status_id INTEGER NOT NULL REFERENCES approval_set_statuses(id) ON DELETE RESTRICT,
+			status_id INTEGER NOT NULL REFERENCES statuses(id) ON DELETE RESTRICT,
+			from_status_id INTEGER REFERENCES statuses(id) ON DELETE SET NULL,
+			triggered_by_user_id INTEGER REFERENCES users(id) ON DELETE RESTRICT,
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			completed_at DATETIME
+		)`,
+		`INSERT INTO approval_requests_migration
+			SELECT id, item_id, approval_set_status_id, status_id, from_status_id, triggered_by_user_id, status, created_at, completed_at
+			FROM approval_requests`,
+		`DROP TABLE approval_requests`,
+		`ALTER TABLE approval_requests_migration RENAME TO approval_requests`,
+		`CREATE UNIQUE INDEX uq_approval_requests_one_open_per_item ON approval_requests(item_id) WHERE status = 'pending'`,
+		`CREATE INDEX idx_approval_requests_item_created ON approval_requests(item_id, created_at DESC, id DESC)`,
+	})
+}
+
+func applySQLiteBoardConfigurationOwnership(db Database) error {
+	return rebuildSQLiteTable(db, "board_configurations", []string{
 		boardConfigurationReconcileSQL,
 		`CREATE TABLE board_configurations_migration (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7915,17 +7958,5 @@ func applySQLiteBoardConfigurationOwnership(db Database) (retErr error) {
 		`ALTER TABLE board_configurations_migration RENAME TO board_configurations`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_board_configurations_workspace ON board_configurations(workspace_id) WHERE workspace_id IS NOT NULL`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_board_configurations_collection ON board_configurations(collection_id) WHERE collection_id IS NOT NULL`,
-	}
-	if hasBoardSeq {
-		statements = append(statements, sqliteSequenceFloorStatements("board_configurations", boardSeq)...)
-	}
-	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("rebuild board_configurations: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit board_configurations rebuild: %w", err)
-	}
-	return nil
+	})
 }

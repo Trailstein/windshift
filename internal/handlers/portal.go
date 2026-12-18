@@ -877,6 +877,7 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	itemID, err := services.CreateSubmittedItem(h.db, services.SubmittedItemInput{
+		ApprovalEvents:    h.eventCoordinator,
 		WorkspaceID:       targetWorkspaceID,
 		Title:             submission.Title,
 		Description:       submission.Description,
@@ -887,7 +888,6 @@ func (h *PortalHandler) SubmitToPortal(w http.ResponseWriter, r *http.Request) {
 		RequestTypeID:     submission.RequestTypeID,
 		PortalOrgShared:   portalOrgShared,
 		Source:            "portal",
-		LogComponent:      "portal",
 	})
 	if err != nil {
 		respondInternalError(w, r, err)

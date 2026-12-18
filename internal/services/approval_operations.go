@@ -86,7 +86,8 @@ func (s *ApprovalService) escalate(ctx context.Context, stepInstanceID, actorUse
 			out.newCustomerIDs = newCustomerIDs
 			out.stepInstanceID = si.ID
 			out.requestID = req.ID
-			return out, nil
+			out.advance, err = s.advanceForVotes(ctx, tx, req, si, step, approvalActor{}, itemRepo)
+			return out, err
 
 		case models.ApprovalEscalationActionSkipStep:
 			if err := s.runtimeRepo.MarkStepEscalated(ctx, tx, si.ID, models.ApprovalStepStatusEscalated); err != nil {
@@ -139,11 +140,7 @@ func (s *ApprovalService) escalate(ctx context.Context, stepInstanceID, actorUse
 		return nil
 	}
 
-	if outcome.action != models.ApprovalEscalationActionReassign {
-		s.emitEscalationCompletion(ctx, outcome.requestID, outcome.stepInstanceID, outcome.action, outcome.advance, actorUserID)
-		s.publishAdvance(ctx, outcome.advance)
-		return nil
-	}
+	s.publishAdvance(ctx, outcome.advance)
 	if s.eventCoordinator != nil {
 		req, _ := s.GetRequest(ctx, outcome.requestID)
 		if req == nil {
@@ -157,6 +154,7 @@ func (s *ApprovalService) escalate(ctx context.Context, stepInstanceID, actorUse
 					break
 				}
 			}
+			s.emitAdvanceEvents(req, item, outcome.advance, actorUserID)
 		}
 	}
 	return nil
@@ -210,7 +208,7 @@ func (s *ApprovalService) escalateReassign(ctx context.Context, tx database.Tx, 
 		return nil, nil, err
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	newCount := si.EscalationCount + 1
 	var newDue sql.NullTime
 	if step.EscalationAfterHours != nil {
@@ -248,42 +246,6 @@ func addedApprovers(previous, current []int) []int {
 	return added
 }
 
-// emitEscalationCompletion fires the post-tx event for skip_step / auto_reject
-// escalations. For reassign, EmitApprovalEscalated is called inline with the
-// new pool; here we fire the request-level Completed event when applicable.
-func (s *ApprovalService) emitEscalationCompletion(ctx context.Context, requestID, escalatedStepID int, action string, advance approvalAdvance, actorUserID int) {
-	if s.eventCoordinator == nil {
-		return
-	}
-	out, err := s.GetRequest(ctx, requestID)
-	if err != nil || out == nil {
-		return
-	}
-	item, err := repository.NewItemRepository(s.db).FindByIDWithDetails(out.ItemID)
-	if err != nil || item == nil {
-		return
-	}
-	for i := range out.StepInstances {
-		si := &out.StepInstances[i]
-		if si.ID == escalatedStepID {
-			s.eventCoordinator.EmitApprovalEscalated(out, si, action, nil, nil, item, actorUserID)
-			break
-		}
-	}
-	if advance.startedStepID != nil {
-		for i := range out.StepInstances {
-			si := &out.StepInstances[i]
-			if si.ID == *advance.startedStepID {
-				s.eventCoordinator.EmitApprovalStepStarted(out, si, approverUserIDs(si.Approvers), approverPortalCustomerIDs(si.Approvers), item, actorUserID)
-				break
-			}
-		}
-	}
-	if advance.transitionedItemID != 0 {
-		s.eventCoordinator.EmitApprovalCompleted(out, item, actorUserID)
-	}
-}
-
 // Delegate hands the actor's seat in the active step pool to another user.
 // Mirrors the on-leave substitute flow but driven by the user.
 func (s *ApprovalService) Delegate(ctx context.Context, requestID, actorUserID, toUserID int, comment string) error {
@@ -299,22 +261,27 @@ func (s *ApprovalService) Delegate(ctx context.Context, requestID, actorUserID, 
 		if req.Status != models.ApprovalRequestStatusPending {
 			return 0, fmt.Errorf("approval request %d is not pending", requestID)
 		}
-		stepInstance, err := s.runtimeRepo.FindActiveStepForUser(ctx, tx, requestID, actorUserID)
+		stepInstance, err := s.runtimeRepo.FindActiveStepForUser(ctx, tx, requestID, actorUserID, false)
 		if err != nil {
 			return 0, err
 		}
 		if stepInstance == nil {
 			return 0, fmt.Errorf("user %d is not an active approver of request %d", actorUserID, requestID)
 		}
-		prior, err := s.runtimeRepo.LoadActiveApproverUserIDs(ctx, tx, stepInstance.ID)
+		active, voted, allowSelf, err := s.runtimeRepo.DelegateStatus(ctx, tx, stepInstance.ID, toUserID)
 		if err != nil {
 			return 0, err
 		}
-		isNewApprover := !slices.Contains(prior, toUserID)
+		if !allowSelf && toUserID == req.TriggeredByUserID {
+			return 0, errors.New("self-approval is not allowed for this step")
+		}
+		if voted {
+			return 0, errors.New("delegate has already voted on this step")
+		}
 		if err := s.runtimeRepo.DeactivateApproverByUser(ctx, tx, stepInstance.ID, actorUserID); err != nil {
 			return 0, err
 		}
-		if isNewApprover {
+		if !active {
 			if err := s.runtimeRepo.InsertDelegatedApprover(ctx, tx, stepInstance.ID, toUserID, actorUserID); err != nil {
 				return 0, err
 			}
@@ -327,7 +294,7 @@ func (s *ApprovalService) Delegate(ctx context.Context, requestID, actorUserID, 
 			}); err != nil {
 			return 0, err
 		}
-		if isNewApprover {
+		if !active {
 			return stepInstance.ID, nil
 		}
 		return 0, nil
@@ -359,6 +326,7 @@ func (s *ApprovalService) Delegate(ctx context.Context, requestID, actorUserID, 
 // the change to take effect.
 func (s *ApprovalService) RefreshApprovers(ctx context.Context, stepInstanceID, actorUserID int, comment string) error {
 	type refreshOutcome struct {
+		advance         approvalAdvance
 		stepInstanceID  int
 		newPool         []int
 		newCustomerPool []int
@@ -396,7 +364,8 @@ func (s *ApprovalService) RefreshApprovers(ctx context.Context, stepInstanceID, 
 			return out, err
 		}
 
-		item, err := repository.NewItemRepository(s.db).FindByIDForUpdate(tx, req.ItemID)
+		items := repository.NewItemRepository(s.db)
+		item, err := items.FindByIDForUpdate(tx, req.ItemID)
 		if err != nil {
 			return out, err
 		}
@@ -429,13 +398,15 @@ func (s *ApprovalService) RefreshApprovers(ctx context.Context, stepInstanceID, 
 		out.newPool = addedApprovers(priorPool, newPool)
 		out.newCustomerPool = addedApprovers(priorCustomers, newCustomerPool)
 		out.requestID = req.ID
-		return out, nil
+		out.advance, err = s.advanceForVotes(ctx, tx, req, si, step, approvalActor{}, items)
+		return out, err
 	})
 	if err != nil {
 		return err
 	}
 
-	if s.eventCoordinator != nil && (len(outcome.newPool) > 0 || len(outcome.newCustomerPool) > 0) {
+	s.publishAdvance(ctx, outcome.advance)
+	if s.eventCoordinator != nil {
 		req, _ := s.GetRequest(ctx, outcome.requestID)
 		if req == nil {
 			return nil
@@ -443,11 +414,12 @@ func (s *ApprovalService) RefreshApprovers(ctx context.Context, stepInstanceID, 
 		itm, _ := repository.NewItemRepository(s.db).FindByIDWithDetails(req.ItemID)
 		if itm != nil {
 			for i := range req.StepInstances {
-				if req.StepInstances[i].ID == outcome.stepInstanceID {
+				if req.StepInstances[i].ID == outcome.stepInstanceID && req.StepInstances[i].Status == models.ApprovalStepStatusPending {
 					s.eventCoordinator.NotifyNewApprovalApprovers(req, &req.StepInstances[i], outcome.newPool, outcome.newCustomerPool, itm, actorUserID)
 					break
 				}
 			}
+			s.emitAdvanceEvents(req, itm, outcome.advance, actorUserID)
 		}
 	}
 	return nil

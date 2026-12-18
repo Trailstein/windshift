@@ -986,7 +986,7 @@ func (s *ConfigSetExportService) lookupRoleName(ctx context.Context, id int) (st
 
 func (s *ConfigSetExportService) lookupGroupName(ctx context.Context, id int) (string, error) {
 	var name string
-	err := s.db.QueryRowContext(ctx, `SELECT group_name FROM groups WHERE id = ?`, id).Scan(&name)
+	err := s.db.QueryRowContext(ctx, `SELECT name FROM groups WHERE id = ?`, id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("group id=%d not found", id)
 	}

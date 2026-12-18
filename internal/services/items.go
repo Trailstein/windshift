@@ -83,7 +83,9 @@ func resolvePriorityIDByName(db database.Database, priority string) (*int, error
 
 // ItemCreationParams contains all parameters for creating an item
 type ItemCreationParams struct {
-	WorkspaceID int
+	approvalEvents *EventCoordinator
+	fallbackToOpen bool
+	WorkspaceID    int
 	// WorkspaceKey is the workspace's display key. Callers that validate first
 	// carry it from the validation result so the creation snapshot has the
 	// item key without a second lookup.
@@ -322,71 +324,4 @@ func createItemWithSnapshot(ctx context.Context, db database.Database, params It
 	}
 	creation.finish(itemID)
 	return int64(itemID), creation.snapshot, nil
-}
-
-// GetInitialStatusForItemType determines the initial status for an item type in
-// a workspace by resolving the workspace's effective configuration set and then
-// the item type's workflow inside that set. Uses a two-tier override system:
-// 1. First checks for a workflow override on the set's configuration_set_item_types row
-// 2. Falls back to the configuration set's default workflow if no override exists
-// The junction is authoritative: a type the set deliberately excludes (for
-// example Initiative in the simplified default set) resolves to the set default
-// rather than to another set's workflow. Returns the status name of the first
-// status in the workflow (where from_status_id IS NULL). Returns an error if the
-// workspace, configuration set, workflow, or initial status cannot be found.
-func GetInitialStatusForItemType(db database.Database, workspaceID, itemTypeID int) (string, error) {
-	// Resolve the effective set the same way ItemTypeRepository.ListForWorkspace
-	// does (assigned set, else the global default), then the item type's override.
-	workflowQuery := `
-		WITH effective AS (
-			SELECT COALESCE(wcs.configuration_set_id,
-			         (SELECT id FROM configuration_sets WHERE is_default = true ORDER BY id LIMIT 1)) AS configuration_set_id
-			FROM workspaces w
-			LEFT JOIN workspace_configuration_sets wcs ON wcs.workspace_id = w.id
-			WHERE w.id = ?
-		)
-		SELECT COALESCE(csit.workflow_id, cs.workflow_id) as workflow_id
-		FROM effective e
-		LEFT JOIN configuration_sets cs ON cs.id = e.configuration_set_id
-		LEFT JOIN configuration_set_item_types csit
-			ON csit.configuration_set_id = cs.id AND csit.item_type_id = ?
-		LIMIT 1
-	`
-
-	var workflowID *int
-	err := db.QueryRow(workflowQuery, workspaceID, itemTypeID).Scan(&workflowID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("no configuration set or workflow found for item type %d", itemTypeID)
-	}
-	if err != nil {
-		return "", fmt.Errorf("failed to query workflow: %w", err)
-	}
-	if workflowID == nil {
-		return "", fmt.Errorf("no workflow assigned for item type %d", itemTypeID)
-	}
-
-	// Now get the initial status from the workflow
-	// The initial status is identified by from_status_id IS NULL (and not a
-	// from-all row) in workflow_transitions
-	statusQuery := `
-		SELECT s.name
-		FROM workflow_transitions wt
-		JOIN statuses s ON wt.to_status_id = s.id
-		WHERE wt.workflow_id = ?
-		  AND wt.from_status_id IS NULL
-		  AND wt.from_all_statuses = FALSE
-		ORDER BY wt.display_order ASC
-		LIMIT 1
-	`
-
-	var statusName string
-	err = db.QueryRow(statusQuery, *workflowID).Scan(&statusName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("no initial status found for workflow %d (workflow may not be configured)", *workflowID)
-	}
-	if err != nil {
-		return "", fmt.Errorf("failed to query initial status: %w", err)
-	}
-
-	return statusName, nil
 }

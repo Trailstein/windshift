@@ -11,15 +11,12 @@ import (
 	"windshift/internal/repository"
 )
 
-// defaultSubmittedItemStatus is the fallback when an item type has no
-// configured initial status.
-const defaultSubmittedItemStatus = "open"
-
 // SubmittedItemInput carries the inputs shared by the portal and public form
 // submission paths after each has resolved its workspace and actor. The caller
 // keeps its own HTTP response, visibility checks and attachment contract; only
 // item creation and successful side-effect dispatch are shared.
 type SubmittedItemInput struct {
+	ApprovalEvents    *EventCoordinator
 	WorkspaceID       int
 	Title             string
 	Description       string
@@ -31,23 +28,12 @@ type SubmittedItemInput struct {
 	PortalOrgShared   bool
 	// Source names the event metadata origin ("portal" or "form").
 	Source string
-	// LogComponent is the slog component for this surface ("portal" or "forms").
-	LogComponent string
 }
 
 // CreateSubmittedItem determines the initial status, serializes the validated
 // fields, and creates the item with the correct actor metadata. Callers handle
 // the error and their own attachment timing.
 func CreateSubmittedItem(db database.Database, in SubmittedItemInput) (int64, error) {
-	initialStatus := defaultSubmittedItemStatus
-	if in.ValidationResult.ItemTypeID != nil {
-		status, err := GetInitialStatusForItemType(db, in.WorkspaceID, *in.ValidationResult.ItemTypeID)
-		if err != nil {
-			slog.Warn("could not determine initial status for item type", slog.String("component", in.LogComponent), slog.Int("item_type_id", *in.ValidationResult.ItemTypeID), slog.Any("error", err))
-		} else {
-			initialStatus = status
-		}
-	}
 	customFieldsJSON, err := json.Marshal(in.ValidationResult.CustomFieldValues)
 	if err != nil {
 		return 0, err
@@ -65,10 +51,11 @@ func CreateSubmittedItem(db database.Database, in SubmittedItemInput) (int64, er
 	}
 	channelID := in.ChannelID
 	return CreateItem(db, ItemCreationParams{
+		approvalEvents:          in.ApprovalEvents,
 		WorkspaceID:             in.WorkspaceID,
 		Title:                   in.Title,
 		Description:             in.Description,
-		Status:                  initialStatus,
+		fallbackToOpen:          true,
 		ItemTypeID:              in.ValidationResult.ItemTypeID,
 		Priority:                "medium",
 		CreatorID:               in.CreatorID,

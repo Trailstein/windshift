@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -266,17 +265,22 @@ func (s *WorkflowService) IsValidStatusTransition(workspaceID int, itemTypeID *i
 // may target the initial status itself, or a direct transition from the initial
 // status, but it must not bypass condition/validator rules or approval gates.
 func (s *WorkflowService) ValidateCreateStatusOverride(ctx context.Context, workspaceID int, itemTypeID *int, requestedStatusID int) error {
-	configs := repository.NewConfigurationSetRepository(s.db)
-	var config *repository.EffectiveConfiguration
-	var err error
-	if workspaceID == 0 {
-		config, err = configs.ResolveDefault(ctx, itemTypeID)
-	} else {
-		config, err = configs.ResolveForWorkspace(ctx, workspaceID, itemTypeID)
-	}
+	config, err := s.createConfiguration(ctx, workspaceID, itemTypeID)
 	if err != nil {
 		return err
 	}
+	return s.validateCreateStatus(ctx, config, requestedStatusID)
+}
+
+func (s *WorkflowService) createConfiguration(ctx context.Context, workspaceID int, itemTypeID *int) (*repository.EffectiveConfiguration, error) {
+	configs := repository.NewConfigurationSetRepository(s.db)
+	if workspaceID == 0 {
+		return configs.ResolveDefault(ctx, itemTypeID)
+	}
+	return configs.ResolveForWorkspace(ctx, workspaceID, itemTypeID)
+}
+
+func (s *WorkflowService) validateCreateStatus(ctx context.Context, config *repository.EffectiveConfiguration, requestedStatusID int) error {
 	if config != nil && config.IsPersonal {
 		return nil
 	}
@@ -285,6 +289,7 @@ func (s *WorkflowService) ValidateCreateStatusOverride(ctx context.Context, work
 	}
 	workflowID := config.WorkflowID
 	if workflowID == nil {
+		var err error
 		workflowID, err = s.GetDefaultWorkflowID()
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -454,8 +459,7 @@ type PerformTransitionRequest struct {
 	ApplyFields func(ctx context.Context, tx database.Tx, item *models.Item) error
 }
 
-// PerformTransitionResult is returned once a transition commits, including
-// when a post-commit approval hook also returns an error.
+// PerformTransitionResult is returned once a transition commits.
 type PerformTransitionResult struct {
 	Item        *models.Item
 	OldStatusID *int
@@ -466,13 +470,6 @@ type PerformTransitionResult struct {
 	// NoOp stays true; the loop is recorded in history and emitted as a
 	// status_loop action event.
 	Loop bool
-}
-
-type transitionApprovalService interface {
-	IsTransitionGatedByApproval(ctx context.Context, itemID, fromStatusID, toStatusID int) (*int, error)
-	GetPendingForItem(ctx context.Context, itemID int) (*models.ApprovalRequest, error)
-	Cancel(ctx context.Context, requestID, actorUserID int, comment, reason string) error
-	MaybeOpenForStatusEntry(ctx context.Context, item *models.Item, approvalSetID *int, statusID, fromStatusID, actorUserID int) (*models.ApprovalRequest, error)
 }
 
 // TransitionRejection is returned as an error when a transition is rejected
@@ -504,19 +501,16 @@ func (e *TransitionRejection) Error() string { return e.Message }
 // emitting events (EventCoordinator for user-initiated, cascade event for
 // action executors).
 //
-// approvalService may be nil. When non-nil:
+// Approval gates apply even when no notification service is wired:
 //   - Direct user attempts at the configured approve/deny transitions of an
 //     in-flight pending approval are rejected with code "approval_must_decide".
-//   - After commit, if the destination status is approval-bound, a fresh
-//     approval request is opened.
-//   - After commit, if the source status had a pending approval request, it is
-//     canceled with reason "left_status".
+//   - Source cancellation and destination approval commit with the item.
 func (s *WorkflowService) PerformTransition(
 	ctx context.Context,
 	req PerformTransitionRequest,
 	itemRepo *repository.ItemRepository,
 	conditionService *ConditionService,
-	approvalService transitionApprovalService,
+	approvalService *ApprovalService,
 ) (*PerformTransitionResult, error) {
 	item, err := itemRepo.FindByID(req.ItemID)
 	if err != nil {
@@ -634,38 +628,43 @@ func (s *WorkflowService) PerformTransition(
 		return nil, &TransitionRejection{Code: code, Message: msg}
 	}
 
-	// Approval gating: refuse direct user invocation of a gated approve/deny
-	// transition. ApprovalService.Decide is the only legitimate path to those
-	// commits and bypasses PerformTransition entirely.
-	if approvalService != nil {
-		gatingRequestID, err := approvalService.IsTransitionGatedByApproval(ctx, req.ItemID, oldStatusID, req.ToStatusID)
-		if err != nil {
-			return nil, fmt.Errorf("check approval gating: %w", err)
-		}
-		if gatingRequestID != nil {
-			return nil, &TransitionRejection{
-				Code:    "approval_must_decide",
-				Message: "this transition is driven by an in-flight approval; decide the approval instead",
-				Details: map[string]any{"approval_request_id": *gatingRequestID},
-			}
-		}
+	if approvalService == nil {
+		approvalService = NewApprovalService(s.db, repository.NewLeaveRepository(s.db), s)
 	}
-
-	// Transactional write + history entry. Submitted screen fields are applied
-	// first so the status commit and the field values share one transaction and
-	// a failure rolls back both.
+	var canceled, opened int
 	if err := database.WithTx(s.db, func(tx database.Tx) error {
+		var err error
+		canceled, err = approvalService.leaveStatus(ctx, tx, req.ItemID, req.ToStatusID, req.ActorUserID)
+		if err != nil {
+			return err
+		}
+		lockedItem, err := itemRepo.FindByIDForUpdate(tx, req.ItemID)
+		if err != nil {
+			return err
+		}
+		if (lockedItem.StatusID == nil) != missingStatus || (!missingStatus && *lockedItem.StatusID != oldStatusID) {
+			return &TransitionRejection{Code: "workflow_invalid", Message: "item status changed; reload before transitioning"}
+		}
 		if req.ApplyFields != nil {
-			lockedItem, err := itemRepo.FindByIDForUpdate(tx, req.ItemID)
-			if err != nil {
+			if err := req.ApplyFields(ctx, tx, lockedItem); err != nil {
 				return err
 			}
-			if err := req.ApplyFields(ctx, tx, lockedItem); err != nil {
+			lockedItem, err = itemRepo.FindByIDForUpdate(tx, req.ItemID)
+			if err != nil {
 				return err
 			}
 		}
 		metadata := mergeItemEventMetadata(req.EventMetadata, itemEventMetadata(req.ActorUserID, "application", nil))
-		return s.CommitTransition(ctx, tx, itemRepo, req.ItemID, oldStatusID, req.ToStatusID, req.ActorUserID, metadata)
+		if err := s.commitLockedTransition(ctx, tx, itemRepo, lockedItem, oldStatusID, req.ToStatusID, req.ActorUserID, metadata); err != nil {
+			return err
+		}
+		if resolvedConfig != nil && !resolvedConfig.IsPersonal && resolvedConfig.ApprovalSetID != nil {
+			opened, err = approvalService.openForSet(ctx, tx, lockedItem, *resolvedConfig.ApprovalSetID, oldStatusID, req.ActorUserID)
+			if err != nil {
+				return fmt.Errorf("open destination approval: %w", err)
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -688,44 +687,8 @@ func (s *WorkflowService) PerformTransition(
 		NoOp:        false,
 	}
 
-	// Post-commit approval hooks. Cancel any pending approval (we just left the
-	// approval-bound status by a non-gated transition), then open a new one if
-	// the destination status is itself approval-bound.
-	if approvalService != nil {
-		pending, err := approvalService.GetPendingForItem(ctx, req.ItemID)
-		if err != nil {
-			logPostCommitApprovalError(req, oldStatusID, "get_pending", err)
-			return result, fmt.Errorf("get pending approval after commit: %w", err)
-		}
-		if pending != nil {
-			if err := approvalService.Cancel(ctx, pending.ID, req.ActorUserID, "", "left_status"); err != nil {
-				logPostCommitApprovalError(req, oldStatusID, "cancel", err)
-				return result, fmt.Errorf("cancel approval after commit: %w", err)
-			}
-		}
-		approvalSetID := (*int)(nil)
-		if resolvedConfig != nil && !resolvedConfig.IsPersonal {
-			approvalSetID = resolvedConfig.ApprovalSetID
-		}
-		if _, err := approvalService.MaybeOpenForStatusEntry(ctx, updated, approvalSetID, req.ToStatusID, oldStatusID, req.ActorUserID); err != nil {
-			logPostCommitApprovalError(req, oldStatusID, "maybe_open", err)
-			return result, fmt.Errorf("open approval after commit: %w", err)
-		}
-	}
-
+	approvalService.notifyTransition(ctx, canceled, opened, req.ActorUserID, updated)
 	return result, nil
-}
-
-func logPostCommitApprovalError(req PerformTransitionRequest, oldStatusID int, hook string, err error) {
-	slog.Error("post-commit approval hook failed",
-		slog.String("component", "workflow"),
-		slog.String("hook", hook),
-		slog.Int("item_id", req.ItemID),
-		slog.Int("old_status_id", oldStatusID),
-		slog.Int("new_status_id", req.ToStatusID),
-		slog.Int("actor_user_id", req.ActorUserID),
-		slog.Any("error", err),
-	)
 }
 
 // CommitTransition writes the status change and a corresponding item_history row
@@ -756,7 +719,7 @@ func (s *WorkflowService) commitLockedTransition(ctx context.Context, tx databas
 		return err
 	}
 
-	if err := itemRepo.RecordHistory(tx, repository.HistoryEntry{
+	entry := repository.HistoryEntry{
 		ItemID:     itemID,
 		UserID:     actorUserID,
 		FieldName:  "status_id",
@@ -765,7 +728,11 @@ func (s *WorkflowService) commitLockedTransition(ctx context.Context, tx databas
 		ChangedAt:  changedAt,
 		Source:     historySourceForAgent(metadata),
 		AgentRunID: historyRunForAgent(metadata),
-	}); err != nil {
+	}
+	if actorUserID == 0 {
+		entry.ActorKind, entry.UserID, entry.ActorPortalCustomerID = historyActorFromEventMetadata(metadata)
+	}
+	if err := itemRepo.RecordHistory(tx, entry); err != nil {
 		return fmt.Errorf("record transition history: %w", err)
 	}
 	// UpdateFields is the only modeled change in this transaction and the event

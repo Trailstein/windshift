@@ -158,6 +158,7 @@ func (h *PortalHandler) DecideAsPortalCustomer(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	req.CanDecide = portalActorCanDecide(actor, req)
 	resp := map[string]any{
 		"decision": decision,
 		"request":  req,
@@ -264,7 +265,7 @@ func portalServedWorkspace(served []int, workspaceID int) bool {
 // it resolves, prior approvers retain read access to the history.
 func portalActorCanViewRequest(actor portalApprovalActor, req *models.ApprovalRequest) bool {
 	if req.Status == models.ApprovalRequestStatusPending {
-		return portalActorCanDecide(actor, req)
+		return portalActorHasPendingStep(actor, req, false)
 	}
 	for _, si := range req.StepInstances {
 		for _, app := range si.Approvers {
@@ -276,15 +277,19 @@ func portalActorCanViewRequest(actor portalApprovalActor, req *models.ApprovalRe
 	return false
 }
 
-// portalActorCanDecide reports whether the actor is in the active pool of a
-// currently pending step, i.e. whether the portal decision controls apply.
-// Historical approvers keep read access but must not be able to decide.
 func portalActorCanDecide(actor portalApprovalActor, req *models.ApprovalRequest) bool {
+	return portalActorHasPendingStep(actor, req, true)
+}
+
+func portalActorHasPendingStep(actor portalApprovalActor, req *models.ApprovalRequest, requireVote bool) bool {
 	if req == nil || req.Status != models.ApprovalRequestStatusPending {
 		return false
 	}
 	for _, si := range req.StepInstances {
 		if si.Status != models.ApprovalStepStatusPending || si.StartedAt == nil {
+			continue
+		}
+		if requireVote && portalActorVoted(actor, req, si.ID) {
 			continue
 		}
 		for _, app := range si.Approvers {
@@ -297,17 +302,18 @@ func portalActorCanDecide(actor portalApprovalActor, req *models.ApprovalRequest
 }
 
 func portalActorCanActAsUser(actor portalApprovalActor, req *models.ApprovalRequest) bool {
-	if actor.userID == nil {
-		return false
-	}
-	for _, si := range req.StepInstances {
-		if si.Status != models.ApprovalStepStatusPending || si.StartedAt == nil {
+	return actor.userID != nil && portalActorCanDecide(portalApprovalActor{userID: actor.userID}, req)
+}
+
+func portalActorVoted(actor portalApprovalActor, req *models.ApprovalRequest, stepID int) bool {
+	for _, d := range req.Decisions {
+		if d.ApprovalStepInstanceID == nil || *d.ApprovalStepInstanceID != stepID ||
+			(d.Decision != models.ApprovalDecisionApprove && d.Decision != models.ApprovalDecisionReject) {
 			continue
 		}
-		for _, app := range si.Approvers {
-			if app.IsActive && app.UserID != nil && *app.UserID == *actor.userID {
-				return true
-			}
+		if (actor.userID != nil && d.ActorUserID != nil && *actor.userID == *d.ActorUserID) ||
+			(actor.customerID != nil && d.ActorPortalCustomerID != nil && *actor.customerID == *d.ActorPortalCustomerID) {
+			return true
 		}
 	}
 	return false

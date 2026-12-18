@@ -11,17 +11,6 @@ import (
 	"windshift/internal/repository"
 )
 
-// IsTransitionGatedByApproval returns the pending approval request ID if the
-// requested (from→to) transition is the configured approve_transition_id or
-// deny_transition_id of an in-flight pending approval on this item. Returns
-// nil if not gated.
-func (s *ApprovalService) IsTransitionGatedByApproval(ctx context.Context, itemID, fromStatusID, toStatusID int) (*int, error) {
-	if s == nil {
-		return nil, nil
-	}
-	return s.runtimeRepo.FindGatedRequestForTransition(ctx, itemID, fromStatusID, toStatusID)
-}
-
 // PendingApprovalSummary is the compact view returned alongside available
 // transitions so the picker can render a "Pending approval" affordance and so
 // callers can avoid reproducing the active-pool check on the client.
@@ -49,31 +38,6 @@ func (s *ApprovalService) GetGatedDestinationsForItem(ctx context.Context, itemI
 		Status:       view.Status,
 		YouCanDecide: view.UserCanDecide,
 	}, nil
-}
-
-// MaybeOpenForStatusEntry opens a new approval request iff the (workspace,
-// item-type, status) tuple resolves to an approval_set_status. If no approval
-// is configured for the destination status, returns (nil, nil) — safe to call
-// for every transition. A nil service is a no-op: approval gating is optional
-// wiring.
-//
-// The caller passes the post-transition item and the approval set from the
-// configuration it already resolved, so this hook does not reload either.
-func (s *ApprovalService) MaybeOpenForStatusEntry(ctx context.Context, item *models.Item, approvalSetID *int, statusID, fromStatusID, actorUserID int) (*models.ApprovalRequest, error) {
-	if s == nil {
-		return nil, nil
-	}
-	if item == nil {
-		return nil, fmt.Errorf("open approval: item is required")
-	}
-	ass, err := s.approvalSetStatusForSet(ctx, approvalSetID, statusID)
-	if err != nil {
-		return nil, err
-	}
-	if ass == nil {
-		return nil, nil
-	}
-	return s.requestApprovalForItem(ctx, item, ass, fromStatusID, actorUserID)
 }
 
 // ----------------------------------------------------------------------------

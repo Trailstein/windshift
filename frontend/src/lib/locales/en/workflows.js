@@ -316,6 +316,9 @@ export default {
     quorumCount: 'Count (exactly N approvers)',
     quorumPercent: 'Percent (N% of the pool, rounded up)',
     quorumCountValue: 'Count',
+    fixedCountHelp: 'The required count stays fixed even when fewer approvers are available.',
+    splitVoteHelp: 'If everyone votes and neither side reaches quorum, the request is rejected.',
+    selfApprovalRequired: 'Enable self-approval or choose someone other than the person who triggered the approval.',
     quorumPercentValue: 'Percent (1–100)',
     rejectionPolicy: 'Rejection',
     rejectionAnyFails: 'Any rejection fails the step',
@@ -340,15 +343,15 @@ export default {
 
     onLeave: 'On approver leave',
     onLeaveUseSubstitute: 'Use substitute (default)',
-    onLeaveUseSubstituteDesc: 'Honors the substitute set on the leave record. Falls back to escalation if no substitute is configured.',
+    onLeaveUseSubstituteDesc: 'Use the nominated substitute. If none is available, skip the absent approver when escalation is enabled, otherwise keep them.',
     onLeaveSkip: 'Skip approver',
-    onLeaveSkipDesc: 'Drop the on-leave user from the pool. Escalates if the pool becomes empty.',
+    onLeaveSkipDesc: 'Remove the absent approver. If no one remains, the step needs escalation or an administrator’s help.',
     onLeaveKeep: 'Keep approver',
     onLeaveKeepDesc: 'Leaves them in the pool. The original approver must respond despite being away.',
 
     fallbackTitle: 'If the approver can\'t decide',
     fallbackDesc: 'These two rules form a single fallback chain. The first handles approvers on planned leave; the second is the safety net when on-leave handling fails or no decision arrives in time.',
-    fallbackConnector: 'If the leave rule above produces an empty pool (no substitute, or skip drains the pool), escalation fires immediately instead of waiting for the timer.',
+    fallbackConnector: 'If everyone is away and no one can approve, the request escalates at the next check without waiting for the timer.',
 
     escalation: 'When no decision arrives in time',
     escalationDisabled: 'No escalation',

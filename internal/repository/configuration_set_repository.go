@@ -773,7 +773,7 @@ func resolveWorkspaceConfiguration(ctx context.Context, db configurationReader, 
 			SELECT w.is_personal, cs.id,
 			       COALESCE(csit.workflow_id, cs.workflow_id),
 			       COALESCE(csit.condition_set_id, cs.condition_set_id),
-			       COALESCE(csit.approval_set_id, cs.approval_set_id)
+			       COALESCE(csit.approval_set_id, CASE WHEN csit.workflow_id IS NULL OR csit.workflow_id = cs.workflow_id THEN cs.approval_set_id END)
 			FROM workspaces w
 			LEFT JOIN workspace_configuration_sets wcs ON wcs.workspace_id = w.id
 			LEFT JOIN configuration_sets cs
@@ -821,7 +821,7 @@ func (r *ConfigurationSetRepository) ResolveDefault(ctx context.Context, itemTyp
 			SELECT cs.id,
 			       COALESCE(csit.workflow_id, cs.workflow_id),
 			       COALESCE(csit.condition_set_id, cs.condition_set_id),
-			       COALESCE(csit.approval_set_id, cs.approval_set_id)
+			       COALESCE(csit.approval_set_id, CASE WHEN csit.workflow_id IS NULL OR csit.workflow_id = cs.workflow_id THEN cs.approval_set_id END)
 			FROM configuration_sets cs
 			LEFT JOIN configuration_set_item_types csit
 			  ON csit.configuration_set_id = cs.id AND csit.item_type_id = ?
@@ -957,6 +957,9 @@ func applyEffectiveConfig(resolved *EffectiveConfig, cs *models.ConfigurationSet
 
 	resolved.ConditionSetID = first(itcCondition, cs.ConditionSetID)
 	resolved.ApprovalSetID = first(itcApproval, cs.ApprovalSetID)
+	if itc != nil && itc.WorkflowID != nil && (cs.WorkflowID == nil || *itc.WorkflowID != *cs.WorkflowID) {
+		resolved.ApprovalSetID = itcApproval
+	}
 	resolved.CreateScreenID = first(itcCreate, cs.CreateScreenID)
 	resolved.EditScreenID = first(itcEdit, itcCreate, cs.EditScreenID, cs.CreateScreenID)
 	resolved.ViewScreenID = first(itcView, itcCreate, cs.ViewScreenID, cs.CreateScreenID)

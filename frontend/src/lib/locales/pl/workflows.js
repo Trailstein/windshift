@@ -324,6 +324,9 @@ export default {
     quorumCount: 'Liczba (dokładnie N zatwierdzających)',
     quorumPercent: 'Procent (N% puli, zaokrąglone w górę)',
     quorumCountValue: 'Liczba',
+    fixedCountHelp: 'Wymagana liczba głosów nie zmienia się, nawet jeśli dostępnych jest mniej zatwierdzających.',
+    splitVoteHelp: 'Jeśli wszyscy zagłosują i żadna ze stron nie osiągnie kworum, wniosek zostanie odrzucony.',
+    selfApprovalRequired: 'Włącz samodzielne zatwierdzanie lub wybierz osobę inną niż ta, która rozpoczęła zatwierdzanie.',
     quorumPercentValue: 'Procent (1–100)',
     rejectionPolicy: 'Odrzucenie',
     rejectionAnyFails: 'Każde odrzucenie powoduje niepowodzenie kroku',
@@ -348,7 +351,7 @@ export default {
 
     onLeave: 'Gdy zatwierdzający jest na urlopie',
     onLeaveUseSubstitute: 'Użyj zastępcy (domyślnie)',
-    onLeaveUseSubstituteDesc: 'Uwzględnia zastępcę ustawionego w rekordzie urlopu. Jeśli nie skonfigurowano zastępcy, następuje eskalacja.',
+    onLeaveUseSubstituteDesc: 'Korzysta z wyznaczonego zastępcy. Jeśli go nie ma, pomija nieobecną osobę tylko wtedy, gdy eskalacja jest włączona.',
     onLeaveSkip: 'Pomiń zatwierdzającego',
     onLeaveSkipDesc: 'Usuwa użytkownika na urlopie z puli. Eskalacja następuje, gdy pula stanie się pusta.',
     onLeaveKeep: 'Zachowaj zatwierdzającego',
@@ -356,7 +359,7 @@ export default {
 
     fallbackTitle: 'Jeśli zatwierdzający nie może podjąć decyzji',
     fallbackDesc: 'Te dwie reguły tworzą jeden łańcuch awaryjny. Pierwsza obsługuje zatwierdzających na zaplanowanym urlopie; druga to siatka bezpieczeństwa, gdy obsługa urlopu zawiedzie lub decyzja nie nadejdzie na czas.',
-    fallbackConnector: 'Jeśli powyższa reguła urlopu daje pustą pulę (brak zastępcy lub pominięcie opróżnia pulę), eskalacja uruchamia się natychmiast, zamiast czekać na licznik.',
+    fallbackConnector: 'Jeśli po zastosowaniu reguły urlopowej nie pozostanie nikt do zatwierdzenia wniosku, eskalacja nastąpi przy następnej kontroli bez czekania na upływ wyznaczonego czasu.',
 
     escalation: 'Gdy decyzja nie nadejdzie na czas',
     escalationDisabled: 'Bez eskalacji',

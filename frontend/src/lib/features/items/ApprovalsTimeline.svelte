@@ -118,12 +118,14 @@
     return req.step_instances?.find(si =>
       si.status === 'pending' &&
       si.started_at &&
-      si.approvers?.some(a => a.user_id === me && a.is_active)
+      si.approvers?.some(a => a.user_id === me && a.is_active) &&
+      !req.decisions?.some(d => d.approval_step_instance_id === si.id &&
+        d.actor_user_id === me && (d.decision === 'approve' || d.decision === 'reject'))
     );
   }
 
   function canCancelRequest(req) {
-    return canCancel || req.triggered_by_user_id === authStore.currentUser?.id;
+    return req.from_status_id != null && (canCancel || req.triggered_by_user_id === authStore.currentUser?.id);
   }
 
   function hasActiveApprovers(step) {
@@ -235,7 +237,7 @@
           <div class="px-4 pb-4 space-y-4 border-t pt-4" style="border-color: var(--ds-border);">
             <!-- Step list -->
             <div class="space-y-2">
-              {#each req.step_instances ?? [] as si (si.id)}
+              {#each req.step_instances ?? [] as si, index (si.id)}
                 <div
                   class="flex items-start gap-3 p-2 rounded"
                   style="background: var(--ds-surface);"
@@ -243,12 +245,12 @@
                   data-step-status={si.status}
                 >
                   <div class="text-xs font-mono w-6 text-center" style="color: var(--ds-text-subtle);">
-                    {si.display_order + 1}
+                    {index + 1}
                   </div>
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2">
                       <span class="text-sm" style="color: var(--ds-text);">
-                        {t('items.approvals.stepNumber', { number: si.display_order + 1 })}
+                        {t('items.approvals.stepNumber', { number: index + 1 })}
                       </span>
                       <Badge size="xs" variant={statusBadge(si.status).variant}>{statusBadge(si.status).label}</Badge>
                       {#if si.escalation_count > 0}
@@ -259,7 +261,7 @@
                     </div>
                     {#if si.approvers?.length > 0}
                       <div class="text-xs mt-1" style="color: var(--ds-text-subtle);">
-                        {t('items.approvals.approvers')}: {si.approvers.filter(a => a.is_active).map(a => `#${a.user_id}`).join(', ') || t('common.none')}
+                        {t('items.approvals.approvers')}: {si.approvers.filter(a => a.is_active).map(a => a.portal_customer_id ? `${t('portal.portalCustomer')} #${a.portal_customer_id}` : `#${a.user_id}`).join(', ') || t('common.none')}
                       </div>
                     {/if}
                     {#if si.status === 'pending' && si.started_at && !hasActiveApprovers(si)}
@@ -347,7 +349,7 @@
                   {#each req.decisions as d (d.id)}
                     <li style="color: var(--ds-text-subtle);">
                       <span style="color: var(--ds-text);">
-                        {d.actor_user_id ? t('items.approvals.userNumber', { id: d.actor_user_id }) : t('items.approvals.system')}
+                        {d.actor_user_id ? t('items.approvals.userNumber', { id: d.actor_user_id }) : d.actor_portal_customer_id ? `${t('portal.portalCustomer')} #${d.actor_portal_customer_id}` : t('items.approvals.system')}
                       </span>
                       {decisionLabel(d)}
                       <span class="opacity-60"> · {formatDateTimeLocale(d.created_at)}</span>

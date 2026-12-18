@@ -74,7 +74,7 @@ func (r *ApprovalRepository) findFullRequestByID(ctx context.Context, requestID 
 	stepRows, err := r.db.QueryContext(ctx, `
 		SELECT id, approval_request_id, approval_step_id, display_order, status,
 		       escalation_due_at, escalation_count, last_escalated_at, started_at, completed_at
-		FROM approval_step_instances WHERE approval_request_id = ? ORDER BY display_order
+		FROM approval_step_instances WHERE approval_request_id = ? ORDER BY display_order, id
 	`, requestID)
 	if err != nil {
 		return nil, fmt.Errorf("query step instances: %w", err)
@@ -228,7 +228,7 @@ func (r *ApprovalRepository) findFullRequestsByIDsChunk(ctx context.Context, ids
 	}
 	query := `
 		SELECT ar.id, ar.item_id, i.workspace_id, ar.approval_set_status_id, ar.status_id, ar.from_status_id,
-		       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
+		       COALESCE(ar.triggered_by_user_id, 0), ar.status, ar.created_at, ar.completed_at
 		FROM approval_requests ar
 		JOIN items i ON i.id = ar.item_id
 		WHERE ar.id IN (` + placeholders(len(ids)) + `)
@@ -446,11 +446,7 @@ func (r *ApprovalRepository) FindRequestIDsForActorPage(ctx context.Context, act
 	if status == "" {
 		status = models.ApprovalRequestStatusPending
 	}
-	base := fmt.Sprintf(`
-		FROM approval_requests ar
-		JOIN approval_step_instances asi ON asi.approval_request_id = ar.id AND asi.status = 'pending'
-		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id AND asa.is_active = true
-		WHERE ar.status = ? AND asa.%s = ?`, actorColumn)
+	base := actorRequestsSQL(actorColumn, status, "WHERE ")
 	args := []any{status, actorID}
 	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(DISTINCT ar.id) "+base, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count approvals for actor: %w", err)
@@ -472,6 +468,17 @@ func (r *ApprovalRepository) FindRequestIDsForActorInChannel(ctx context.Context
 	return r.findRequestIDsForActor(ctx, actorColumn, actorID, status, &channelID)
 }
 
+func actorRequestsSQL(actorColumn, status, scope string) string {
+	base := ` FROM approval_requests ar
+		JOIN approval_step_instances asi ON asi.approval_request_id = ar.id
+		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id ` + scope +
+		`ar.status = ? AND asa.` + actorColumn + ` = ?`
+	if status == models.ApprovalRequestStatusPending {
+		base += ` AND asi.status = 'pending' AND asi.started_at IS NOT NULL AND asa.is_active = true`
+	}
+	return base
+}
+
 func (r *ApprovalRepository) findRequestIDsForActor(ctx context.Context, actorColumn string, actorID int, status string, channelID *int) ([]int, error) {
 	if actorColumn != "user_id" && actorColumn != "portal_customer_id" {
 		return nil, fmt.Errorf("invalid actor column %q", actorColumn)
@@ -479,24 +486,14 @@ func (r *ApprovalRepository) findRequestIDsForActor(ctx context.Context, actorCo
 	if status == "" {
 		status = models.ApprovalRequestStatusPending
 	}
-	scopeJoin := ""
-	scopeWhere := ""
+	scope := "WHERE "
 	args := []any{}
 	if channelID != nil {
-		scopeJoin = "JOIN items i ON i.id = ar.item_id"
-		scopeWhere = PortalItemScopeSQL("i") + " AND "
+		scope = "JOIN items i ON i.id = ar.item_id WHERE " + PortalItemScopeSQL("i") + " AND "
 		args = append(args, *channelID, *channelID)
 	}
 	args = append(args, status, actorID)
-	q := fmt.Sprintf(`
-		SELECT DISTINCT ar.id
-		FROM approval_requests ar
-		JOIN approval_step_instances asi ON asi.approval_request_id = ar.id AND asi.status = 'pending'
-		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id AND asa.is_active = true
-		%s
-		WHERE %sar.status = ? AND asa.%s = ?
-		ORDER BY ar.id DESC
-	`, scopeJoin, scopeWhere, actorColumn)
+	q := "SELECT DISTINCT ar.id" + actorRequestsSQL(actorColumn, status, scope) + " ORDER BY ar.id DESC"
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query for actor: %w", err)
@@ -578,30 +575,23 @@ func (r *ApprovalRepository) PortalApprovalStepRecipient(ctx context.Context, re
 	return email, name, err
 }
 
-// FindGatedRequestForTransition returns the pending approval request id when
-// (itemID, fromStatusID, toStatusID) names a transition the request engine
-// owns (its approve_transition_id or deny_transition_id), or (nil, nil) when
-// the transition isn't gated.
-func (r *ApprovalRepository) FindGatedRequestForTransition(ctx context.Context, itemID, fromStatusID, toStatusID int) (*int, error) {
-	var id int
-	err := r.db.QueryRowContext(ctx, `
-		SELECT ar.id
+// LockTransitionApproval locks the request before the item, as the decision path does.
+func (r *ApprovalRepository) LockTransitionApproval(ctx context.Context, tx database.Tx, itemID, toStatusID int) (id int, gated bool, err error) {
+	query := `
+		SELECT ar.id, (? IN (approved.to_status_id, denied.to_status_id))
 		FROM approval_requests ar
 		JOIN approval_set_statuses ass ON ass.id = ar.approval_set_status_id
-		JOIN workflow_transitions wt
-			ON wt.id IN (ass.approve_transition_id, ass.deny_transition_id)
-		WHERE ar.item_id = ? AND ar.status = 'pending'
-		  AND (wt.from_status_id = ? OR wt.from_all_statuses = TRUE)
-		  AND wt.to_status_id = ?
-		LIMIT 1
-	`, itemID, fromStatusID, toStatusID).Scan(&id)
+		JOIN workflow_transitions approved ON approved.id = ass.approve_transition_id
+		JOIN workflow_transitions denied ON denied.id = ass.deny_transition_id
+		WHERE ar.item_id = ? AND ar.status = 'pending'`
+	if r.db.GetDriverName() == "postgres" {
+		query += " FOR UPDATE OF ar"
+	}
+	err = tx.QueryRowContext(ctx, query, toStatusID, itemID).Scan(&id, &gated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return 0, false, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("find gated transition: %w", err)
-	}
-	return &id, nil
+	return id, gated, err
 }
 
 // GatedTransitionsView is what callers need from
@@ -644,6 +634,8 @@ func (r *ApprovalRepository) FindGatedTransitionsForItem(ctx context.Context, it
 		  AND si.started_at IS NOT NULL
 		  AND a.is_active = true
 		  AND a.user_id = ?
+		  AND NOT EXISTS (SELECT 1 FROM approval_decisions d WHERE d.approval_step_instance_id = si.id
+		      AND d.actor_user_id = a.user_id AND d.decision IN ('approve','reject'))
 		LIMIT 1
 	`, v.RequestID, userID).Scan(new(int))
 	if err == nil {
@@ -690,10 +682,10 @@ func (r *ApprovalRepository) FindDueStepInstanceIDs(ctx context.Context, batchSi
 		JOIN approval_requests ar ON ar.id = si.approval_request_id
 		WHERE ar.status = 'pending' AND si.status = 'pending'
 		  AND si.started_at IS NOT NULL
-		  AND si.escalation_due_at <= CURRENT_TIMESTAMP
+		  AND si.escalation_due_at <= ?
 		ORDER BY si.escalation_due_at, si.id
 		LIMIT ?
-	`, batchSize)
+	`, time.Now().UTC(), batchSize)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -727,7 +719,7 @@ func (r *ApprovalRepository) findRequestRowInChannel(ctx context.Context, reques
 	var fromStatus sql.NullInt64
 	query := `
 		SELECT ar.id, ar.item_id, i.workspace_id, ar.approval_set_status_id, ar.status_id, ar.from_status_id,
-		       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
+		       COALESCE(ar.triggered_by_user_id, 0), ar.status, ar.created_at, ar.completed_at
 		FROM approval_requests ar
 		JOIN items i ON i.id = ar.item_id
 		WHERE ar.id = ?
@@ -736,7 +728,7 @@ func (r *ApprovalRepository) findRequestRowInChannel(ctx context.Context, reques
 	if channelID != nil {
 		query = `
 			SELECT ar.id, ar.item_id, i.workspace_id, ar.approval_set_status_id, ar.status_id, ar.from_status_id,
-			       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
+			       COALESCE(ar.triggered_by_user_id, 0), ar.status, ar.created_at, ar.completed_at
 			FROM approval_requests ar
 			JOIN items i ON i.id = ar.item_id
 			WHERE ar.id = ? AND ` + PortalItemScopeSQL("i") + `
@@ -778,7 +770,7 @@ func (r *ApprovalRepository) loadRequestByIDInChannelInTx(ctx context.Context, t
 	var fromStatus sql.NullInt64
 	query := `
 		SELECT ar.id, ar.item_id, i.workspace_id, ar.approval_set_status_id, ar.status_id, ar.from_status_id,
-		       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
+		       COALESCE(ar.triggered_by_user_id, 0), ar.status, ar.created_at, ar.completed_at
 		FROM approval_requests ar
 		JOIN items i ON i.id = ar.item_id
 		WHERE ar.id = ?
@@ -787,7 +779,7 @@ func (r *ApprovalRepository) loadRequestByIDInChannelInTx(ctx context.Context, t
 	if channelID != nil {
 		query = `
 			SELECT ar.id, ar.item_id, i.workspace_id, ar.approval_set_status_id, ar.status_id, ar.from_status_id,
-			       ar.triggered_by_user_id, ar.status, ar.created_at, ar.completed_at
+			       COALESCE(ar.triggered_by_user_id, 0), ar.status, ar.created_at, ar.completed_at
 			FROM approval_requests ar
 			JOIN items i ON i.id = ar.item_id
 			WHERE ar.id = ? AND ` + PortalItemScopeSQL("i") + `
@@ -831,16 +823,16 @@ func (r *ApprovalRepository) LoadStepInstanceByIDInTx(ctx context.Context, tx da
 
 // FindActiveStepForUser returns the lowest-display-order pending step instance
 // where userID has an active approver row, or (nil, nil) if none.
-func (r *ApprovalRepository) FindActiveStepForUser(ctx context.Context, tx database.Tx, requestID, userID int) (*models.ApprovalStepInstance, error) {
-	return r.findActiveStepFor(ctx, tx, requestID, "user_id", userID)
+func (r *ApprovalRepository) FindActiveStepForUser(ctx context.Context, tx database.Tx, requestID, userID int, allowVoted bool) (*models.ApprovalStepInstance, error) {
+	return r.findActiveStepFor(ctx, tx, requestID, "user_id", userID, allowVoted)
 }
 
 // FindActiveStepForCustomer is the portal-customer counterpart.
-func (r *ApprovalRepository) FindActiveStepForCustomer(ctx context.Context, tx database.Tx, requestID, customerID int) (*models.ApprovalStepInstance, error) {
-	return r.findActiveStepFor(ctx, tx, requestID, "portal_customer_id", customerID)
+func (r *ApprovalRepository) FindActiveStepForCustomer(ctx context.Context, tx database.Tx, requestID, customerID int, allowVoted bool) (*models.ApprovalStepInstance, error) {
+	return r.findActiveStepFor(ctx, tx, requestID, "portal_customer_id", customerID, allowVoted)
 }
 
-func (r *ApprovalRepository) findActiveStepFor(ctx context.Context, tx database.Tx, requestID int, actorColumn string, actorID int) (*models.ApprovalStepInstance, error) {
+func (r *ApprovalRepository) findActiveStepFor(ctx context.Context, tx database.Tx, requestID int, actorColumn string, actorID int, allowVoted bool) (*models.ApprovalStepInstance, error) {
 	if actorColumn != "user_id" && actorColumn != "portal_customer_id" {
 		return nil, fmt.Errorf("invalid actor column %q", actorColumn)
 	}
@@ -850,11 +842,14 @@ func (r *ApprovalRepository) findActiveStepFor(ctx context.Context, tx database.
 		FROM approval_step_instances asi
 		JOIN approval_step_approvers asa ON asa.approval_step_instance_id = asi.id AND asa.is_active = true AND asa.%s = ?
 		WHERE asi.approval_request_id = ? AND asi.status = 'pending' AND asi.started_at IS NOT NULL
-		ORDER BY asi.display_order
+		  AND (? OR NOT EXISTS (SELECT 1 FROM approval_decisions d
+		       WHERE d.approval_step_instance_id = asi.id AND d.actor_%[1]s = asa.%[1]s
+		       AND d.decision IN ('approve','reject')))
+		ORDER BY asi.display_order, asi.id
 		LIMIT 1
 	`, actorColumn)
 	var si models.ApprovalStepInstance
-	err := tx.QueryRowContext(ctx, q, actorID, requestID).Scan(
+	err := tx.QueryRowContext(ctx, q, actorID, requestID, allowVoted).Scan(
 		&si.ID, &si.ApprovalRequestID, &si.ApprovalStepID, &si.DisplayOrder, &si.Status,
 		&si.EscalationDueAt, &si.EscalationCount, &si.LastEscalatedAt, &si.StartedAt, &si.CompletedAt,
 	)
@@ -867,15 +862,14 @@ func (r *ApprovalRepository) findActiveStepFor(ctx context.Context, tx database.
 	return &si, nil
 }
 
-// FindNextPendingStep returns the next pending step instance after the given
-// display order. found=false means we're at the last step.
-func (r *ApprovalRepository) FindNextPendingStep(ctx context.Context, tx database.Tx, requestID, afterDisplayOrder int) (stepInstanceID, stepID int, found bool, err error) {
+// FindNextPendingStep selects the first unstarted step, including tied display orders.
+func (r *ApprovalRepository) FindNextPendingStep(ctx context.Context, tx database.Tx, requestID int) (stepInstanceID, stepID int, found bool, err error) {
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, approval_step_id FROM approval_step_instances
-		WHERE approval_request_id = ? AND display_order > ? AND status = 'pending'
-		ORDER BY display_order
+		WHERE approval_request_id = ? AND started_at IS NULL AND status = 'pending'
+		ORDER BY display_order, id
 		LIMIT 1
-	`, requestID, afterDisplayOrder).Scan(&stepInstanceID, &stepID)
+	`, requestID).Scan(&stepInstanceID, &stepID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, false, nil
 	}
@@ -885,12 +879,11 @@ func (r *ApprovalRepository) FindNextPendingStep(ctx context.Context, tx databas
 	return stepInstanceID, stepID, true, nil
 }
 
-// CountStepStates returns (pending, total) for a request — pending counts
-// every step that is not yet 'approved'. Used by the parallel-mode evaluator.
+// CountStepStates treats skip-step escalations as successful terminal steps.
 func (r *ApprovalRepository) CountStepStates(ctx context.Context, tx database.Tx, requestID int) (pending, total int, err error) {
 	err = tx.QueryRowContext(ctx, `
 		SELECT
-			COALESCE(SUM(CASE WHEN status NOT IN ('approved') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status NOT IN ('approved','escalated') THEN 1 ELSE 0 END), 0),
 			COUNT(*)
 		FROM approval_step_instances WHERE approval_request_id = ?
 	`, requestID).Scan(&pending, &total)
@@ -906,7 +899,10 @@ func (r *ApprovalRepository) CountVotes(ctx context.Context, tx database.Tx, ste
 	err = tx.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(CASE WHEN decision = 'approve' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN decision = 'reject'  THEN 1 ELSE 0 END), 0)
-		FROM approval_decisions WHERE approval_step_instance_id = ?
+		FROM approval_decisions d WHERE d.approval_step_instance_id = ?
+		AND EXISTS (SELECT 1 FROM approval_step_approvers a
+		    WHERE a.approval_step_instance_id = d.approval_step_instance_id AND a.is_active = true
+		      AND (a.user_id = d.actor_user_id OR a.portal_customer_id = d.actor_portal_customer_id))
 	`, stepInstanceID).Scan(&approves, &rejects)
 	if err != nil {
 		return 0, 0, fmt.Errorf("count votes: %w", err)
@@ -919,7 +915,7 @@ func (r *ApprovalRepository) CountVotes(ctx context.Context, tx database.Tx, ste
 func (r *ApprovalRepository) CountActiveApprovers(ctx context.Context, tx database.Tx, stepInstanceID int) (int, error) {
 	var n int
 	err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM approval_step_approvers WHERE approval_step_instance_id = ? AND is_active = true`,
+		`SELECT COUNT(DISTINCT user_id) + COUNT(DISTINCT portal_customer_id) FROM approval_step_approvers WHERE approval_step_instance_id = ? AND is_active = true`,
 		stepInstanceID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count active approvers: %w", err)
@@ -998,7 +994,7 @@ func (r *ApprovalRepository) CreateRequest(ctx context.Context, tx database.Tx, 
 	var id64 int64
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO approval_requests (item_id, approval_set_status_id, status_id, from_status_id, triggered_by_user_id, status, created_at)
-		VALUES (?, ?, ?, ?, ?, 'pending', ?)
+		VALUES (?, ?, ?, ?, NULLIF(?, 0), 'pending', ?)
 		RETURNING id
 	`, itemID, approvalSetStatusID, statusID, fromStatus, triggeredByUserID, time.Now()).Scan(&id64); err != nil {
 		return 0, fmt.Errorf("insert approval_request: %w", err)
@@ -1030,6 +1026,12 @@ func (r *ApprovalRepository) StartStepInstance(ctx context.Context, tx database.
 		return fmt.Errorf("start step instance: %w", err)
 	}
 	return nil
+}
+
+func (r *ApprovalRepository) ScheduleEmptyPoolEscalation(ctx context.Context, tx database.Tx, id int) error {
+	_, err := tx.ExecContext(ctx, `UPDATE approval_step_instances SET escalation_due_at = ?
+		WHERE id = ? AND status = 'pending' AND started_at IS NOT NULL`, time.Now().UTC(), id)
+	return err
 }
 
 // UpdateStepInstanceStatusComplete sets status + completed_at on a step
@@ -1092,6 +1094,19 @@ func (r *ApprovalRepository) DeactivateApprovers(ctx context.Context, tx databas
 		return fmt.Errorf("deactivate approvers: %w", err)
 	}
 	return nil
+}
+
+func (r *ApprovalRepository) DelegateStatus(ctx context.Context, tx database.Tx, stepInstanceID, userID int) (active, voted, allowSelf bool, err error) {
+	err = tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM approval_step_approvers a
+		               WHERE a.approval_step_instance_id = si.id AND a.user_id = ? AND a.is_active = true),
+		       EXISTS (SELECT 1 FROM approval_decisions d
+		               WHERE d.approval_step_instance_id = si.id AND d.actor_user_id = ? AND d.decision IN ('approve','reject')),
+		       s.allow_self_approval
+		FROM approval_step_instances si
+		JOIN approval_steps s ON s.id = si.approval_step_id
+		WHERE si.id = ?`, userID, userID, stepInstanceID).Scan(&active, &voted, &allowSelf)
+	return active, voted, allowSelf, err
 }
 
 // DeactivateApproverByUser tombstones a single user's active row in a step.

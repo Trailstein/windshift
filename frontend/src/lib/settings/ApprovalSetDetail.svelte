@@ -24,6 +24,7 @@
   import Input from '../components/Input.svelte';
   import NativeSelect from '../components/NativeSelect.svelte';
   import Label from '../components/Label.svelte';
+  import AlertBox from '../components/AlertBox.svelte';
   import WorkflowPicker from '../pickers/WorkflowPicker.svelte';
   import UserPicker from '../pickers/UserPicker.svelte';
   import BasePicker from '../pickers/BasePicker.svelte';
@@ -239,7 +240,8 @@
 
   async function handleWorkflowChange(workflow) {
     const newWorkflowId = workflow?.id || null;
-    if (formData.workflow_id && newWorkflowId !== formData.workflow_id && formData.set_statuses.length > 0) {
+    if (newWorkflowId === formData.workflow_id) return;
+    if (formData.workflow_id && formData.set_statuses.length > 0) {
       const ok = await confirm({
         title: t('approvalSets.workflowLocked'),
         message: 'Changing the workflow will remove all configured statuses and steps. Continue?',
@@ -299,6 +301,7 @@
   function sourceError(step, prefix, label) {
     const source = step[`${prefix}_source`];
     if (!source) return t('validation.requiredField', { field: label });
+    if (source === 'current_user' && !step.allow_self_approval) return `${label}: ${t('approvalSets.selfApprovalRequired')}`;
     const detail = sourceDetails[source];
     if (!detail || step[`${prefix}_${detail.key}`]) return null;
     return `${label}: ${t('validation.requiredField', { field: detail.label })}`;
@@ -574,6 +577,7 @@
                     getValue={(s) => s.id}
                     getLabel={(s) => s.name}
                     onSelect={(s) => {
+                      if (s?.id === ass.status_id) return;
                       ass.status_id = s?.id || null;
                       ass.approve_transition_id = null;
                       ass.deny_transition_id = null;
@@ -713,6 +717,7 @@
                                     bind:value={step.quorum_count}
                                     size="small"
                                   />
+                                  <p class="mt-1 text-xs text-ds-text-subtle">{t('approvalSets.fixedCountHelp')}</p>
                                 {:else if step.quorum_mode === 'percent'}
                                   <Input
                                     type="number"
@@ -734,6 +739,9 @@
                                   size="small"
                                 />
                                 </FormField>
+                                {#if step.rejection_policy === 'requires_quorum_to_fail'}
+                                  <p class="mt-1 text-xs text-ds-text-subtle">{t('approvalSets.splitVoteHelp')}</p>
+                                {/if}
                               </div>
                             </div>
 
@@ -745,11 +753,6 @@
                               size="small"
                             />
 
-                            <!-- Fallback chain: leave handling + timeout escalation. The
-                                 two rules are presented as a single panel because they
-                                 chain together — when leave handling produces an empty
-                                 pool, the escalation policy fires immediately instead
-                                 of waiting for the timer. -->
                             <div class="border rounded-md p-3" style="border-color: var(--ds-border); background: var(--ds-background-neutral);">
                               <div class="mb-3">
                                 <div class="text-sm font-medium" style="color: var(--ds-text);">
@@ -847,12 +850,9 @@
                                 {/if}
                               </div>
 
-                              <!-- Connector note tying the two rules together -->
-                              <div class="mt-3 p-2 rounded text-xs flex items-start gap-2"
-                                   style="background: var(--ds-background-information, #eff6ff); color: var(--ds-text-information, #1e40af);">
-                                <span class="mt-0.5">↳</span>
-                                <span>{t('approvalSets.fallbackConnector')}</span>
-                              </div>
+                              {#if step.escalation_action && step.on_leave_strategy !== 'keep'}
+                                <AlertBox variant="info" size="sm" class="mt-3" message={t('approvalSets.fallbackConnector')} />
+                              {/if}
                             </div>
                           </div>
                         {/if}

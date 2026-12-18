@@ -292,6 +292,14 @@ func (s *ApprovalSetService) checkTransitionFromStatus(ctx context.Context, tran
 	return nil
 }
 
+func validateApprovalTrigger(name, source, action, target string, allowSelf bool) error {
+	if !allowSelf && (source == models.ApprovalSourceCurrentUser ||
+		(action == models.ApprovalEscalationActionReassign && target == models.ApprovalSourceCurrentUser)) {
+		return newApprovalSetValidation("step %q: choosing the person who triggered the approval requires self-approval", name)
+	}
+	return nil
+}
+
 // validateApprovalStep enforces step-level template invariants: quorum mode
 // validity, rejection policy, on-leave strategy, escalation action vocabulary,
 // and approver-source completeness.
@@ -336,6 +344,9 @@ func validateApprovalStep(step models.ApprovalStep) error {
 		}
 	}
 
+	if err := validateApprovalTrigger(step.Name, step.ApproverSource, step.EscalationAction, step.EscalationTargetSource, step.AllowSelfApproval); err != nil {
+		return err
+	}
 	switch step.ApproverSource {
 	case models.ApprovalSourceCreator, models.ApprovalSourceAssignee, models.ApprovalSourceCurrentUser:
 		// no extra fields required

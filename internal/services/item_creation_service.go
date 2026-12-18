@@ -223,7 +223,9 @@ func (s *ItemCreationService) create(
 
 	var mandatoryTemplate MandatoryTemplateInfo
 	metadata := mergeItemEventMetadata(input.EventMetadata, itemEventMetadata(actorUserID, "application", actionContext))
+	coordinator, _ := s.emitter.(*EventCoordinator)
 	itemID, snapshot, err := createItemWithSnapshot(context.Background(), s.db, ItemCreationParams{
+		approvalEvents:              coordinator,
 		WorkspaceID:                 input.WorkspaceID,
 		WorkspaceKey:                validationResult.WorkspaceKey,
 		ItemTypeValidated:           true,

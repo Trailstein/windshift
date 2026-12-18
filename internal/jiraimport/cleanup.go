@@ -658,8 +658,8 @@ func (s *Service) deleteWorkflowTransitions(workflowID int) error {
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close Jira workflow transitions: %w", err)
 	}
-	if _, err := repository.CancelApprovalRequestsForTransitions(tx, transitionIDs); err != nil {
-		return fmt.Errorf("cancel Jira workflow approval requests: %w", err)
+	if _, err := repository.CheckApprovalHistoryForTransitions(tx, transitionIDs); err != nil {
+		return fmt.Errorf("check Jira workflow approval history: %w", err)
 	}
 	if _, err := tx.Exec("DELETE FROM workflow_transitions WHERE workflow_id = ?", workflowID); err != nil {
 		return fmt.Errorf("delete Jira workflow transitions: %w", err)

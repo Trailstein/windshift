@@ -88,7 +88,7 @@ func zammadValidationError(message string) error {
 }
 
 type zammadWorkflowTransitioner interface {
-	PerformTransition(context.Context, PerformTransitionRequest, *repository.ItemRepository, *ConditionService, transitionApprovalService) (*PerformTransitionResult, error)
+	PerformTransition(context.Context, PerformTransitionRequest, *repository.ItemRepository, *ConditionService, *ApprovalService) (*PerformTransitionResult, error)
 }
 
 type zammadPermissionChecker interface {

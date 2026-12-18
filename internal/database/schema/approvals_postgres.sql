@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     approval_set_status_id INTEGER NOT NULL,
     status_id INTEGER NOT NULL,
     from_status_id INTEGER,
-    triggered_by_user_id INTEGER NOT NULL,
+    triggered_by_user_id INTEGER,
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMPTZ,

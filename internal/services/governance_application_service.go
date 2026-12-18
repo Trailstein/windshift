@@ -219,7 +219,7 @@ func (s *GovernanceApplicationService) CancelApproval(ctx context.Context, actor
 	if !authorized {
 		return nil, ErrGovernanceNotFound
 	}
-	if request.Status != models.ApprovalRequestStatusPending {
+	if request.Status != models.ApprovalRequestStatusPending || request.FromStatusID == nil {
 		return nil, ErrGovernanceConflict
 	}
 	if err := s.approvals.Cancel(ctx, requestID, actor.UserID, comment, "manual"); err != nil {

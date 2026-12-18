@@ -37,14 +37,14 @@ func (a approvalActor) isSet() bool {
 // findActiveStepForActor returns the lowest-display-order pending step instance
 // where the actor (user or portal customer) has an active approver row, or nil
 // if none. Branches on whichever id is set in the actor struct.
-func (s *ApprovalService) findActiveStepForActor(ctx context.Context, tx database.Tx, requestID int, actor approvalActor) (*models.ApprovalStepInstance, error) {
+func (s *ApprovalService) findActiveStepForActor(ctx context.Context, tx database.Tx, requestID int, actor approvalActor, allowVoted bool) (*models.ApprovalStepInstance, error) {
 	if !actor.isSet() {
 		return nil, nil
 	}
 	if actor.UserID != nil {
-		return s.runtimeRepo.FindActiveStepForUser(ctx, tx, requestID, *actor.UserID)
+		return s.runtimeRepo.FindActiveStepForUser(ctx, tx, requestID, *actor.UserID, allowVoted)
 	}
-	return s.runtimeRepo.FindActiveStepForCustomer(ctx, tx, requestID, *actor.PortalCustomerID)
+	return s.runtimeRepo.FindActiveStepForCustomer(ctx, tx, requestID, *actor.PortalCustomerID, allowVoted)
 }
 
 // evaluateStepStatus returns the new step status based on votes vs quorum.
@@ -64,19 +64,23 @@ func (s *ApprovalService) evaluateStepStatus(ctx context.Context, tx database.Tx
 		return "", err
 	}
 
+	threshold := quorumThreshold(step, poolSize)
 	switch step.RejectionPolicy {
 	case models.ApprovalRejectionPolicyAnyFails, "":
 		if rejects > 0 {
 			return models.ApprovalStepStatusRejected, nil
 		}
 	case models.ApprovalRejectionPolicyQuorumRequired:
-		if rejects >= quorumThreshold(step, poolSize) {
+		if rejects >= threshold {
 			return models.ApprovalStepStatusRejected, nil
 		}
 	}
 
-	if approves >= quorumThreshold(step, poolSize) {
+	if approves >= threshold {
 		return models.ApprovalStepStatusApproved, nil
+	}
+	if threshold <= poolSize && approves+rejects == poolSize {
+		return models.ApprovalStepStatusRejected, nil
 	}
 	return models.ApprovalStepStatusPending, nil
 }
@@ -91,9 +95,6 @@ func quorumThreshold(step *models.ApprovalStep, poolSize int) int {
 	case models.ApprovalQuorumModeCount:
 		if step.QuorumCount == nil || *step.QuorumCount < 1 {
 			return 1
-		}
-		if *step.QuorumCount > poolSize {
-			return poolSize
 		}
 		return *step.QuorumCount
 	case models.ApprovalQuorumModePercent:
@@ -134,6 +135,7 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 	}
 
 	finalPool := make([]resolvedApprover, 0, len(rawUsers))
+	leaveApplied := false
 	for _, ra := range rawUsers {
 		if ra.isCustomer() {
 			finalPool = append(finalPool, ra)
@@ -148,6 +150,7 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 			}
 			if leave != nil {
 				onLeave = true
+				leaveApplied = true
 				switch step.OnLeaveStrategy {
 				case models.ApprovalOnLeaveUseSubstitute, "":
 					if leave.SubstituteUserID != nil && *leave.SubstituteUserID != 0 {
@@ -174,10 +177,9 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 						}
 						continue
 					}
-					// No substitute configured: fall back to keeping the
-					// original approver. Dropping them silently leaves the
-					// pool potentially empty and the request unactionable.
-					finalPool = append(finalPool, ra)
+					if step.EscalationAction == "" {
+						finalPool = append(finalPool, ra)
+					}
 				case models.ApprovalOnLeaveSkip:
 					// drop
 				case models.ApprovalOnLeaveKeep:
@@ -190,12 +192,13 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 		}
 	}
 
-	// Self-approval guard. Customers can't trigger an approval today
-	// (triggered_by_user_id is users-only); they're never blocked here.
-	if !step.AllowSelfApproval && triggeredByUserID != 0 {
+	if !step.AllowSelfApproval {
 		filtered := finalPool[:0]
 		for _, ra := range finalPool {
-			if !ra.isCustomer() && ra.UserID == triggeredByUserID {
+			if triggeredByUserID != 0 && ra.UserID == triggeredByUserID {
+				continue
+			}
+			if triggeredByUserID == 0 && ra.isCustomer() && item.CreatorPortalCustomerID != nil && ra.PortalCustomerID == *item.CreatorPortalCustomerID {
 				continue
 			}
 			filtered = append(filtered, ra)
@@ -203,7 +206,16 @@ func (s *ApprovalService) resolveAndSnapshotApprovers(ctx context.Context, tx da
 		finalPool = filtered
 	}
 
+	if leaveApplied && len(finalPool) == 0 && step.EscalationAction != "" {
+		return s.runtimeRepo.ScheduleEmptyPoolEscalation(ctx, tx, stepInstanceID)
+	}
+	seen := make(map[[2]int]bool, len(finalPool))
 	for _, ra := range finalPool {
+		identity := [2]int{ra.UserID, ra.PortalCustomerID}
+		if seen[identity] {
+			continue
+		}
+		seen[identity] = true
 		ai := repository.ApproverInsert{
 			UserID:               ra.UserID,
 			PortalCustomerID:     ra.PortalCustomerID,
@@ -232,6 +244,9 @@ func (s *ApprovalService) resolveApproverSource(ctx context.Context, tx database
 		return resolveUserApprover(item.AssigneeID), nil
 
 	case models.ApprovalSourceCurrentUser:
+		if triggeredByUserID == 0 && item.CreatorPortalCustomerID != nil {
+			return resolveCreatorApprover(item), nil
+		}
 		return resolveUserApprover(&triggeredByUserID), nil
 
 	case models.ApprovalSourceUser:

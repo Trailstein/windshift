@@ -47,6 +47,8 @@
 
 <BasePicker
   bind:value
+  inputTestid={dataTestid}
+  optionTestid={dataTestid ? opt => `${dataTestid}-option-${opt.value ?? 'default'}` : undefined}
   {items}
   placeholder={resolvedPlaceholder}
   {disabled}

@@ -316,6 +316,9 @@ export default {
     quorumCount: 'Aantal (exact N goedkeurders)',
     quorumPercent: 'Percentage (N% van de groep, naar boven afgerond)',
     quorumCountValue: 'Aantal',
+    fixedCountHelp: 'Het vereiste aantal blijft gelijk, ook als er minder goedkeurders beschikbaar zijn.',
+    splitVoteHelp: 'Als iedereen heeft gestemd en geen van beide kanten het quorum haalt, wordt het verzoek afgewezen.',
+    selfApprovalRequired: 'Schakel zelfgoedkeuring in of kies iemand anders dan degene die de goedkeuring heeft gestart.',
     quorumPercentValue: 'Percentage (1–100)',
     rejectionPolicy: 'Weigering',
     rejectionAnyFails: 'Elke weigering laat de stap mislukken',
@@ -340,7 +343,7 @@ export default {
 
     onLeave: 'Bij verlof van goedkeurder',
     onLeaveUseSubstitute: 'Vervanger gebruiken (standaard)',
-    onLeaveUseSubstituteDesc: 'Gebruikt de vervanger die op het verlofrecord is ingesteld. Valt terug op escalatie als er geen vervanger is geconfigureerd.',
+    onLeaveUseSubstituteDesc: 'Gebruikt de aangewezen vervanger. Zonder vervanger wordt de afwezige goedkeurder alleen overgeslagen als escalatie is ingeschakeld.',
     onLeaveSkip: 'Goedkeurder overslaan',
     onLeaveSkipDesc: 'Haalt de gebruiker met verlof uit de groep. Escaleert als de groep leeg raakt.',
     onLeaveKeep: 'Goedkeurder behouden',
@@ -348,7 +351,7 @@ export default {
 
     fallbackTitle: 'Als de goedkeurder geen beslissing kan nemen',
     fallbackDesc: 'Deze twee regels vormen één terugvalketen. De eerste behandelt goedkeurders met gepland verlof; de tweede is het vangnet wanneer de verlofafhandeling mislukt of er niet tijdig een beslissing komt.',
-    fallbackConnector: 'Als de verlofregel hierboven een lege groep oplevert (geen vervanger, of overslaan maakt de groep leeg), wordt escalatie onmiddellijk geactiveerd in plaats van te wachten op de timer.',
+    fallbackConnector: 'Als er door de verlofregel geen goedkeurders overblijven, volgt escalatie bij de volgende controle zonder op de timer te wachten.',
 
     escalation: 'Wanneer er niet tijdig een beslissing komt',
     escalationDisabled: 'Geen escalatie',

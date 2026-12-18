@@ -418,12 +418,15 @@ func (s *CatalogMutationService) DeleteWorkflow(actor AuditActor, id int) error 
 	if count > 0 {
 		return NewServiceError(http.StatusConflict, "workflow is used by configuration sets")
 	}
-	canceled, err := s.workflows.Delete(id)
+	_, err = s.workflows.Delete(id)
+	if errors.Is(err, repository.ErrWorkflowApprovalHistory) {
+		return NewServiceError(http.StatusConflict, err.Error())
+	}
 	if err != nil {
 		return err
 	}
 	s.workflow.InvalidateInitialStatusCache()
-	emitServiceAudit(s.db, actor, logger.ActionWorkflowDelete, logger.ResourceWorkflow, &id, current.Name, map[string]any{"canceled_approval_request_ids": canceled})
+	emitServiceAudit(s.db, actor, logger.ActionWorkflowDelete, logger.ResourceWorkflow, &id, current.Name, nil)
 	return nil
 }
 
@@ -434,12 +437,15 @@ func (s *CatalogMutationService) ReplaceWorkflowTransitions(actor AuditActor, wo
 	if _, err := s.workflows.Get(workflowID); err != nil {
 		return nil, err
 	}
-	canceled, err := s.workflows.ReplaceTransitions(workflowID, transitions)
+	_, err := s.workflows.ReplaceTransitions(workflowID, transitions)
+	if errors.Is(err, repository.ErrWorkflowApprovalHistory) {
+		return nil, NewServiceError(http.StatusConflict, err.Error())
+	}
 	if err != nil {
 		return nil, err
 	}
 	s.workflow.InvalidateInitialStatusCache()
-	emitServiceAudit(s.db, actor, logger.ActionWorkflowUpdate, logger.ResourceWorkflow, &workflowID, "", map[string]any{"update_type": "transitions", "canceled_approval_request_ids": canceled})
+	emitServiceAudit(s.db, actor, logger.ActionWorkflowUpdate, logger.ResourceWorkflow, &workflowID, "", map[string]any{"update_type": "transitions"})
 	return s.workflow.GetTransitions(workflowID)
 }
 

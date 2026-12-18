@@ -31,7 +31,10 @@ type itemCreation struct {
 	// snapshot is the row the creation transaction recorded. It is a guaranteed
 	// creation result for callers that need a row or an event after commit,
 	// independent of a later joined read.
-	snapshot *models.Item
+	snapshot      *models.Item
+	approvalSetID *int
+	approvalID    int
+	approvals     *ApprovalService
 }
 
 func prepareItemCreation(ctx context.Context, db database.Database, params ItemCreationParams) (*itemCreation, error) {
@@ -195,9 +198,16 @@ func (c *itemCreation) resolveTimestamps() {
 func (c *itemCreation) resolveStatus() error {
 	params := c.params
 	workflowService := NewWorkflowService(c.db)
+	config, err := workflowService.createConfiguration(c.ctx, params.WorkspaceID, params.ItemTypeID)
+	if err != nil {
+		return err
+	}
+	if config != nil && !config.IsPersonal {
+		c.approvalSetID = config.ApprovalSetID
+	}
 	if params.StatusID != nil {
 		if params.ValidatingUserID > 0 {
-			if err := workflowService.ValidateCreateStatusOverride(c.ctx, params.WorkspaceID, params.ItemTypeID, *params.StatusID); err != nil {
+			if err := workflowService.validateCreateStatus(c.ctx, config, *params.StatusID); err != nil {
 				return err
 			}
 		}
@@ -206,17 +216,18 @@ func (c *itemCreation) resolveStatus() error {
 		c.statusID = mapTextStatusToID(params.Status)
 	}
 	if c.statusID == nil {
-		c.statusID, _ = workflowService.GetInitialStatusIDCached(params.WorkspaceID, params.ItemTypeID)
+		workflowID, err := workflowService.workflowIDForResolved(config)
+		if err != nil {
+			return err
+		}
+		if workflowID != nil {
+			c.statusID, err = workflowService.GetInitialStatusID(*workflowID)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	if c.statusID != nil {
-		return nil
-	}
-
-	isPersonal, err := repository.IsPersonalWorkspace(c.db, params.WorkspaceID)
-	if err != nil {
-		return fmt.Errorf("resolve personal workspace status: %w", err)
-	}
-	if isPersonal {
+	if c.statusID == nil && (params.fallbackToOpen || (config != nil && config.IsPersonal)) {
 		c.statusID = intPtr(constants.StatusIDOpen)
 	}
 	return nil
@@ -289,6 +300,9 @@ func (c *itemCreation) insert() (int, error) {
 		if err := c.recordCreation(tx, itemID, itemNumber); err != nil {
 			return 0, err
 		}
+		if err := c.openInitialApproval(tx); err != nil {
+			return 0, err
+		}
 		if c.params.AfterRecorded != nil {
 			if err := c.params.AfterRecorded(c.ctx, tx, itemID); err != nil {
 				return 0, err
@@ -296,6 +310,21 @@ func (c *itemCreation) insert() (int, error) {
 		}
 		return itemID, nil
 	})
+}
+
+func (c *itemCreation) openInitialApproval(tx database.Tx) error {
+	if c.statusID == nil || c.approvalSetID == nil || itemevents.IsImportOrigin(c.eventMetadata.ActorKind, c.eventMetadata.SourceKind) {
+		return nil
+	}
+	actor := c.params.ValidatingUserID
+	if actor == 0 && c.params.CreatorID != nil {
+		actor = *c.params.CreatorID
+	}
+	c.approvals = NewApprovalService(c.db, repository.NewLeaveRepository(c.db), NewWorkflowService(c.db))
+	c.approvals.SetEventCoordinator(c.params.approvalEvents)
+	var err error
+	c.approvalID, err = c.approvals.openForSet(c.ctx, tx, c.snapshot, *c.approvalSetID, 0, actor)
+	return err
 }
 
 // resolveItemNumber honors a pinned number while it is free and otherwise
@@ -429,6 +458,9 @@ func decodeItemEventFields(raw, name string) (map[string]any, error) {
 
 func (c *itemCreation) finish(itemID int) {
 	p := c.params
+	if c.approvalID != 0 && !c.eventMetadata.SuppressSideEffects {
+		c.approvals.notifyTransition(c.ctx, 0, c.approvalID, p.ValidatingUserID, c.snapshot)
+	}
 	maybeRecordPortalThreadAnchor(c.db, int64(itemID), p.ChannelID, p.CreatorPortalCustomerID, p.Title)
 	// A bulk import of pre-assigned items must not start one agent run per row.
 	// The import marker on the creation fact is authoritative, so a caller that

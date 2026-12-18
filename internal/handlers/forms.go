@@ -657,6 +657,7 @@ func (h *FormHandler) SubmitForm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	itemID, err := services.CreateSubmittedItem(h.db, services.SubmittedItemInput{
+		ApprovalEvents:    h.eventCoordinator,
 		WorkspaceID:       targetWorkspaceID,
 		Title:             submission.Title,
 		Description:       submission.Description,
@@ -666,7 +667,6 @@ func (h *FormHandler) SubmitForm(w http.ResponseWriter, r *http.Request) {
 		ChannelID:         channel.ID,
 		RequestTypeID:     submission.RequestTypeID,
 		Source:            "form",
-		LogComponent:      "forms",
 	})
 	if err != nil {
 		respondInternalError(w, r, err)

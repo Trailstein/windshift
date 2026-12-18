@@ -14,6 +14,7 @@ import (
 // Validation errors surfaced by ReplaceTransitions. Handlers map these to
 // 400 responses; any other error is an internal failure.
 var (
+	ErrWorkflowApprovalHistory = errors.New("cannot remove workflow transitions referenced by approval requests")
 	// ErrTransitionToStatusRequired indicates a payload transition without a to-status id.
 	ErrTransitionToStatusRequired = errors.New("to status ID is required for all transitions")
 	// ErrTransitionToStatusNotFound indicates a payload transition referencing a missing to-status.
@@ -202,20 +203,14 @@ func (r *WorkflowRepository) ConfigurationSetCount(workflowID int) (int, error) 
 	return count, err
 }
 
-// Delete removes a workflow and its transitions atomically. Approval requests
-// pinned to the workflow's transitions are hard-deleted first (see
-// CancelApprovalRequestsForTransitions); their ids are returned so the caller
-// can record an audit trail entry.
-func (r *WorkflowRepository) Delete(id int) (cancelledApprovalIDs []int, err error) {
+// Delete refuses to remove workflows referenced by approval history.
+func (r *WorkflowRepository) Delete(id int) (blockingApprovalIDs []int, err error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Collect every transition id on this workflow so we can cancel any
-	// approval_requests pinned to them before the CASCADE-delete chain trips
-	// the RESTRICT-FK from approval_requests → approval_set_statuses.
 	transitionIDs := []int{}
 	{
 		rows, qErr := tx.Query("SELECT id FROM workflow_transitions WHERE workflow_id = ?", id)
@@ -237,9 +232,9 @@ func (r *WorkflowRepository) Delete(id int) (cancelledApprovalIDs []int, err err
 		_ = rows.Close()
 	}
 
-	cancelledApprovalIDs, err = CancelApprovalRequestsForTransitions(tx, transitionIDs)
+	blockingApprovalIDs, err = CheckApprovalHistoryForTransitions(tx, transitionIDs)
 	if err != nil {
-		return nil, err
+		return blockingApprovalIDs, err
 	}
 
 	// Condition sets and approval sets cascade-delete with the workflow. Their
@@ -270,7 +265,7 @@ func (r *WorkflowRepository) Delete(id int) (cancelledApprovalIDs []int, err err
 	if cErr := tx.Commit(); cErr != nil {
 		return nil, cErr
 	}
-	return cancelledApprovalIDs, nil
+	return nil, nil
 }
 
 // ListTransitions returns a workflow's transitions with joined status and
@@ -448,11 +443,10 @@ func (r *WorkflowRepository) ListAvailableTransitions(workflowID, statusID int) 
 // references intact and stops cosmetic edits from tripping the CASCADE →
 // RESTRICT chain into approval_requests.
 //
-// Approval requests pinned to removed transitions are hard-deleted; their ids
-// are returned so the caller can record an audit trail entry. Payload
-// validation failures return ErrTransitionToStatusRequired,
+// Approval history blocks removal of the transitions it references.
+// Payload validation failures return ErrTransitionToStatusRequired,
 // ErrTransitionToStatusNotFound or ErrTransitionFromStatusNotFound.
-func (r *WorkflowRepository) ReplaceTransitions(workflowID int, transitions []models.WorkflowTransition) (cancelledApprovalIDs []int, err error) {
+func (r *WorkflowRepository) ReplaceTransitions(workflowID int, transitions []models.WorkflowTransition) (blockingApprovalIDs []int, err error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
@@ -543,12 +537,9 @@ func (r *WorkflowRepository) ReplaceTransitions(workflowID int, transitions []mo
 		}
 	}
 
-	// Cancel approval_requests pinned to approval_set_statuses pointing at any
-	// transition we are about to delete. See CancelApprovalRequestsForTransitions
-	// for the rationale.
-	cancelledApprovalIDs, err = CancelApprovalRequestsForTransitions(tx, toDeleteIDs)
+	blockingApprovalIDs, err = CheckApprovalHistoryForTransitions(tx, toDeleteIDs)
 	if err != nil {
-		return nil, err
+		return blockingApprovalIDs, err
 	}
 
 	if len(toDeleteIDs) > 0 {
@@ -599,7 +590,7 @@ func (r *WorkflowRepository) ReplaceTransitions(workflowID int, transitions []mo
 	if cErr := tx.Commit(); cErr != nil {
 		return nil, cErr
 	}
-	return cancelledApprovalIDs, nil
+	return nil, nil
 }
 
 // transitionKey creates a unique key for a transition by its from/to status
@@ -615,11 +606,8 @@ func transitionKey(fromStatusID sql.NullInt64, toStatusID int, fromAll bool) str
 	return fmt.Sprintf("nil:%d", toStatusID)
 }
 
-// CancelApprovalRequestsForTransitions hard-deletes requests blocking removed
-// approval transitions. RESTRICT foreign keys otherwise prevent workflow edits;
-// callers record the deleted IDs in the durable audit log. Exported for the
-// Jira importer's workflow-replacement transaction.
-func CancelApprovalRequestsForTransitions(tx database.Tx, transitionIDs []int) ([]int, error) {
+// CheckApprovalHistoryForTransitions protects active and archived request snapshots.
+func CheckApprovalHistoryForTransitions(tx database.Tx, transitionIDs []int) ([]int, error) {
 	if len(transitionIDs) == 0 {
 		return nil, nil
 	}
@@ -663,22 +651,8 @@ func CancelApprovalRequestsForTransitions(tx database.Tx, transitionIDs []int) (
 	}
 	_ = rows.Close()
 
-	if len(requestIDs) == 0 {
-		return nil, nil
+	if len(requestIDs) > 0 {
+		return requestIDs, ErrWorkflowApprovalHistory
 	}
-
-	delPlaceholders := make([]string, len(requestIDs))
-	delArgs := make([]any, len(requestIDs))
-	for i, id := range requestIDs {
-		delPlaceholders[i] = "?"
-		delArgs[i] = id
-	}
-	if _, err := tx.Exec(
-		fmt.Sprintf("DELETE FROM approval_requests WHERE id IN (%s)", strings.Join(delPlaceholders, ",")),
-		delArgs...,
-	); err != nil {
-		return nil, fmt.Errorf("delete blocking approval_requests: %w", err)
-	}
-
-	return requestIDs, nil
+	return nil, nil
 }

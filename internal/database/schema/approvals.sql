@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     approval_set_status_id INTEGER NOT NULL,
     status_id INTEGER NOT NULL,              -- snapshot of the status the item entered
     from_status_id INTEGER,                  -- snapshot of the prior status; cancel reverts here
-    triggered_by_user_id INTEGER NOT NULL,   -- actor of the inbound transition
+    triggered_by_user_id INTEGER,            -- NULL for portal and system entry
     status TEXT NOT NULL DEFAULT 'pending',  -- 'pending' | 'approved' | 'rejected' | 'cancelled'
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,

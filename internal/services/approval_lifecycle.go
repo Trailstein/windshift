@@ -59,7 +59,7 @@ func (s *ApprovalService) openApproval(ctx context.Context, tx database.Tx, item
 		return 0, fmt.Errorf("insert approval_request: %w", err)
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	stepInstanceIDs := make([]int, len(steps))
 	for i, step := range steps {
 		startedAt := sql.NullTime{}
@@ -175,9 +175,7 @@ func (s *ApprovalService) Decide(ctx context.Context, requestID, actorUserID int
 
 // DecideAsCustomer is the portal-side entry point: a portal customer decides
 // on an approval where they're in the active pool. Same state machine as the
-// internal Decide, but actor attribution flows through actor_portal_customer_id
-// and the transition uses the request's triggered_by_user_id
-// for item_history attribution (since item_history requires a user actor).
+// internal Decide, but actor attribution flows through actor_portal_customer_id.
 func (s *ApprovalService) DecideAsCustomer(ctx context.Context, requestID, actorPortalCustomerID int, decision, comment string, opts DecideOptions) (*models.ApprovalDecision, *models.ApprovalRequest, error) {
 	return s.decideAs(ctx, requestID, actorFromCustomer(actorPortalCustomerID), decision, comment, opts)
 }
@@ -222,7 +220,7 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 			return zero, fmt.Errorf("approval request %d is not pending (status=%s)", requestID, req.Status)
 		}
 
-		stepInstance, err := s.findActiveStepForActor(ctx, tx, requestID, actor)
+		stepInstance, err := s.findActiveStepForActor(ctx, tx, requestID, actor, decision == models.ApprovalDecisionComment)
 		if err != nil {
 			return zero, err
 		}
@@ -256,22 +254,9 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 			return zero, err
 		}
 
-		stepNewStatus, err := s.evaluateStepStatus(ctx, tx, stepInstance.ID, step)
+		advance, err := s.advanceForVotes(ctx, tx, req, stepInstance, step, actor, itemRepo)
 		if err != nil {
 			return zero, err
-		}
-		if stepNewStatus != stepInstance.Status {
-			if err := s.runtimeRepo.UpdateStepInstanceStatusComplete(ctx, tx, stepInstance.ID, stepNewStatus); err != nil {
-				return zero, err
-			}
-		}
-
-		var advance approvalAdvance
-		if stepNewStatus == models.ApprovalStepStatusApproved || stepNewStatus == models.ApprovalStepStatusRejected {
-			advance, err = s.advanceRequestAfterStep(ctx, tx, req, stepInstance, stepNewStatus, actor, itemRepo)
-			if err != nil {
-				return zero, err
-			}
 		}
 
 		return decideOutcome{
@@ -292,6 +277,17 @@ func (s *ApprovalService) decideAs(ctx context.Context, requestID int, actor app
 	return out.decision, full, nil
 }
 
+func (s *ApprovalService) advanceForVotes(ctx context.Context, tx database.Tx, req *models.ApprovalRequest, si *models.ApprovalStepInstance, step *models.ApprovalStep, actor approvalActor, items *repository.ItemRepository) (approvalAdvance, error) {
+	status, err := s.evaluateStepStatus(ctx, tx, si.ID, step)
+	if err != nil || status == models.ApprovalStepStatusPending {
+		return approvalAdvance{}, err
+	}
+	if err := s.runtimeRepo.UpdateStepInstanceStatusComplete(ctx, tx, si.ID, status); err != nil {
+		return approvalAdvance{}, err
+	}
+	return s.advanceRequestAfterStep(ctx, tx, req, si, status, actor, items)
+}
+
 // emitDecisionEvents fires post-commit notifications for a Decide call:
 // always EmitApprovalDecided; if a new step just started (sequential mode
 // advance only — parallel mode opens all steps at request time), emit
@@ -310,7 +306,10 @@ func (s *ApprovalService) emitDecisionEvents(decision *models.ApprovalDecision, 
 	if decision != nil && decision.ActorUserID != nil {
 		actorUserID = *decision.ActorUserID
 	}
+	s.emitAdvanceEvents(req, item, advance, actorUserID)
+}
 
+func (s *ApprovalService) emitAdvanceEvents(req *models.ApprovalRequest, item *models.Item, advance approvalAdvance, actorUserID int) {
 	if advance.startedStepID != nil {
 		for i := range req.StepInstances {
 			si := &req.StepInstances[i]
@@ -372,7 +371,7 @@ func (s *ApprovalService) advanceRequestAfterStep(ctx context.Context, tx databa
 		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusApproved, ass.ApproveTransitionID, actor, itemRepo)
 	}
 
-	nextStepInstanceID, nextStepID, found, err := s.runtimeRepo.FindNextPendingStep(ctx, tx, req.ID, stepInstance.DisplayOrder)
+	nextStepInstanceID, nextStepID, found, err := s.runtimeRepo.FindNextPendingStep(ctx, tx, req.ID)
 	if err != nil {
 		return advance, err
 	}
@@ -380,7 +379,7 @@ func (s *ApprovalService) advanceRequestAfterStep(ctx context.Context, tx databa
 		return s.finalizeRequest(ctx, tx, req, ass, models.ApprovalRequestStatusApproved, ass.ApproveTransitionID, actor, itemRepo)
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	nextStep, err := s.templateRepo.FindStepByIDInTx(ctx, tx, nextStepID)
 	if err != nil {
 		return advance, err
@@ -423,8 +422,6 @@ func (s *ApprovalService) finalizeRequest(ctx context.Context, tx database.Tx, r
 		return advance, fmt.Errorf("finalize request: %w", err)
 	}
 
-	// History requires a user, so system decisions use the requestor; audit
-	// decisions retain nil actor provenance.
 	historyActor := req.TriggeredByUserID
 	metadata := itemevents.System("approval")
 	if actor.UserID != nil && *actor.UserID > 0 {
@@ -457,11 +454,56 @@ func (s *ApprovalService) openSuccessor(ctx context.Context, tx database.Tx, ite
 	if err != nil || setID == nil {
 		return 0, err
 	}
-	next, err := templates.FindActiveStatusBySetAndStatus(ctx, *setID, *item.StatusID)
+	return s.openForSet(ctx, tx, item, *setID, fromStatusID, actorID)
+}
+
+func (s *ApprovalService) openForSet(ctx context.Context, tx database.Tx, item *models.Item, setID, fromStatusID, actorID int) (int, error) {
+	next, err := repository.NewApprovalSetRepository(tx).FindActiveStatusBySetAndStatus(ctx, setID, *item.StatusID)
 	if err != nil || next == nil {
 		return 0, err
 	}
 	return s.openApproval(ctx, tx, item, next, fromStatusID, actorID)
+}
+
+func (s *ApprovalService) leaveStatus(ctx context.Context, tx database.Tx, itemID, toStatusID, actorID int) (int, error) {
+	id, gated, err := s.runtimeRepo.LockTransitionApproval(ctx, tx, itemID, toStatusID)
+	if err != nil || id == 0 {
+		return 0, err
+	}
+	if gated {
+		return 0, &TransitionRejection{
+			Code:    "approval_must_decide",
+			Message: "this transition is driven by an in-flight approval; decide the approval instead",
+			Details: map[string]any{"approval_request_id": id},
+		}
+	}
+	if err := s.runtimeRepo.UpdateRequestStatusComplete(ctx, tx, id, models.ApprovalRequestStatusCancelled); err != nil {
+		return 0, err
+	}
+	var actor *int
+	if actorID > 0 {
+		actor = &actorID
+	}
+	_, err = s.runtimeRepo.WriteDecision(ctx, tx, id, nil, actor, nil, models.ApprovalDecisionCancel, "", nil, map[string]any{
+		"reason": "left_status", "skipped_revert_reason": "status_drift",
+	})
+	return id, err
+}
+
+func (s *ApprovalService) notifyTransition(ctx context.Context, canceled, opened, actorID int, item *models.Item) {
+	if s == nil || s.eventCoordinator == nil {
+		return
+	}
+	if canceled != 0 {
+		if req, err := s.GetRequest(ctx, canceled); err == nil {
+			s.eventCoordinator.EmitApprovalCancelled(req, item, "left_status", actorID)
+		}
+	}
+	if opened != 0 {
+		if _, err := s.notifyOpened(ctx, opened); err != nil {
+			slog.Error("notify approval entry", "request_id", opened, "error", err)
+		}
+	}
 }
 
 // ----------------------------------------------------------------------------
