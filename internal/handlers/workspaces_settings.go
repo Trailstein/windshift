@@ -144,6 +144,7 @@ func (h *WorkspaceHandler) loadHomepageLayout(workspaceID int) (models.Workspace
 }
 
 var validWorkspaceWidgetTypes = map[string]bool{
+	"plugin-widget":            true,
 	"stats":                    true,
 	"completion-chart":         true,
 	"created-chart":            true,

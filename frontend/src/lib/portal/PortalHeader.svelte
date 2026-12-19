@@ -1,4 +1,5 @@
 <script>
+  import PortalFragment from './PortalFragment.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import BookOpen from '@lucide/svelte/icons/book-open';
   import CheckSquare from '@lucide/svelte/icons/square-check';
@@ -180,6 +181,7 @@
 
     <div class="ml-auto flex items-center gap-1.5 sm:gap-2 flex-none">
       {#if isAnyUserAuthenticated}
+        <PortalFragment point="portal.navigation" />
         <button
           type="button"
           onclick={() => portalRequestsStore.toggle()}

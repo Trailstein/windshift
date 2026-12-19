@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../components/FragmentSlot.svelte';
   import Edit from '@lucide/svelte/icons/edit';
   import Play from '@lucide/svelte/icons/play';
   import CheckCircle from '@lucide/svelte/icons/check-circle';
@@ -310,6 +311,7 @@
           </Button>
         </div>
 
+        <FragmentSlot point="testing.case.content" context={{ workspaceId, testCaseId: testCase.id, canEdit: canManage }} />
         {#if testCase.preconditions}
           <AlertBox variant="info">
             <strong>{t('testCase.preconditions')}:</strong> {testCase.preconditions}

@@ -1,4 +1,5 @@
 <script>
+  import PortalFragment from './PortalFragment.svelte';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { onMount, onDestroy } from 'svelte';
@@ -146,6 +147,7 @@
 
 <!-- Portal Sections -->
 <div class="space-y-10">
+  <PortalFragment point="portal.home.content" />
   {#each portalCatalogStore.portalSections as section, sectionIndex}
     {@const sectionRequestTypes = portalCatalogStore.getSectionRequestTypes(section, portalStore.isEditing || (portalStore.showCustomizePanel && portalStore.activeSection === 'request-types'))}
     {@const sectionAssetReports = portalCatalogStore.getSectionAssetReports(section, portalStore.isEditing || (portalStore.showCustomizePanel && portalStore.activeSection === 'asset-reports'))}

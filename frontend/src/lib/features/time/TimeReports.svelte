@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { onMount } from 'svelte';
   import { customerOrganisations } from '../../api/portal.js';
   import { time } from '../../api/time.js';
@@ -778,6 +779,10 @@
 >
   {#snippet actions()}
     <div class="flex gap-3">
+      {#if !showAllReports && (mode === 'project' ? appliedProjectQuery : appliedPersonalQuery)}
+        {@const range = mode === 'project' ? appliedProjectQuery : appliedPersonalQuery}
+        <FragmentSlot point="time.report.actions" context={{mode,startDate:range?.date_from,endDate:range?.date_to,reportId:$currentRoute.query?.report}} />
+      {/if}
       {#if showAllReports}
         <Button
           variant="default"

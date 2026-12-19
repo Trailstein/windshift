@@ -1,4 +1,5 @@
 <script>
+  import FragmentLinks from '../../components/FragmentLinks.svelte';
   import SquareKanban from '@tabler/icons-svelte-runes/icons/layout-kanban';
   import List from '@tabler/icons-svelte-runes/icons/list';
   import MapPin from '@tabler/icons-svelte-runes/icons/map-pin';
@@ -163,7 +164,7 @@
           </a>
         </Tooltip>
       {/each}
-
+      <FragmentLinks point="collection.view" context={{collectionId}} collapsed />
       {#if canManageCollection}
         <div class="w-8 border-t my-1" style="border-color: var(--ds-border);"></div>
 
@@ -222,7 +223,7 @@
           </a>
         </Tooltip>
       {/each}
-
+      <FragmentLinks point="collection.view" context={{collectionId}} />
       {#if canManageCollection}
         <div class="mt-4 pt-4 border-t" style="border-color: var(--ds-border);">
           <div class="text-xs font-medium uppercase tracking-wide mb-2" style="color: var(--ds-text-subtle);">

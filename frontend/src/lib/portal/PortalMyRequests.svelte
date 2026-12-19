@@ -1,4 +1,5 @@
 <script>
+  import PortalFragment from './PortalFragment.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Calendar from '@lucide/svelte/icons/calendar';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -43,6 +44,7 @@
     <div class="request-detail-grid">
       <div class="request-detail-main">
         <header class="request-detail-heading">
+          <PortalFragment point="portal.request.actions" requestId={request.id} />
           <div class="flex flex-wrap items-center gap-2 mb-4">
             <span class="text-sm font-mono" style="color: var(--ds-text-subtle);">
               {request.workspace_key}-{request.workspace_item_number}
@@ -205,6 +207,7 @@
       </div>
 
       <aside class="request-detail-sidebar" data-testid="portal-request-details">
+        <PortalFragment point="portal.request.sidebar" requestId={request.id} />
         <div class="request-details-card">
           <div class="flex items-center gap-2 pb-4 border-b" style="border-color: var(--ds-border);">
             <Info class="w-4 h-4" style="color: var(--ds-icon-subtle);" />

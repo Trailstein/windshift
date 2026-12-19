@@ -20,6 +20,7 @@ import (
 	"windshift/internal/markdown"
 	"windshift/internal/middleware"
 	"windshift/internal/models"
+	"windshift/internal/plugins"
 	"windshift/internal/repository"
 	"windshift/internal/restapi"
 	"windshift/internal/sanitize"
@@ -38,6 +39,7 @@ const (
 
 // PortalHandler handles public portal submissions
 type PortalHandler struct {
+	pluginManager        *plugins.Manager
 	db                   database.Database
 	sessionManager       *auth.SessionManager
 	portalSessionManager *auth.PortalSessionManager

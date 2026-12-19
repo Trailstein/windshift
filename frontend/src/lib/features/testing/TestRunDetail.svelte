@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { onMount } from 'svelte';
   import { currentRoute, navigate } from '../../router.js';
   import { tests } from '../../api/tests/index.js';
@@ -286,6 +287,7 @@
         </div>
         {/snippet}
       </PageHeader>
+      <FragmentSlot point="testing.run.content" context={{workspaceId,runId:testRun.id,canEdit:canManageTests}} />
 
       <!-- Test Run Details -->
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">

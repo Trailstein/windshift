@@ -1,4 +1,7 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { fragmentTabs, itemContext } from '../../services/fragments.js';
+  import { extensions } from '../../stores/extensions.svelte.js';
   let tabPanelElement = $state(null);
   import MessageSquare from '@lucide/svelte/icons/message-square';
   import Clock from '@lucide/svelte/icons/clock';
@@ -52,6 +55,7 @@
     item,
     workspace,
     tab = 'comments',
+    canEdit = false,
     moduleSettings = { time_tracking_enabled: true },
     timeWorklogs = [],
     activeTimer = null,
@@ -102,6 +106,8 @@
     agentRunProbe === 'yes' || (agentRunProbe === 'unknown' && tab === 'agent-log')
   );
 
+  const pluginTabs = $derived(fragmentTabs('item.detail.tab', itemContext(item, canEdit)));
+  const activePlugin = $derived(pluginTabs.find(candidate => candidate.id === effectiveTab)?.entry);
   let tabs = $derived([
     { id: 'comments', label: t('items.comments'), icon: MessageSquare, count: commentCount },
     ...(moduleSettings.time_tracking_enabled
@@ -112,6 +118,7 @@
     ...(showAgentRuns
       ? [{ id: 'agent-log', label: t('items.agentLog'), icon: Bot, testid: 'item-detail-agent-log-tab' }]
       : []),
+    ...pluginTabs,
   ]);
   const effectiveTab = $derived(
     tabs.some((candidate) => candidate.id === tab && !candidate.disabled)
@@ -119,6 +126,7 @@
       : tabs.find((candidate) => !candidate.disabled)?.id ?? 'comments'
   );
   $effect(() => {
+    if (tab?.includes(':') && !extensions.loaded) return;
     if (effectiveTab !== tab) onswitchtab?.({ tab: effectiveTab, replace: true });
   });
 
@@ -378,7 +386,9 @@
 
     <!-- Tab Content -->
     <div class="pt-6" bind:this={tabPanelElement}>
-      {#if effectiveTab === 'comments'}
+      {#if activePlugin}
+        <FragmentFrame entry={activePlugin} context={itemContext(item,canEdit)} />
+      {:else if effectiveTab === 'comments'}
         <Comments itemId={item.id} workspaceId={item.workspace_id} isPersonalWorkspace={workspace?.is_personal} isPortalRequest={!!item.request_type_id} isExternalRequest={isExternalRequest(item)} enableInternalComments={workspace?.internal_comments_enabled} onCommentsLoaded={handleCommentsLoaded}>
           {#snippet headerLeft()}
             <ItemAgentRunIndicator

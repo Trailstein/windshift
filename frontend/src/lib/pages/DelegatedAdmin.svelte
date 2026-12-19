@@ -1,4 +1,7 @@
 <script>
+  import FragmentFrame from '../components/FragmentFrame.svelte';
+  import { fragmentLinks } from '../navigation/fragmentNavigation.js';
+  import { ensureExtensionsLoaded } from '../stores/extensions.svelte.js';
   import { ICON_STROKE } from '../utils/iconDefaults.js';
   import { untrack } from 'svelte';
   import { currentRoute, navigate } from '../router.js';
@@ -13,7 +16,11 @@
   import { DELEGATED_ADMIN_COMPONENT_LOADERS } from '../admin/delegatedAdminComponentRoutes.js';
   import UnauthorizedAccess from './UnauthorizedAccess.svelte';
 
-  const items = $derived($visibleDelegatedAdminItems);
+  const items = $derived([...$visibleDelegatedAdminItems,...fragmentLinks('manage.navigation',{},$permissionStore)]);
+  let registryReady = $state(false);
+  $effect(() => {
+    void ensureExtensionsLoaded().then(()=>registryReady=true);
+  });
   const activeTab = $derived($currentRoute.params?.tab || null);
   const activeItem = $derived(items.find((item) => item.id === activeTab) || null);
   const loading = $derived($permissionStore.loading && items.length === 0);
@@ -32,7 +39,7 @@
 
   $effect(() => {
     if (items.length === 0) return;
-    if (!activeItem) {
+    if (!activeItem && (registryReady || !activeTab?.includes(':'))) {
       navigate(items[0].href, { replace: true });
     }
   });
@@ -85,7 +92,7 @@
             class="delegated-admin-nav-item flex w-full flex-shrink-0 items-center whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-all cursor-pointer {isActive ? 'active' : ''}"
           >
             <Icon size={16} stroke={ICON_STROKE.tabler} class="-ml-1 mr-3 flex-shrink-0" aria-hidden="true" />
-            <span>{t(item.labelKey)}</span>
+            <span>{item.label ?? t(item.labelKey)}</span>
           </LinkComponent>
         {/each}
       </nav>
@@ -93,7 +100,9 @@
 
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div bind:this={contentEl} class="delegated-admin-content min-w-0 flex-1 overflow-y-auto px-6 py-6 lg:px-16 lg:py-12">
-        {#if activeItem}
+        {#if activeItem?.entry}
+          <FragmentFrame entry={activeItem.entry} />
+        {:else if activeItem}
           {#key activeItem.id}
             <LazyRootView
               loader={DELEGATED_ADMIN_COMPONENT_LOADERS[activeItem.id]}

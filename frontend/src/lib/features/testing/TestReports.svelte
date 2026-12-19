@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../../services/fragments.js';
   import { onMount } from 'svelte';
   import { tests } from '../../api/tests/index.js';
   import { currentRoute } from '../../router.js';
@@ -45,6 +47,10 @@
 
   // Get subtab from URL query params, default to 'test-runs'
   const subtab = $derived($currentRoute.query?.subtab || 'test-runs');
+  const pluginTabs = $derived(workspaceId && workspacePermissions.canViewTests(workspaceId)
+    ? fragmentTabs('testing.reports.tab', { workspaceId })
+    : []);
+  const activePlugin = $derived(pluginTabs.find(candidate=>candidate.id===subtab)?.entry);
 
   const tabs = $derived([
     { id: 'test-runs', label: t('testing.testRunReport') },
@@ -185,11 +191,13 @@
   <Card rounded="xl" padding="none" glass={appearance.hasCustomBackground}>
   <!-- Tab Navigation - Always at top -->
   <div class="px-4 sm:px-6">
-    <TabNav {tabs} {basePath} defaultTab="test-runs" />
+    <TabNav tabs={[...tabs,...pluginTabs]} {basePath} defaultTab="test-runs" />
   </div>
 
   <!-- Tab Content -->
-  {#if subtab === 'test-runs'}
+  {#if activePlugin}
+    <FragmentFrame entry={activePlugin} context={{workspaceId}} />
+  {:else if subtab === 'test-runs'}
     <div class="flex flex-col p-4 sm:p-6">
       <PageHeader
         title={t('testing.testRunReport')}

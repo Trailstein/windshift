@@ -1,4 +1,6 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
+  import { itemContext } from '../../services/fragments.js';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import { deleteDiagram } from '../../api/misc.js';
   import { confirm } from '../../composables/useConfirm.js';
@@ -440,7 +442,9 @@
           />
 
           <br />
+          <FragmentSlot point="item.detail.content" context={itemContext(item, canEdit)} />
           <ItemDetailTabs
+            {canEdit}
             {item}
             {workspace}
             {tab}

@@ -50,18 +50,33 @@ type Asset struct {
 
 // Extension represents a UI extension point provided by a plugin.
 type Extension struct {
-	Point       string   `json:"point"`                 // Extension point type (e.g., "admin.tab")
-	ID          string   `json:"id"`                    // Unique identifier for this extension
-	Label       string   `json:"label"`                 // Display label
-	Description string   `json:"description"`           // Description of what this extension does
-	Icon        string   `json:"icon,omitempty"`        // Icon name (kebab-case, e.g. shield-check)
-	Component   string   `json:"component"`             // Path to the frontend component (e.g., "frontend.js")
-	Styles      string   `json:"styles,omitempty"`      // Optional path to CSS file
-	Group       string   `json:"group,omitempty"`       // Grouping for organization (e.g., "Security & Audit")
-	Order       int      `json:"order,omitempty"`       // Display order (higher = later)
-	Mode        string   `json:"mode,omitempty"`        // editor.markdown: "toggle" (default) or "replace"
-	EntityTypes []string `json:"entityTypes,omitempty"` // editor.markdown: surfaces the provider may edit
-	PluginName  string   `json:"pluginName"`            // Name of the plugin this extension belongs to
+	Kind        string               `json:"kind,omitempty"`
+	Section     string               `json:"section,omitempty"`
+	Target      *ExtensionTarget     `json:"target,omitempty"`
+	Capability  string               `json:"capability,omitempty"`
+	When        *ExtensionConditions `json:"when,omitempty"`
+	Point       string               `json:"point"`                 // Extension point type (e.g., "admin.tab")
+	ID          string               `json:"id"`                    // Unique identifier for this extension
+	Label       string               `json:"label"`                 // Display label
+	Description string               `json:"description"`           // Description of what this extension does
+	Icon        string               `json:"icon,omitempty"`        // Icon name (kebab-case, e.g. shield-check)
+	Component   string               `json:"component"`             // Path to the frontend component (e.g., "frontend.js")
+	Styles      string               `json:"styles,omitempty"`      // Optional path to CSS file
+	Group       string               `json:"group,omitempty"`       // Grouping for organization (e.g., "Security & Audit")
+	Order       int                  `json:"order,omitempty"`       // Display order (higher = later)
+	Mode        string               `json:"mode,omitempty"`        // editor.markdown: "toggle" (default) or "replace"
+	EntityTypes []string             `json:"entityTypes,omitempty"` // editor.markdown: surfaces the provider may edit
+	PluginName  string               `json:"pluginName"`            // Name of the plugin this extension belongs to
+}
+
+type ExtensionTarget struct {
+	Reveal string `json:"reveal"`
+}
+
+type ExtensionConditions struct {
+	WorkspaceIDs []int `json:"workspaceIds,omitempty"`
+	ItemTypeIDs  []int `json:"itemTypeIds,omitempty"`
+	CanEdit      bool  `json:"canEdit,omitempty"`
 }
 
 // ExtensionPointEditorMarkdown lets an installed plugin render its own editor

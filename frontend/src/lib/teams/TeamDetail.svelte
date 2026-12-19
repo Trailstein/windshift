@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../services/fragments.js';
   import { untrack } from 'svelte';
   import IconPhoneCheck from '@tabler/icons-svelte-runes/icons/phone-check';
   import IconUsersGroup from '@tabler/icons-svelte-runes/icons/users-group';
@@ -68,6 +70,8 @@
     navigate(`/teams/${teamId}/${tab.tab}`);
   }
 
+  const pluginTabs = $derived(fragmentTabs('team.detail.tab',{teamId,canEdit}));
+  const activePlugin = $derived(pluginTabs.find(candidate => candidate.id === activeTab)?.entry);
   const tabs = $derived([
     { id: 'overview', label: t('teams.tabs.overview'), icon: IconUsersGroup, testid: 'team-tab-overview' },
     { id: 'members', label: t('teams.tabs.members'), icon: IconUsers, badge: team?.direct_member_count, testid: 'team-tab-members' },
@@ -117,8 +121,10 @@
       subtitle={team.description || t('teams.noDescription')}
     />
 
-    <Tabs {tabs} bind:activeTab onTabChange={changeSection}>
-      {#if activeTab === 'members'}
+    <Tabs tabs={[...tabs,...pluginTabs]} bind:activeTab onTabChange={changeSection}>
+      {#if activePlugin}
+        <FragmentFrame entry={activePlugin} context={{teamId,canEdit}} />
+      {:else if activeTab === 'members'}
         <MembersTab {team} {canEdit} onUpdated={reload} />
       {:else if activeTab === 'groups'}
         <GroupsTab {team} canEdit={hasGlobalManage || myRole === 'admin'} onUpdated={reload} />

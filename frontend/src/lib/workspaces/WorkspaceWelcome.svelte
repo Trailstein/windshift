@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../components/FragmentFrame.svelte';
+  import { widgetFragment,widgetDefinition } from '../services/fragments.js';
   import { onDestroy, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { useDebouncedAction } from '../composables/useDebouncedAction.svelte.js';
@@ -415,11 +417,10 @@
   function addWidgetToSection(sectionId, widgetType) {
     const newWidget = {
       id: createId(),
-      type: widgetType,
+      ...widgetDefinition(widgetType),
       section_id: sectionId,
       position: widgets.filter(w => w.section_id === sectionId).length,
       width: getDefaultWidth(widgetType),
-      config: {}
     };
 
     widgets = [...widgets, newWidget];
@@ -511,6 +512,7 @@
 
 {#if canAdmin}
   <WorkspaceCustomizationSidebar
+    {workspaceId}
     bind:isOpen={isCustomizeMode}
     bind:activeCategory={customizationCategory}
   />
@@ -664,8 +666,9 @@
             {#if sectionWidgets.length > 0}
               <div class="grid grid-cols-3 gap-4">
                 {#each sectionWidgets as widget (widget.id)}
+                  {@const fragment = widgetFragment(widget,'workspace.overview.widget',{workspaceId})}
                   <WidgetWrapper
-                    title={getWidgetTitle(widget.type)}
+                    title={fragment?.label ?? getWidgetTitle(widget.type)}
                     widgetId={widget.id}
                     widgetType={widget.type}
                     width={widget.width}
@@ -679,7 +682,9 @@
                     onwidthchange={(newWidth) => updateWidgetWidth(widget.id, newWidth)}
                     onconfigchange={(changes) => updateWidgetConfig(widget.id, changes)}
                   >
-                    {#if widget.type === 'stats'}
+                    {#if fragment}
+                      <FragmentFrame entry={fragment} context={{workspaceId,collectionId,widgetId:widget.id,config:widget.config}} />
+                    {:else if widget.type === 'stats'}
                       <StatsCardWidget {stats} {statusCategories} />
                     {:else if widget.type === 'completion-chart' || widget.type === 'created-chart'}
                       {#if chartLoading}

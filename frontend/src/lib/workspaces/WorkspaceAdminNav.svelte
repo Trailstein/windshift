@@ -1,4 +1,5 @@
 <script>
+  import FragmentLinks from '../components/FragmentLinks.svelte';
   import { currentRoute } from '../router.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import {
@@ -20,6 +21,9 @@
 {#if canAdmin}
   <nav class="px-4 pt-2 pb-2 space-y-1" data-testid="workspace-admin-nav" aria-label={t('workspaceSettings.title')}>
     {#each items as item (item.id)}
+      {#if item.id==='danger'}
+        <FragmentLinks point="workspace.settings.tab" context={{workspaceId}} />
+      {/if}
       {@const ItemIcon = item.icon}
       {@const active = $currentRoute.view === item.view}
       <a

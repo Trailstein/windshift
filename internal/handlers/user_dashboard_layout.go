@@ -40,6 +40,7 @@ func sanitizeDashboardLayout(layout *models.UserDashboardLayout) {
 // validDashboardWidgetTypes lists widget types usable on the personal dashboard.
 // Keep in sync with frontend/src/lib/services/dashboardWidgetRegistry.js.
 var validDashboardWidgetTypes = map[string]bool{
+	"plugin-widget":       true,
 	"daily-briefing":      true,
 	"whats-new":           true,
 	"your-activity":       true,

@@ -3,7 +3,7 @@
   import { currentRoute, updateQueryParams } from '../router.js';
   import Tabs from '../components/Tabs.svelte';
   import SSOSettings from './SSOSettings.svelte';
-  import IframePluginLoader from '../services/IframePluginLoader.svelte';
+  import FragmentFrame from '../components/FragmentFrame.svelte';
   import { loadExtensions, getExtensionsForPoint } from '../stores/extensions.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import KeyRound from '@lucide/svelte/icons/key-round';
@@ -58,12 +58,7 @@
 <div class="space-y-4">
   <Tabs {tabs} bind:activeTab={subtab} onTabChange={({ tab }) => setRouteTab(tab)}>
     {#if activePlugin}
-      {@const pluginName = activePlugin.pluginName || 'unknown'}
-      {@const iframeSrc = `/api/plugins/${pluginName}/assets/${activePlugin.component || 'index.html'}`}
-      <IframePluginLoader
-        pluginName={activePlugin.label}
-        src={iframeSrc}
-      />
+      <FragmentFrame entry={activePlugin} />
     {:else}
       <SSOSettings />
     {/if}

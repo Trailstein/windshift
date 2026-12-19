@@ -64,6 +64,7 @@ export function createPluginBridge(iframe, options = {}) {
     onResize = () => {},
     onShowUserPicker = () => {},
     pluginName = 'unknown',
+    portal = false,
     // sessionId is set for editor providers. Editor messages that do not echo
     // it are ignored.
     sessionId = null,
@@ -85,7 +86,7 @@ export function createPluginBridge(iframe, options = {}) {
    */
   function sendToPlugin(message) {
     if (iframe?.contentWindow) {
-      iframe.contentWindow.postMessage(message, expectedOrigin);
+      iframe.contentWindow.postMessage(message, portal ? '*' : expectedOrigin);
     }
   }
 
@@ -94,7 +95,7 @@ export function createPluginBridge(iframe, options = {}) {
    */
   function handleMessage(event) {
     // Validate message origin to prevent cross-origin attacks
-    if (event.origin !== expectedOrigin) {
+    if (event.origin !== (portal ? 'null' : expectedOrigin)) {
       return;
     }
     // Only accept messages from this bridge's own iframe. Two plugins (or two
@@ -106,6 +107,7 @@ export function createPluginBridge(iframe, options = {}) {
     const message = event.data;
 
     if (!message?.type) return;
+    if (portal && ![MESSAGE_TYPES.READY, MESSAGE_TYPES.RESIZE].includes(message.type)) return;
 
     // The plugin cannot echo a sessionId it has not received yet, so the ready
     // handshake is accepted without one. The source/origin checks above still

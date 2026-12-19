@@ -1,4 +1,5 @@
 <script>
+  import FragmentLinks from '../components/FragmentLinks.svelte';
   import { onMount } from 'svelte';
   import { currentRoute, isWorkspaceRoute } from '../router.js';
   import { permissionStore } from '../stores/permissions.svelte.js';
@@ -237,6 +238,7 @@
         />
       {/if}
     {/each}
+    <FragmentLinks point="global.navigation" collapsed={!$uiStore.navExpanded} />
 
     <!-- Global actions share the same rhythm as navigation, but remain a
          distinct task group instead of a second navigation section. -->

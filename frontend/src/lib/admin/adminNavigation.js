@@ -33,6 +33,7 @@ import IconStack2 from '@tabler/icons-svelte-runes/icons/stack-2';
 import IconUserCheck from '@tabler/icons-svelte-runes/icons/user-check';
 import IconUserStar from '@tabler/icons-svelte-runes/icons/user-star';
 import IconUsers from '@tabler/icons-svelte-runes/icons/users';
+import { resolvePluginIcon } from '../utils/pluginIcons.js';
 
 /**
  * @typedef {Object} AdminTab
@@ -326,16 +327,19 @@ export const adminGroups = [
 ];
 
 /**
- * Resolve labels/descriptions using a t() function. Returns a new structure
- * with .label and .description filled in. Return type is `any[]` because
- * downstream code merges plugin-provided items that carry additional fields
- * (isPlugin, pluginData) outside this registry's schema.
- *
- * @param {(key:string, fallback?:string) => string} t
- * @returns {any[]}
+ * @typedef {{id:string, label:string, description:string, icon:any, isPlugin?:boolean, pluginData?:any}} AdminDestination
+ * @typedef {{id:string, label:string, icon:any, items:AdminDestination[]}} ResolvedAdminGroup
  */
-export function resolveAdminGroups(t) {
-  return adminGroups.map((g) => ({
+
+/**
+ * Resolve native and plugin destinations for the sidebar and command palette.
+ * @param {(key:string, fallback?:string) => string} t
+ * @param {Array<{id:string, label:string, description?:string, icon?:string, section?:string, group?:string}>} [entries]
+ * @returns {ResolvedAdminGroup[]}
+ */
+export function resolveAdminGroups(t, entries = []) {
+  /** @type {ResolvedAdminGroup[]} */
+  const groups = adminGroups.map((g) => ({
     id: g.id,
     label: t(g.labelKey),
     icon: g.icon,
@@ -350,4 +354,33 @@ export function resolveAdminGroups(t) {
       icon: it.icon,
     })),
   }));
+  const reserved = new Set(groups.flatMap((group) => group.items.map((item) => item.id)));
+  for (const entry of entries) {
+    if (!entry?.id || !entry.label || reserved.has(entry.id) || entry.id.startsWith('channels'))
+      continue;
+    const section = entry.section || (entry.group ? null : 'plugins');
+    const label = section ? 'Plugins' : entry.group;
+    let group = section
+      ? groups.find((group) => group.id === section)
+      : groups.find((group) => group.label === label);
+    if (!group) {
+      if (entry.section && entry.section !== 'plugins') continue;
+      group = {
+        id: section || `plugin-group-${groups.length}`,
+        label,
+        icon: IconPuzzle,
+        items: [],
+      };
+      groups.push(group);
+    }
+    group.items.push({
+      id: entry.id,
+      label: entry.label,
+      description: entry.description || '',
+      icon: resolvePluginIcon(entry.icon, IconFileText),
+      isPlugin: true,
+      pluginData: entry,
+    });
+  }
+  return groups;
 }

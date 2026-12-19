@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import IconPaperclip from '@tabler/icons-svelte-runes/icons/paperclip';
   import IconPencil from '@tabler/icons-svelte-runes/icons/pencil';
   import IconTrash from '@tabler/icons-svelte-runes/icons/trash';
@@ -13,6 +14,7 @@
   import { attachments as attachmentsApi } from '../../api/misc.js';
 
   let {
+    fragmentContext = null,
     attachments = [],
     diagrams = [],
     canDelete = true,
@@ -155,6 +157,9 @@
         <span class="text-xs" style="color: var(--ds-text-subtlest);">
           {formatFileSize(attachment.file_size)}
         </span>
+        {#if fragmentContext}
+          <FragmentSlot point="item.attachment.actions" context={{...fragmentContext,attachmentId:attachment.id}} />
+        {/if}
         {#if canToggleVisibility}
           <button
             class="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity hover:bg-[var(--ds-background-neutral-hovered)]"

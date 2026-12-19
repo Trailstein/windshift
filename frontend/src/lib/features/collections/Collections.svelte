@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { onMount, onDestroy } from 'svelte';
   import { collections } from '../../api/collections.js';
   import { queryLanguage } from '../../api/queryLanguage.js';
@@ -559,6 +560,11 @@
       onprivacytoggle={handlePrivacyToggle}
     />
 
+    {#if currentCollection?.id}
+      <FragmentSlot point="collection.actions" context={{
+        collectionId: currentCollection.id, workspaceId: currentCollection.workspace_id, canEdit: canManageCollection
+      }} />
+    {/if}
     <QlQueryBar
       query={qlQuery}
       mode={rawMode ? 'raw' : 'builder'}

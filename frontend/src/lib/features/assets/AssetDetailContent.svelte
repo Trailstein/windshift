@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import IconFolder from '@tabler/icons-svelte-runes/icons/folder';
   import ColorDot from '../../components/ColorDot.svelte';
   import { t } from '../../stores/i18n.svelte.js';
@@ -7,14 +8,17 @@
 
   let {
     asset,
+    canEdit = false,
     fieldDefinitions = [],
     layout = 'stacked',
   } = $props();
 
+  const fragmentContext = $derived({ assetId: asset.id, assetSetId: asset.set_id, canEdit });
   const fieldsClass = $derived(layout === 'grid' ? 'grid grid-cols-2 gap-4' : 'space-y-3');
   const descriptionClass = $derived(layout === 'grid' ? 'mb-6' : 'mb-4');
 </script>
 
+<FragmentSlot point="asset.detail.actions" context={fragmentContext} />
 {#if asset.description}
   <div class={descriptionClass}>
     <h4 class="text-xs font-medium uppercase mb-1" style="color: var(--ds-text-subtlest);">{t('common.description')}</h4>
@@ -78,6 +82,7 @@
   {/if}
 </div>
 
+<FragmentSlot point="asset.detail.content" context={fragmentContext} />
 {#if asset.custom_field_values && Object.keys(asset.custom_field_values).length > 0}
   <div class="border-t pt-4 mt-4" style="border-color: var(--ds-border);">
     <h4 class="text-xs font-medium uppercase mb-3" style="color: var(--ds-text-subtlest);">Custom Fields</h4>

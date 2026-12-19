@@ -1,4 +1,6 @@
+import { fragmentLinks } from '../../navigation/fragmentNavigation.js';
 import { bottomNavItems, mainNavItems } from '../../navigation/mainNavigation.js';
+import { fragmentKey, fragments, openFragment } from '../../services/fragments.js';
 import { BUCKET } from '../buckets.js';
 import { createCommand } from '../types.js';
 
@@ -48,5 +50,26 @@ export function globalNavigationProvider(ctx) {
     );
   }
 
+  for (const entry of fragments('global.commands')) {
+    out.push(
+      createCommand({
+        id: fragmentKey(entry),
+        label: entry.label,
+        description: entry.description,
+        bucket: BUCKET.GLOBAL_NAVIGATION,
+        execute: () => openFragment(entry, {}),
+      })
+    );
+  }
+  for (const link of fragmentLinks('global.navigation')) {
+    out.push(
+      createCommand({
+        id: `nav-${link.id}`,
+        label: link.label,
+        bucket: BUCKET.GLOBAL_NAVIGATION,
+        url: link.href,
+      })
+    );
+  }
   return out;
 }

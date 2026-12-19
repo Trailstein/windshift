@@ -1,4 +1,6 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
+  import { itemContext } from '../../services/fragments.js';
   import { workspacePermissions } from '../../stores/workspacePermissions.svelte.js';
   import { items } from '../../api/items.js';
   import { attachments as attachmentsApi } from '../../api/misc.js';
@@ -311,6 +313,8 @@
   {:else if error && !item}
     <div class="p-8 text-center text-ds-text-danger">{error}</div>
   {:else if item}
+    {@const taskContext = workspaceId && Number(item.workspace_id) === Number(workspaceId) && String(item.id) === String(itemId)
+      ? itemContext(item, workspacePermissions.canEdit(workspaceId)) : null}
     {#if !isModal && workspace}
       <!-- Breadcrumbs for full-page mode using ItemDetailBreadcrumbs -->
       <div class="px-6 pt-6">
@@ -364,6 +368,9 @@
       {/if}
     </div>
 
+    {#if taskContext}
+      <FragmentSlot point="personal.task.actions" context={taskContext} />
+    {/if}
     <!-- Body -->
     <div class="{isModal ? 'p-4 max-h-[70vh] overflow-y-auto' : 'px-6 py-6'}">
       <!-- Due Date -->
@@ -380,6 +387,7 @@
       <!-- Description -->
       <div class="mb-6">
         <ItemDetailDescription
+          personal
           {item}
           bind:editingDescription
           bind:editDescription
@@ -398,6 +406,9 @@
         />
       </div>
 
+      {#if taskContext}
+        <FragmentSlot point="personal.task.content" context={taskContext} />
+      {/if}
       <!-- Comments Section -->
       <div class="border-b mb-4 pb-2" style="border-color: var(--ds-border);">
         <div class="flex items-center gap-1.5 text-sm" style="color: var(--ds-text-subtle);">

@@ -15,6 +15,7 @@ import {
   getDashboardWidgetDefaultWidth,
   getDashboardWidgetMinWidth,
 } from '../services/dashboardWidgetRegistry.js';
+import { widgetDefinition } from '../services/fragments.js';
 import {
   dueDayOffset,
   formatDateWithOptions,
@@ -346,11 +347,10 @@ class HomepageStore {
   addWidgetToSection(sectionId, widgetType) {
     const newWidget = {
       id: createId(),
-      type: widgetType,
+      ...widgetDefinition(widgetType),
       section_id: sectionId,
       position: this.widgets.filter((w) => w.section_id === sectionId).length,
       width: getDashboardWidgetDefaultWidth(widgetType),
-      config: {},
     };
     this.widgets = [...this.widgets, newWidget];
     this.sections = this.sections.map((s) =>

@@ -1,5 +1,5 @@
 <script>
-  import { setContext } from 'svelte';
+  import { setContext, untrack } from 'svelte';
   import Menu from '@lucide/svelte/icons/menu';
   import { useEventListener } from 'runed';
   import { auth } from '../api/auth.js';
@@ -37,6 +37,8 @@
   import WorkspaceNavigation from '../workspaces/WorkspaceNavigation.svelte';
   import WorkspaceBreadcrumbs from '../workspaces/WorkspaceBreadcrumbs.svelte';
   import MainAppOverlays from './MainAppOverlays.svelte';
+  import FragmentDialogs from '../layout/FragmentDialogs.svelte';
+  import { ensureExtensionsLoaded, invalidateExtensions } from '../stores/extensions.svelte.js';
   import MainRouteContent from './MainRouteContent.svelte';
   import { useMainAppLifecycle } from './useMainAppLifecycle.js';
   import { useMainAppWorkspaceContext } from './useMainAppWorkspaceContext.svelte.js';
@@ -216,6 +218,12 @@
   });
 
   let lastDisplayCacheUserID = null;
+  const extensionUserId = $derived($authStore.user?.id);
+  $effect(() => {
+    if (!extensionUserId) return;
+    untrack(() => void ensureExtensionsLoaded());
+    return invalidateExtensions;
+  });
   $effect(() => {
     const userID = $authStore.user?.id ?? null;
     if (lastDisplayCacheUserID !== null && userID !== lastDisplayCacheUserID) {
@@ -699,6 +707,7 @@
 
 </div>
 
+<FragmentDialogs />
 <MainAppOverlays
   {lazyComponents}
   bind:showCommandPalette

@@ -13,6 +13,7 @@ import (
 	"windshift/internal/markdown"
 	"windshift/internal/middleware"
 	"windshift/internal/models"
+	"windshift/internal/plugins"
 	"windshift/internal/repository"
 	"windshift/internal/services"
 )
@@ -44,6 +45,7 @@ func portalCustomerProfile(customer *auth.PortalCustomer, info *repository.Porta
 }
 
 type PortalUserBootstrapResponse struct {
+	Extensions    map[string][]plugins.Extension  `json:"extensions,omitempty"`
 	Authenticated bool                            `json:"authenticated"`
 	IsInternal    bool                            `json:"is_internal"`
 	User          map[string]any                  `json:"user,omitempty"`
@@ -53,6 +55,10 @@ type PortalUserBootstrapResponse struct {
 	// RequestSharing is the organisation's portal sharing mode (WI-1139):
 	// disabled, requester_choice, or automatic. Empty for internal users.
 	RequestSharing string `json:"request_sharing,omitempty"`
+}
+
+func (h *PortalHandler) SetPluginManager(manager *plugins.Manager) {
+	h.pluginManager = manager
 }
 
 // GetBootstrap returns a branded sign-in shell to anonymous or unauthorized
@@ -156,6 +162,9 @@ func (h *PortalHandler) GetUserBootstrap(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
+	}
+	if h.pluginManager != nil && response.Authenticated && !response.IsInternal {
+		response.Extensions = h.pluginManager.VisibleExtensions(true, false)
 	}
 	if config.PortalPresentation == "compact" {
 		respondJSONOK(w, response)

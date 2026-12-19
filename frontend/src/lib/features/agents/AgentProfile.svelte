@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../../services/fragments.js';
   import { onDestroy, onMount } from 'svelte';
   import Bolt from '@tabler/icons-svelte-runes/icons/bolt';
   import Check from '@tabler/icons-svelte-runes/icons/check';
@@ -46,7 +48,7 @@
   const tabIds = new Set(['overview', 'instructions', 'knowledge', 'tools', 'test', 'runs']);
 
   function normalizedTab(value) {
-    return tabIds.has(value) ? value : 'overview';
+    return tabIds.has(value) || pluginTabs.some(candidate=>candidate.id===value) ? value : 'overview';
   }
 
   let agent = $state(null);
@@ -108,6 +110,8 @@
   ];
 
   const canAdmin = $derived(workspacePermissions.canAdminWorkspace(workspaceId));
+  const pluginTabs = $derived(fragmentTabs('agent.profile.tab',{workspaceId,agentId,canEdit:canAdmin}));
+  const activePlugin = $derived(pluginTabs.find(candidate=>candidate.id===activeTab)?.entry);
   const instructionsChanged = $derived(
     instructionsDraft !== (adminProfile?.instructions || '')
   );
@@ -735,8 +739,10 @@
       </PageHeader>
 
       <div class="overflow-x-auto">
-        <Tabs {tabs} bind:activeTab onTabChange={changeTab}>
-      {#if activeTab === 'overview'}
+        <Tabs tabs={[...tabs,...pluginTabs]} bind:activeTab onTabChange={changeTab}>
+      {#if activePlugin}
+        <FragmentFrame entry={activePlugin} context={{workspaceId,agentId,canEdit:canAdmin}} />
+      {:else if activeTab === 'overview'}
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <Card variant="raised" padding="spacious" class="lg:col-span-2">
           <div class="flex items-start gap-4">

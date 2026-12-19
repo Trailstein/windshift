@@ -11,7 +11,6 @@
   import { moduleSettings } from '../stores/moduleSettings.js';
   import { timerStore } from '../stores/timerStore.svelte.js';
   import { surfaceError } from '../stores/toasts.svelte.js';
-  import { loadExtensions } from '../stores/extensions.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
   import ModalBackdrop from '../components/ModalBackdrop.svelte';
 
@@ -46,9 +45,6 @@
   let workItemsQuery = $state('');
   let workspaceHits = $state([]);
   let workspaceHitsQuery = $state('');
-  // Plugin admin tabs are fetched once per session, on first palette open by a
-  // system admin; adminProvider reads them from the extensions store.
-  let extensionsRequested = false;
 
   // Sub-palette state. `mode` is 'commands' (the default command list) or
   // 'recent' (the recently-viewed work-item picker reached from the launcher
@@ -67,10 +63,6 @@
       console.error('Failed to load data for command palette:', err);
     }
 
-    if ($permissionStore.canAccessAdmin && !extensionsRequested) {
-      extensionsRequested = true;
-      void loadExtensions();
-    }
   }
 
   const {

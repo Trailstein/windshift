@@ -630,7 +630,7 @@
 
         <!-- Detail content -->
         <div class="rounded-lg p-6" style="background: var(--ds-surface-raised); border: 1px solid var(--ds-border);">
-          <AssetDetailContent asset={directAsset} fieldDefinitions={displayTypeFields} layout="grid" />
+          <AssetDetailContent asset={directAsset} {canEdit} fieldDefinitions={displayTypeFields} layout="grid" />
         </div>
       {:else}
         <StateDisplay type="loading" message={t('common.loading')} />
@@ -931,7 +931,7 @@
         </div>
       </div>
       <div class="flex-1 overflow-auto p-4" data-testid="asset-detail-scroll">
-        <AssetDetailContent asset={selectedAsset} fieldDefinitions={displayTypeFields} />
+        <AssetDetailContent asset={selectedAsset} {canEdit} fieldDefinitions={displayTypeFields} />
       </div>
     </div>
   {/if}

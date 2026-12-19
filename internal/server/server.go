@@ -1591,6 +1591,7 @@ func (s *Server) initialize() error {
 		slog.Info("plugin system disabled")
 	}
 	ssoHandler.SetPluginManager(s.pluginManager)
+	portalHandler.SetPluginManager(s.pluginManager)
 
 	pluginHandler := handlers.NewPluginHandler(s.pluginManager, repository.NewPluginRegistryRepository(s.db), logger.NewAuditor(s.db), cfg.Plugins.Disabled)
 	pluginHandler.SetLicensing(pluginLicenseVerifier, instanceService)
@@ -1643,6 +1644,8 @@ func (s *Server) initialize() error {
 		conversationRepo,
 		repository.NewAgentRunRepository(s.db),
 	)
+	collectionAccess := services.NewCollectionApplicationService(s.db, permService, securitySettingsHandler)
+	pluginHandler.SetExtensionAccess(permService.HasGlobalPermission, assetApplication, channelService, collectionAccess)
 	shellBootstrapHandler := handlers.NewShellBootstrapHandler(
 		featuresHandler,
 		setupHandler,
@@ -1652,7 +1655,7 @@ func (s *Server) initialize() error {
 		hubHandler,
 		channelService,
 		workItemStalenessHandler,
-		services.NewCollectionApplicationService(s.db, permService, securitySettingsHandler),
+		collectionAccess,
 	)
 
 	s.briefingScheduler = scheduler.NewBriefingScheduler(s.db, llmManager, permService, timePermissionService, services.NewUserReadService(s.db), promptStore)

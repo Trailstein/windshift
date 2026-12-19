@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../services/fragments.js';
 	import Bot from '@lucide/svelte/icons/bot';
 	import Bell from '@lucide/svelte/icons/bell';
 	import CalendarDays from '@lucide/svelte/icons/calendar-days';
@@ -30,6 +32,8 @@
 	let loadVersion = 0;
 
 	let currentUserId = $derived(authStore.currentUser?.id);
+  const pluginTabs = $derived(fragmentTabs('profile.tab'));
+  const activePlugin = $derived(pluginTabs.find(candidate => candidate.id === activeTab)?.entry);
 	let tabs = $derived([
 		...(attachmentStatus.enabled
 			? [{ id: 'avatar', label: t('users.avatar'), icon: Camera }]
@@ -49,7 +53,8 @@
 		},
 		{ id: 'connected-accounts', label: t('users.connectedAccountsTab'), icon: GitBranch },
 		{ id: 'calendar-integration', label: t('users.calendarIntegration'), icon: CalendarDays },
-		{ id: 'leave', label: t('profile.leave.tabLabel'), icon: Plane }
+		{ id: 'leave', label: t('profile.leave.tabLabel'), icon: Plane },
+		...pluginTabs,
 	]);
 
 	$effect(() => {
@@ -152,6 +157,9 @@
 	{/if}
 
 	<Tabs {tabs} bind:activeTab>
+    {#if activePlugin}
+      <FragmentFrame entry={activePlugin} context={{userId:currentUserId}} />
+    {/if}
 		<div class:hidden={activeTab !== 'avatar' || !attachmentStatus.enabled}>
 			<ProfileAvatarTab userId={currentUserId} bind:user />
 		</div>

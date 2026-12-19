@@ -1,4 +1,5 @@
 <script>
+  import { fragmentMenu, itemContext } from '../../services/fragments.js';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
   import CheckSquare from '@lucide/svelte/icons/square-check';
   import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
@@ -32,6 +33,7 @@
     users = [],
     dependencyLinks = [],
     moveMenuItems = [],
+    boardContext = null,
     closestEdge = null,
     swimlaneDimension = '',
     swimlaneKey = '',
@@ -54,6 +56,7 @@
     onopen = null,
   } = $props();
 
+  const cardActions = $derived(boardContext ? fragmentMenu('board.card.actions', {...boardContext,...itemContext(item,showMoveMenu)}) : []);
   const resolvedMoveMenuItems = $derived(
     moveMenuItems.length > 0
       ? moveMenuItems
@@ -256,10 +259,10 @@
         <h4 class="min-w-0 flex-1 break-words text-sm leading-5" dir="auto" style={textStyle}>
           {item.title}
         </h4>
-        {#if showMoveMenu}
+        {#if showMoveMenu || cardActions.length}
           <div class="board-card-menu -mr-1 -mt-1 shrink-0 transition-opacity">
             <DropdownMenu
-              items={resolvedMoveMenuItems}
+              items={showMoveMenu ? [...resolvedMoveMenuItems,...cardActions] : cardActions}
               placement="bottom-end"
               maxWidth="max-w-xs"
               triggerIcon={MoreHorizontal}

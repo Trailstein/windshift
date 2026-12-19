@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { untrack } from 'svelte';
   import IconPlus from '@tabler/icons-svelte-runes/icons/plus';
   import IconChevronLeft from '@tabler/icons-svelte-runes/icons/chevron-left';
@@ -289,6 +290,7 @@
           {/snippet}
           {#snippet documentFooter({ canEdit: canEditPage })}
             {#key detail.page_id}
+              <FragmentSlot point="requirement.detail.content" context={{workspaceId,pageId:detail.page_id,requirementNumber:detail.requirement_number,canEdit:canEdit && canEditPage}} />
               <RequirementTraceabilityPanel
                 {workspaceId}
                 pageId={detail.page_id}

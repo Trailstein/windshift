@@ -1,4 +1,5 @@
 <script>
+  import FragmentLinks from '../components/FragmentLinks.svelte';
   import { getContext, onMount, untrack } from 'svelte';
   import Plus from '@tabler/icons-svelte-runes/icons/plus';
   import ArrowLeft from '@tabler/icons-svelte-runes/icons/arrow-left';
@@ -69,7 +70,7 @@
     workspaceOnlyViews.map(view => view.id)
   );
   const activeTestNavId = $derived.by(() => getActiveTestNavId($currentRoute));
-  const isSettingsView = $derived(SETTINGS_VIEWS.includes($currentRoute.view));
+  const isSettingsView = $derived(SETTINGS_VIEWS.includes($currentRoute.view) || $currentRoute.view==='workspace-settings-extension');
   const isPagesView = $derived(['workspace-pages', 'workspace-pages-archived'].includes($currentRoute.view));
   const requirementsOnly = $derived(['workspace-requirements', 'workspace-requirement-create'].includes($currentRoute.view) && viewSettingsStore.requirementsEnabled(workspaceId));
   const documentTree = $derived(requirementsOnly || (isPagesView && viewSettingsStore.requirementsEnabled(workspaceId)));
@@ -96,7 +97,7 @@
     canViewTests && !$currentWorkspace?.is_personal &&
     viewSettingsStore.testsVisible(workspaceId, currentCollectionId, $moduleSettings)
   );
-  const inTests = $derived(showTests && activeTestNavId !== null);
+  const inTests = $derived(showTests && (activeTestNavId !== null || $currentRoute.view==='workspace-testing-extension'));
   const canManageActions = $derived.by(() => workspacePermissions.canManageActions(workspaceId));
   const canAdmin = $derived.by(() => workspacePermissions.canAdminWorkspace(workspaceId));
   const visibleSettingsItems = $derived.by(() =>
@@ -469,6 +470,7 @@
       {@render navLink(link)}
     {/if}
   {/each}
+  <FragmentLinks point="testing.navigation" context={{workspaceId}} {collapsed} />
 {/snippet}
 
 {#snippet collapsedSidebarContent()}
@@ -478,6 +480,9 @@
       {@render collapsedNavIcon({ href: `/workspaces/${workspaceId}`, testId: 'workspace-back-link', label: t('workspaceSettings.backToWorkspace'), icon: ArrowLeft, isActive: false })}
       {@render sectionDivider()}
       {#each visibleSettingsItems as item (item.id)}
+        {#if canAdmin && item.id==='danger'}
+          <FragmentLinks point="workspace.settings.tab" context={{workspaceId}} collapsed />
+        {/if}
         {@render collapsedNavIcon({ href: workspaceSettingsRoute(workspaceId, item.id), testId: `workspace-admin-nav-${item.id}`, label: t(item.labelKey), icon: item.icon, isActive: $currentRoute.view === item.view })}
       {/each}
     </div>
@@ -501,6 +506,10 @@
         {@render collapsedNavIcon({ href: getNavigationUrl(view.id), label: viewLabel(view), icon: view.icon, isActive: $currentRoute.view === `workspace-${view.id}` })}
       {/each}
 
+      {#if workspacePermissions.canView(workspaceId)}
+        <FragmentLinks point="collection.view" context={{workspaceId,collectionId:currentCollectionId}} collapsed />
+        <FragmentLinks point="workspace.navigation" context={{workspaceId}} collapsed />
+      {/if}
       {#if showTests}
         {@render sectionDivider()}
         {@render testLinks(true)}
@@ -635,6 +644,9 @@
         </div>
       {/if}
 
+      {#if workspacePermissions.canView(workspaceId)}
+        <FragmentLinks point="collection.view" context={{workspaceId,collectionId:currentCollectionId}} />
+      {/if}
       {#if showTests}
         <div class="mt-4 pt-4 border-t space-y-1" style="border-color: var(--ds-border);">
           <button
@@ -684,6 +696,9 @@
 
         {#if workspaceToolsExpanded}
           <div class="space-y-1" data-testid="workspace-tools-navigation">
+            {#if workspacePermissions.canView(workspaceId)}
+              <FragmentLinks point="workspace.navigation" context={{workspaceId}} />
+            {/if}
             {#each filteredWorkspaceOnlyViews as view (view.id)}
               {@render navLink({ href: getNavigationUrl(view.id), label: viewLabel(view), tooltip: viewTooltip(view), icon: view.icon, testId: view.testId, isActive: isWorkspaceViewActive(view) })}
             {/each}

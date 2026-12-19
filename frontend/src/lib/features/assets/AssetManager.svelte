@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../../services/fragments.js';
   let tabPanelElement = $state(null);
   import { onMount } from 'svelte';
   import TabStrip from '../../components/TabStrip.svelte';
@@ -61,6 +63,8 @@
 
   // State for tabs
   let activeTab = $state('types');
+  const pluginTabs = $derived(selectedSet && isSetAdmin ? fragmentTabs('asset.set.settings.tab',{assetSetId:selectedSetId,canEdit:true}) : []);
+  const activePlugin = $derived(pluginTabs.find(candidate=>candidate.id===activeTab)?.entry);
   $effect(() => {
     if (!isSetAdmin && (activeTab === 'permissions' || activeTab === 'automations')) {
       activeTab = 'types';
@@ -739,7 +743,8 @@
                 { id: 'permissions', label: t('assets.permissions'), icon: IconUsers, testid: 'asset-manager-permissions-tab' },
                 { id: 'automations', label: t('assets.automations') || 'Automations', icon: IconBolt, testid: 'asset-automations-tab' }
               ]
-            : [])
+            : []),
+          ...pluginTabs
         ]}
         bind:activeTab
       />
@@ -747,6 +752,9 @@
 
     <!-- Types Tab -->
     <div bind:this={tabPanelElement}>
+    {#if activePlugin}
+      <FragmentFrame entry={activePlugin} context={{assetSetId:selectedSetId,canEdit:true}} />
+    {/if}
     {#if activeTab === 'types'}
       {#if isSetAdmin}
         <div class="mb-4 flex justify-end">

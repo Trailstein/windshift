@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../components/FragmentFrame.svelte';
+  import { widgetFragment } from '../services/fragments.js';
   import { onMount, tick } from 'svelte';
   import { authStore } from '../stores/auth.svelte.js';
   import { homepageStore } from '../stores/homepageStore.svelte.js';
@@ -432,9 +434,10 @@
               {#if sectionWidgets.length > 0}
                 <div class="grid grid-cols-12 gap-4">
                   {#each sectionWidgets as widget (widget.id)}
+                    {@const fragment = widgetFragment(widget,'dashboard.widget')}
                     {@const resizeBounds = homepageStore.getWidgetResizeBounds(widget.id)}
                     <WidgetWrapper
-                      title={getWidgetTitle(widget)}
+                      title={fragment?.label ?? getWidgetTitle(widget)}
                       widgetId={widget.id}
                       widgetType={widget.type}
                       width={widget.width}
@@ -447,7 +450,9 @@
                       onconfigchange={(changes) => updateWidgetConfig(widget.id, changes)}
                       extraMenuItems={widgetMenuItems(widget)}
                     >
-                      {#if widget.type === 'daily-briefing'}
+                      {#if fragment}
+                        <FragmentFrame entry={fragment} context={{widgetId:widget.id,config:widget.config}} />
+                      {:else if widget.type === 'daily-briefing'}
                         <DailyBriefingWidget />
                       {:else if widget.type === 'whats-new'}
                         <WhatsNewWidget />

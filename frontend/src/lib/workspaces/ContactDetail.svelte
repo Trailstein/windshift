@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../components/FragmentSlot.svelte';
   import { onMount } from 'svelte';
   import Badge from '../components/Badge.svelte';
   import Users from '@tabler/icons-svelte-runes/icons/users';
@@ -257,6 +258,7 @@
   {:else if error}
     <AlertBox variant="error" message={error} />
   {:else if customer}
+    <FragmentSlot point="contact.detail.content" context={{contactId:customer.id,organizationId:customer.customer_organisation_id,canEdit:canManage}} />
     <!-- Header Section -->
     <div class="flex items-center gap-4 mb-6">
       <Avatar name={customer.name} size="xl" variant="blue" rounded="full" />

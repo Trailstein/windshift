@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Pencil from '@lucide/svelte/icons/pencil';
   import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -663,6 +664,12 @@
 								<MilkdownEditor content={comment.content} readonly={true} showToolbar={false} compact={true} {workspaceId} />
 							</div>
 							{#if comment.source !== 'approval'}
+                {#if !isPersonalWorkspace}
+                  <FragmentSlot point="item.comment.actions" context={{
+                    itemId, workspaceId, commentId: comment.id,
+                    canEdit: comment.author_id === authStore.currentUser?.id || canEditOthersComments
+                  }} />
+                {/if}
 								<CommentReactions
 									{comment}
 									canReact={canComment}

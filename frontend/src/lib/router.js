@@ -11,6 +11,13 @@ export const currentRoute = writable(
 );
 
 const routes = {
+  '/extensions/:fragment': 'global-extension',
+  '/workspaces/:id/extensions/:fragment': 'workspace-extension',
+  '/workspaces/:id/settings/extensions/:fragment': 'workspace-settings-extension',
+  '/workspaces/:id/tests/extensions/:fragment': 'workspace-testing-extension',
+  '/workspaces/:id/collections/:collectionId/extensions/:fragment':
+    'workspace-collection-extension',
+  '/collections/:id/extensions/:fragment': 'collection-extension',
   '/': 'homepage',
   '/homepage': 'homepage',
   '/workspaces': 'workspaces',
@@ -362,6 +369,7 @@ export function initRouter() {
 }
 
 export const GLOBAL_COLLECTION_VIEWS = new Set([
+  'collection-extension',
   'collection-board',
   'collection-board-config',
   'collection-nav-config',

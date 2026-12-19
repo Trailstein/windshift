@@ -2,6 +2,7 @@ import Eye from '@lucide/svelte/icons/eye';
 import Trash2 from '@lucide/svelte/icons/trash-2';
 import { items } from '../api/items.js';
 import { confirm } from '../composables/useConfirm.js';
+import { fragmentMenu, itemContext } from '../services/fragments.js';
 import { t } from '../stores/i18n.svelte.js';
 import { errorToast } from '../stores/toasts.svelte.js';
 import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
@@ -76,6 +77,12 @@ export function createItemActionsBuilder({
         onClick: () => viewItem(item),
       },
     ];
+    actions.push(
+      ...fragmentMenu(
+        'item.row.actions',
+        itemContext(item, workspacePermissions.canEdit?.(item.workspace_id))
+      )
+    );
     if (workspacePermissions.canDelete?.(item.workspace_id)) {
       actions.push(
         { type: 'divider' },

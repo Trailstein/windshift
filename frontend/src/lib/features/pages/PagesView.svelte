@@ -1,4 +1,6 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
+  import { appendFragmentMenu } from '../../services/fragments.js';
   import { onMount, onDestroy } from 'svelte';
   import { pageLabels, pages } from '../../api/pages.js';
   import { navigate } from '../../router.js';
@@ -728,7 +730,7 @@
         {saveStatus}
         {canEditPage}
         hideWorkItems={requirementContext}
-        menuItems={toolbarMenuItems}
+        menuItems={appendFragmentMenu(toolbarMenuItems, requirementContext ? 'requirement.detail.actions' : 'page.detail.actions', {workspaceId,pageId:selectedPage.id,requirementNumber:requirement?.requirement_number,canEdit:canEditPage})}
         bind:mode
         bind:canvasExpanded
         title={draftTitle}
@@ -793,6 +795,9 @@
           <PageToc {headings} onselect={scrollToHeading} />
         {/if}
       </div>
+      {#if !requirementContext}
+        <FragmentSlot point="page.detail.content" context={{workspaceId,pageId:selectedPage.id,canEdit:canEditPage}} />
+      {/if}
       {#if documentFooter}
         <div class="document-footer">
           {@render documentFooter({ canEdit: canEditPage })}

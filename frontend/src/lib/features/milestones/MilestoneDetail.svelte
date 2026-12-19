@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { appendFragmentMenu, fragmentTabs } from '../../services/fragments.js';
   import { onMount } from 'svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { confirm } from '../../composables/useConfirm.js';
@@ -92,6 +94,10 @@
       hasWorkspacePermission: (wsId, key) => workspacePermissions.hasPermission(wsId, key)
     })
   );
+
+  const fragmentContext = $derived({ workspaceId: milestoneWsId, milestoneId, canEdit: canManage });
+  const pluginTabs = $derived(fragmentTabs('milestone.detail.tab', fragmentContext));
+  const activePlugin = $derived(pluginTabs.find(candidate => candidate.id === activeTab)?.entry);
 
   onMount(() => {
     // Options for the edit dialog's category picker.
@@ -203,7 +209,7 @@
   backLabel={t('common.back')}
   onBack={goBack}
   dropdownIcon={MoreHorizontal}
-  dropdownItems={buildDropdownItems()}
+  dropdownItems={appendFragmentMenu(buildDropdownItems(), 'milestone.detail.actions', fragmentContext)}
   onRetry={reload}
   summary={{
     ariaLabel: 'Milestone progress',
@@ -321,7 +327,10 @@
   {/snippet}
 
   {#snippet body(progress)}
-    <TabStrip tabs={detailTabs} bind:activeTab ariaLabel={progress.milestone_name} class="mb-6">
+    <TabStrip tabs={[...detailTabs,...pluginTabs]} bind:activeTab ariaLabel={progress.milestone_name} class="mb-6">
+    {#if activePlugin}
+      <FragmentFrame entry={activePlugin} context={fragmentContext} />
+    {/if}
 
     <!-- Overview stays mounted while the Activity tab is open so a comment
          draft survives switching tabs. -->

@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../components/FragmentSlot.svelte';
   import { onMount } from 'svelte';
   import { currentRoute, navigate } from '../router.js';
   import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
@@ -466,6 +467,9 @@
         onCustomerUpdated={() => loadPortalCustomers({ reset: true })}
       />
     {:else}
+      {#if selectedOrg?.id}
+        <FragmentSlot point="organization.detail.content" context={{organizationId:selectedOrg.id,canEdit:canManage}} />
+      {/if}
       <OrganisationDetail
         organisation={selectedOrg}
         customers={portalCustomers}

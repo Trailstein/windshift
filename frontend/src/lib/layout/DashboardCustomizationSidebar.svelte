@@ -1,4 +1,5 @@
 <script>
+  import { widgetCards } from '../services/fragments.js';
   import IconMessageChatbot from '@tabler/icons-svelte-runes/icons/message-chatbot';
   import CheckSquare from '@lucide/svelte/icons/square-check';
   import Compass from '@lucide/svelte/icons/compass';
@@ -106,7 +107,7 @@
   bind:isOpen
   bind:activeCategory
   categories={availableCategories}
-  {widgets}
+  widgets={activeCategory===dashboardWidgetCategories.WORK ? [...widgets,...widgetCards('dashboard.widget')] : widgets}
   {iconMap}
   fallbackIcon={IconMessageChatbot}
   cardAttributes={{ 'data-dashboard-widget-card': '' }}

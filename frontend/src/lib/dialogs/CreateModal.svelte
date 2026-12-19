@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../components/FragmentSlot.svelte';
   import { untrack } from 'svelte';
   import { useEventListener } from 'runed';
   import { navigate, currentRoute } from '../router.js';
@@ -935,6 +936,9 @@
             {workspaceOptions}
             bind:nameInputRef={nameInputRef}
           />
+          {#if workItemFormStore.formData.workspace_id && workItemFormStore.selectedItemType && workspacePermissions.canCreate(workItemFormStore.formData.workspace_id)}
+            <FragmentSlot point="item.create.panel" context={{workspaceId:workItemFormStore.formData.workspace_id, itemTypeId:workItemFormStore.formData.item_type_id}} />
+          {/if}
         {:else if typeAllowed && selectedType === 'milestone'}
           <MilestoneForm
             bind:this={milestoneFormRef}

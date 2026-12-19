@@ -1,4 +1,5 @@
 <script>
+  import { widgetCards } from '../services/fragments.js';
   import BarChart3 from '@lucide/svelte/icons/bar-chart-3';
   import Package from '@lucide/svelte/icons/package';
   import { widgetCategories, getWidgetsByCategory } from '../services/widgetRegistry.js';
@@ -6,7 +7,7 @@
   import { t } from '../stores/i18n.svelte.js';
   import WidgetCustomizationSidebar from '../layout/WidgetCustomizationSidebar.svelte';
 
-  let { isOpen = $bindable(false), activeCategory = $bindable('built-in') } = $props();
+  let { workspaceId, isOpen = $bindable(false), activeCategory = $bindable('built-in') } = $props();
 
   const categories = $derived([
     {
@@ -36,7 +37,7 @@
   bind:isOpen
   bind:activeCategory
   {categories}
-  widgets={widgets}
+  widgets={activeCategory===widgetCategories.ADDITIONAL ? [...widgets,...widgetCards('workspace.overview.widget',{workspaceId})] : widgets}
   iconMap={workspaceIconMap}
   fallbackIcon={BarChart3}
   cardAttributes={{ 'data-widget-card': '' }}

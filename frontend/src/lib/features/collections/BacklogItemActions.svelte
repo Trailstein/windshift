@@ -1,4 +1,5 @@
 <script>
+  import { fragmentMenu, itemContext } from '../../services/fragments.js';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import ArrowUpToLine from '@lucide/svelte/icons/arrow-up-to-line';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
@@ -8,6 +9,8 @@
 
   let {
     item,
+    sectionId,
+    canEdit,
     iterations = [],
     disabled = false,
     onMoveToBoundary,
@@ -59,7 +62,7 @@
       );
     }
 
-    return actions;
+    return [...actions, ...fragmentMenu('backlog.row.actions', { ...itemContext(item, canEdit), sectionId })];
   });
 </script>
 

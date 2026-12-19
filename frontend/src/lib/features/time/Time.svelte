@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../../services/fragments.js';
   import { onMount } from 'svelte';
   import User from '@tabler/icons-svelte-runes/icons/user';
   import Briefcase from '@tabler/icons-svelte-runes/icons/briefcase';
@@ -47,6 +49,8 @@
   const canManageCustomers = $derived($permissionStore.userPermissionKeys?.has('customers.manage') || $isSystemAdmin);
   const canManageProjects = $derived($permissionStore.userPermissionKeys?.has('project.manage') || $isSystemAdmin);
 
+  const pluginTabs = $derived(fragmentTabs('time.tab'));
+  const activePlugin = $derived(pluginTabs.find(candidate => candidate.id===activeTab)?.entry);
   const tabs = $derived.by(() => {
     const allTabs = [
       { id: 'time-entry', label: t('time.entry.title'), icon: Clock, route: '/time' },
@@ -56,14 +60,16 @@
       { id: 'reports', label: t('time.reports.title'), icon: BarChart3, route: '/time/worklogs', permission: canManageProjects }
     ];
 
-    return allTabs.filter(tab => !tab.permission || tab.permission);
+    return [...allTabs.filter(tab => !tab.permission || tab.permission),...pluginTabs.map(tab => ({
+      ...tab,icon:tab.icon || Bookmark,route:`/time?extension=${encodeURIComponent(tab.id)}`
+    }))];
   });
 
   // Update active tab based on current route
   $effect(() => {
     const path = $currentRoute.path;
     if (path === '/time') {
-      activeTab = 'time-entry';
+      activeTab = pluginTabs.find(candidate => candidate.id===$currentRoute.query?.extension)?.id ?? 'time-entry';
     } else if (path === '/time/timesheet') {
       activeTab = 'timesheet';
     } else if (path === '/time/organizations') {
@@ -163,7 +169,9 @@
 
   <!-- Main Content -->
   <div class="flex-1 min-h-0 overflow-y-auto">
-    {#if !TAB_LOADERS[activeTab]}
+    {#if activePlugin}
+      <FragmentFrame entry={activePlugin} />
+    {:else if !TAB_LOADERS[activeTab]}
       <!-- Unknown/legacy tab (e.g. /time/categories): render nothing. -->
     {:else if tabComponents[activeTab]}
       {@const TabComponent = tabComponents[activeTab]}

@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { objectDisplayName } from '../../utils/systemLabels.js';
   import Button from '../../components/Button.svelte';
@@ -63,6 +64,14 @@
       >
         {t('collections.bulkSelected', { count: selection.selectedCount })}
       </span>
+      {#if selection.selectedItems?.length === selection.selectedCount}
+        <FragmentSlot point="item.bulk.actions" context={{
+          items: selection.selectedItems.map(item => ({
+            itemId: item.id, workspaceId: item.workspace_id, itemTypeId: item.item_type_id
+          })),
+          canEdit: selection.selectedItemsEditable
+        }} />
+      {/if}
     {:else}
       <span
         class="mr-1 text-sm text-ds-text-subtle"

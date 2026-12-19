@@ -5,16 +5,12 @@
   import Input from '../components/Input.svelte';
   import LazyRootView from '../components/LazyRootView.svelte';
   import { t } from '../stores/i18n.svelte.js';
-  import { loadExtensions, getExtensionsForPoint } from '../stores/extensions.svelte.js';
-  import IframePluginLoader from '../services/IframePluginLoader.svelte';
-  import { resolvePluginIcon } from '../utils/pluginIcons.js';
-  import PluginModalContainer from '../layout/PluginModalContainer.svelte';
+  import { extensions, ensureExtensionsLoaded, getExtensionsForPoint } from '../stores/extensions.svelte.js';
+  import FragmentFrame from '../components/FragmentFrame.svelte';
   import LinkComponent from '../components/Link.svelte';
   import SidebarHeader from '../layout/SidebarHeader.svelte';
   import ScrollableSidebar from '../layout/ScrollableSidebar.svelte';
-  import IconFileText from '@tabler/icons-svelte-runes/icons/file-text';
   import IconMenu2 from '@tabler/icons-svelte-runes/icons/menu-2';
-  import IconPuzzle from '@tabler/icons-svelte-runes/icons/puzzle';
   import IconSearch from '@tabler/icons-svelte-runes/icons/search';
   import IconX from '@tabler/icons-svelte-runes/icons/x';
   import { useEventListener } from 'runed';
@@ -49,8 +45,7 @@
     return $currentRoute.params?.tab || $currentRoute.query?.tab || 'custom-fields';
   });
 
-  // Component-local extensions state — ensures $derived.by tracks changes on reload
-  let loadedExtensions = $state({});
+  const loadedExtensions = $derived($isSystemAdmin ? extensions.value : {});
 
   // Search functionality
   let searchQuery = $state('');
@@ -62,51 +57,7 @@
   let navButtons = $state([]);
   let focusedIndex = $state(-1);
 
-  // Admin navigation groups live in admin/adminNavigation.js
-  const adminGroups = $derived(resolveAdminGroups(t));
-
-  // Merge plugin extensions into admin groups
-  const adminGroupsWithPlugins = $derived.by(() => {
-    const groups = adminGroups.map(g => ({ ...g, items: [...g.items] }));
-    const adminTabExtensions = getExtensionsForPoint(loadedExtensions, 'admin.tab');
-
-    // Group extensions by their group property
-    const extensionsByGroup = {};
-    adminTabExtensions.forEach(ext => {
-      if (!ext?.id || typeof ext.label !== 'string' || !ext.label) return;
-      const groupName = ext.group || 'Plugins';
-      if (!extensionsByGroup[groupName]) {
-        extensionsByGroup[groupName] = [];
-      }
-      extensionsByGroup[groupName].push({
-        id: ext.id,
-        label: ext.label,
-        icon: resolvePluginIcon(ext.icon, IconFileText),
-        description: typeof ext.description === 'string' ? ext.description : '',
-        isPlugin: true,
-        pluginData: ext
-      });
-    });
-
-    // Add or merge extension groups
-    Object.entries(extensionsByGroup).forEach(([groupName, items]) => {
-      const existingGroup = groups.find(g => g.label === groupName);
-      if (existingGroup) {
-        // Merge into existing group
-        existingGroup.items = [...existingGroup.items, ...items];
-      } else {
-        // Create new group for plugins
-        groups.push({
-          id: groupName.toLowerCase().replace(/\s+/g, '-'),
-          label: groupName,
-          icon: IconPuzzle,
-          items
-        });
-      }
-    });
-
-    return groups;
-  });
+  const adminGroupsWithPlugins = $derived(resolveAdminGroups(t, getExtensionsForPoint(loadedExtensions, 'admin.tab')));
 
   // Create flat list of all items for search
   const allAdminItems = $derived(adminGroupsWithPlugins.flatMap(group => group.items));
@@ -253,8 +204,7 @@
   }
 
   onMount(async () => {
-    // Load plugin extensions into component-local state for proper reactivity
-    loadedExtensions = (await loadExtensions()) || {};
+    if ($isSystemAdmin) await ensureExtensionsLoaded();
 
     if (!$currentRoute.params?.tab && !$currentRoute.query?.tab && !isNestedRoute && !$currentRoute.path.startsWith('/admin/channels')) {
       navigate('/admin/custom-fields');
@@ -479,11 +429,9 @@
       </header>
     {/if}
     {#if activePluginItem}
-      {@const pluginName = activePluginItem.pluginData?.pluginName || 'unknown'}
-      {@const iframeSrc = `/api/plugins/${pluginName}/assets/${activePluginItem.pluginData?.component || 'index.html'}`}
       <div bind:this={adminContentEl} class="admin-content px-16 py-12 pb-0 flex-1 min-w-0 overflow-y-auto">
         <div class="plugin-component-container">
-          <IframePluginLoader pluginName={activePluginItem.label} src={iframeSrc} />
+          <FragmentFrame entry={activePluginItem.pluginData} />
         </div>
       </div>
     {:else if adminComponentLoader}
@@ -500,8 +448,6 @@
   </div>
 </div>
 
-<!-- Plugin Modal Container - renders modals requested by iframe plugins -->
-<PluginModalContainer />
 
 <style>
   .admin-clear-btn {

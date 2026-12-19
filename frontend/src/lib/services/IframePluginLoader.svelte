@@ -7,8 +7,11 @@
 	import ModalHeader from '../dialogs/ModalHeader.svelte';
 	import { getUser } from '../api/users.js';
 	import { themeStore } from '../stores/theme.svelte.js';
+  import { t } from '../stores/i18n.svelte.js';
 
-	let { pluginName = '', src = '' } = $props();
+	let { pluginName = '', src = '', fragment = null } = $props();
+  let failed = $state(false);
+  const portal = $derived(fragment?.point.startsWith('portal.'));
 
 	let iframe = $state(null);
 	let bridge = $state(null);
@@ -43,20 +46,25 @@
 	onMount(() => {
 		if (!iframe) return;
 
-		// Create bridge for this iframe
+    const timeout = setTimeout(() => {
+      if (!isReady) failed = true;
+    }, 15000);
 		bridge = createPluginBridge(iframe, {
 			pluginName,
+      portal,
 			onReady: () => {
 				isReady = true;
+        if (fragment) bridge.sendToPlugin({type:'host:fragmentInit', ...JSON.parse(JSON.stringify(fragment))});
 			},
 			onResize: (height) => {
-				const newHeight = Math.max(height, 400);
+				const newHeight = Math.min(1200,Math.max(height, fragment ? 80 : 400));
 				if (Math.abs(newHeight - iframeHeight) > 2) {
 					iframeHeight = newHeight;
 				}
 			},
 			onShowUserPicker: handleUserPickerOpen
 		});
+    return () => clearTimeout(timeout);
 	});
 
 	// Watch for theme changes and notify plugin
@@ -75,20 +83,26 @@
 </script>
 
 <div class="iframe-plugin-container">
-	{#if !isReady}
+  {#if failed}
+    <p role="alert">{pluginName}: {t('common.error')}</p>
+	{:else if !isReady}
 		<div class="loading-state">
 			<Spinner class="mx-auto mb-4" />
 			<p style="color: var(--ds-text-subtle);">Loading {pluginName}...</p>
 		</div>
 	{/if}
 
+  {#if !failed}
 	<iframe
+    data-testid={fragment ? 'plugin-fragment-frame' : undefined}
+    sandbox={portal ? 'allow-scripts' : undefined}
 		bind:this={iframe}
 		{src}
 		title={`${pluginName} plugin`}
 		style="height: {iframeHeight}px; opacity: {isReady ? 1 : 0};"
 		class="plugin-iframe"
 	></iframe>
+  {/if}
 </div>
 
 <!-- User Picker Modal -->

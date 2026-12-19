@@ -352,6 +352,9 @@ func (m *Manager) LoadPlugin(pluginPath string) error {
 	if err := normalizeEditorExtensions(plugin.Extensions); err != nil {
 		return fmt.Errorf("invalid plugin extensions: %w", err)
 	}
+	if err := normalizeFragments(plugin.Extensions, plugin.Assets); err != nil {
+		return fmt.Errorf("invalid plugin extensions: %w", err)
+	}
 
 	// Route auth defaults to session and is validated here so a malformed or
 	// ambiguous manifest fails the load before the plugin is registered.
@@ -1145,6 +1148,9 @@ func (m *Manager) GetExtensions() map[string][]Extension {
 		}
 	}
 
+	for _, entries := range extensionsByPoint {
+		sortFragments(entries)
+	}
 	return extensionsByPoint
 }
 

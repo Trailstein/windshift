@@ -1,4 +1,5 @@
 <script>
+  import { itemContext } from '../../services/fragments.js';
   import Link2 from '@lucide/svelte/icons/link-2';
   import Plus from '@lucide/svelte/icons/plus';
   import Paperclip from '@lucide/svelte/icons/paperclip';
@@ -20,6 +21,7 @@
   let {
     item,
     editingDescription = $bindable(false),
+    personal = false,
     editDescription = $bindable(''),
     saving = false,
     availableSubIssueTypes = [],
@@ -312,6 +314,7 @@
   <!-- Attachments & Diagrams list -->
   <div class="mt-4">
     <AttachmentDiagramList
+      fragmentContext={personal ? null : itemContext(item, canEdit)}
       canDelete={canEdit}
       {attachments}
       {diagrams}

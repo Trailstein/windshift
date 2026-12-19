@@ -1,4 +1,5 @@
 import { filterDelegatedAdminItems } from '../../navigation/delegatedAdminNavigation.js';
+import { fragmentLinks } from '../../navigation/fragmentNavigation.js';
 import { BUCKET } from '../buckets.js';
 import { createCommand } from '../types.js';
 
@@ -15,10 +16,13 @@ const DESCRIPTION_KEYS = {
  */
 export function delegatedAdminProvider(ctx) {
   const { t, permissions } = ctx;
-  return filterDelegatedAdminItems(permissions).map((item) =>
+  return [
+    ...filterDelegatedAdminItems(permissions),
+    ...fragmentLinks('manage.navigation', {}, permissions),
+  ].map((item) =>
     createCommand({
       id: `manage-${item.id}`,
-      label: t(item.labelKey),
+      label: item.label ?? t(item.labelKey),
       description: DESCRIPTION_KEYS[item.id] ? t(DESCRIPTION_KEYS[item.id]) : '',
       bucket: BUCKET.ADMIN,
       keywords: ['manage', 'admin', item.id],

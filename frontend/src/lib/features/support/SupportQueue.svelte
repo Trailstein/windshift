@@ -1,4 +1,5 @@
 <script>
+  import { appendFragmentMenu } from '../../services/fragments.js';
   import { onDestroy, onMount } from 'svelte';
   import { t } from '../../stores/i18n.svelte.js';
   import { collections } from '../../api/collections.js';
@@ -739,7 +740,7 @@
                 triggerLabel={t('supportQueue.queueActions')}
                 triggerTooltip={t('supportQueue.queueActions')}
                 triggerTestid={`support-queue-menu-${queueRef(entry)}`}
-                items={queueMenuItems(entry)}
+                items={appendFragmentMenu(queueMenuItems(entry),'workspace.queue.actions',{workspaceId,queue:activeRef,canEdit:canManage})}
               />
             {/if}
           </div>

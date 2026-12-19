@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"windshift/internal/licensing"
@@ -19,6 +20,10 @@ import (
 
 // PluginHandler handles plugin-related HTTP requests
 type PluginHandler struct {
+	hasPermission   func(int, string) (bool, error)
+	assets          assetSetCapability
+	channels        channelManagementCapability
+	boards          boardManagementCapability
 	manager         *plugins.Manager
 	registry        *repository.PluginRegistryRepository
 	auditor         *logger.Auditor
@@ -31,6 +36,10 @@ type PluginHandler struct {
 	requireAuth  func(http.Handler) http.Handler
 	requireAdmin func(http.Handler) http.Handler
 	publicLimit  func(http.Handler) http.Handler
+}
+
+func (h *PluginHandler) SetExtensionAccess(check func(int, string) (bool, error), assets assetSetCapability, channels channelManagementCapability, boards boardManagementCapability) {
+	h.hasPermission, h.assets, h.channels, h.boards = check, assets, channels, boards
 }
 
 // NewPluginHandler creates a new plugin handler
@@ -270,7 +279,16 @@ func (h *PluginHandler) GetExtensions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	extensions := h.manager.GetExtensions()
+	user := utils.GetCurrentUser(r)
+	has := func(key string) bool {
+		if user == nil || h.hasPermission == nil {
+			return false
+		}
+		ok, err := h.hasPermission(user.ID, key)
+		return err == nil && ok
+	}
+	admin := has("system.admin")
+	extensions := h.manager.VisibleExtensions(false, admin)
 	// Editor surfaces only need the editor providers; ?point= keeps the
 	// response to the requested point so unrelated plugin metadata is not
 	// shipped to them.
@@ -281,7 +299,35 @@ func (h *PluginHandler) GetExtensions(w http.ResponseWriter, r *http.Request) {
 		}
 		extensions = filtered
 	}
+	if !admin && (len(extensions["manage.navigation"])+len(extensions["asset.set.settings.tab"])+len(extensions["channel.settings.tab"]) > 0) {
+		allowed := map[string]bool{}
+		if user != nil && h.assets != nil && h.channels != nil && h.boards != nil {
+			sets, setErr := h.assets.ManagesAssetSets(user.ID)
+			channels, channelErr := h.channels.ManagesChannels(r.Context(), user.ID)
+			boards, boardErr := h.boards.OwnsBoardCollections(r.Context(), user.ID)
+			allowed["canManageAssets"] = (setErr == nil && sets) || has("asset.manage")
+			allowed["canManageChannels"] = (channelErr == nil && channels) || (boardErr == nil && boards) || has("public_board.manage")
+		}
+		filterManagementExtensions(extensions, allowed)
+	}
 	_ = json.NewEncoder(w).Encode(extensions)
+}
+
+func filterManagementExtensions(points map[string][]plugins.Extension, allowed map[string]bool) {
+	if !allowed["canManageAssets"] {
+		delete(points, "asset.set.settings.tab")
+	}
+	if !allowed["canManageChannels"] {
+		delete(points, "channel.settings.tab")
+	}
+	items := slices.DeleteFunc(points["manage.navigation"], func(e plugins.Extension) bool {
+		return !allowed[e.Capability]
+	})
+	if len(items) == 0 {
+		delete(points, "manage.navigation")
+	} else {
+		points["manage.navigation"] = items
+	}
 }
 
 // GetAsset serves a static asset from a plugin, enforcing the auth policy the

@@ -1,3 +1,4 @@
+import { fragmentLinks } from '../../navigation/fragmentNavigation.js';
 import {
   testNavigationItems,
   visibleWorkspaceSettingsItems,
@@ -25,6 +26,22 @@ export function workspaceNavigationProvider(ctx) {
 
   const name = workspace?.name || t('common.workspace');
   const out = [];
+  const addLinks = (point, scope) => {
+    for (const link of fragmentLinks(point, scope)) {
+      out.push(
+        createCommand({
+          id: `nav-${link.id}`,
+          label: link.label,
+          url: link.href,
+          bucket: BUCKET.WORKSPACE_NAVIGATION,
+        })
+      );
+    }
+  };
+  if (!workspace?.is_personal && workspacePermissions.canView?.(workspaceId)) {
+    addLinks('workspace.navigation', { workspaceId });
+    if (collectionId) addLinks('collection.view', { workspaceId, collectionId });
+  }
 
   out.push(
     createCommand({
@@ -88,6 +105,7 @@ export function workspaceNavigationProvider(ctx) {
     viewSettingsStore.testsVisible(workspaceId, collectionId, modules) &&
     workspacePermissions.canViewTests(workspaceId)
   ) {
+    if (!workspace?.is_personal) addLinks('testing.navigation', { workspaceId });
     for (const view of testNavigationItems) {
       const slug = view.id === 'test-cases' ? 'tests' : `tests/${view.id.replace(/^test-/, '')}`;
       const label = t(view.labelKey);
@@ -107,6 +125,7 @@ export function workspaceNavigationProvider(ctx) {
   // Workspace settings modules. The settings area itself needs workspace.admin;
   // permissioned modules are filtered exactly like the settings sidebar.
   if (!collectionId && workspacePermissions.canAdminWorkspace(workspaceId)) {
+    if (!workspace?.is_personal) addLinks('workspace.settings.tab', { workspaceId });
     const settings = visibleWorkspaceSettingsItems(workspaceId, (wsId, permission) =>
       workspacePermissions.hasPermission(wsId, permission)
     );

@@ -402,6 +402,9 @@ export function useItemBulkSelection({
     get selectedCount() {
       return selectedCount;
     },
+    get selectedItems() {
+      return selectedItems;
+    },
     get selectedItemsEditable() {
       return selectedItemsEditable;
     },

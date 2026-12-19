@@ -1,4 +1,6 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
+  import { itemContext } from '../../services/fragments.js';
   import TitleField from './TitleField.svelte';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
@@ -46,6 +48,7 @@
         {item.title}
       </h1>
     {/if}
+    <FragmentSlot point="item.detail.toolbar" context={itemContext(item, canEdit)} />
   </div>
 </div>
 

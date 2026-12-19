@@ -102,7 +102,7 @@ It ships as a single Go binary with the Svelte frontend built in, SQLite by defa
 
 - GitHub, GitLab, Gitea, and Forgejo source control with pull request linking.
 - Jira importer, email and webhook notifications, SMTP/IMAP, LDAP, and OIDC single sign-on.
-- MCP server with OAuth, REST API v2, and a WASM plugin runtime.
+- MCP server with OAuth, REST API v2, and a WASM plugin runtime with [web fragments](plugin-src/README.md).
 
 **Internationalization**
 

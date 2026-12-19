@@ -1,4 +1,6 @@
 <script>
+  import FragmentFrame from '../../components/FragmentFrame.svelte';
+  import { fragmentTabs } from '../../services/fragments.js';
   let tabPanelElement = $state(null);
   import IconExternalLink from '@tabler/icons-svelte-runes/icons/external-link';
   import { t } from '../../stores/i18n.svelte.js';
@@ -19,13 +21,15 @@
     after = undefined,
   } = $props();
 
+  const pluginTabs = $derived(channel?.id ? fragmentTabs('channel.settings.tab',{channelId:channel.id}) : []);
+  const activePlugin = $derived(pluginTabs.find(candidate => candidate.id===displayedTab)?.entry);
   let stripTabs = $derived(
     tabs.map((tab) => ({
       id: tab.id,
       label: tab.label(),
       icon: tab.icon,
       testid: `channel-tab-${tab.id}`,
-    })),
+    })).concat(pluginTabs),
   );
   const displayedTab = $derived(
     stripTabs.some((tab) => tab.id === activeTab) ? activeTab : stripTabs[0]?.id ?? ''
@@ -71,7 +75,11 @@
     </div>
 
     <div class="flex-1 overflow-y-auto" bind:this={tabPanelElement}>
-      {@render children?.(displayedTab)}
+      {#if activePlugin}
+        <FragmentFrame entry={activePlugin} context={{channelId:channel.id}} />
+      {:else}
+        {@render children?.(displayedTab)}
+      {/if}
     </div>
   </div>
 

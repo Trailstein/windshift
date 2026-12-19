@@ -1,6 +1,7 @@
 // Keep every dynamic import literal in one registry so Vite preserves the
 // existing route-level chunks while MainApp remains a small composition root.
 export const MAIN_APP_COMPONENT_LOADERS = {
+  'global-extension': () => import('./FragmentPage.svelte'),
   workspaces: () => import('../workspaces/Workspaces.svelte'),
   'workspace-settings': () => import('../workspaces/WorkspaceSettings.svelte'),
   'collections-list': () => import('../features/collections/CollectionsList.svelte'),
@@ -114,6 +115,17 @@ const workspaceProps = (currentRoute) => ({ workspaceId: currentRoute.params.id 
 
 /** @type {Record<string, MainAppRouteConfig>} */
 export const MAIN_APP_ROUTE_CONFIG = {
+  'global-extension': route('Loading extension...', 'Failed to load extension', {
+    wrapper: 'surface-padded',
+    matchViews: [
+      'workspace-extension',
+      'workspace-settings-extension',
+      'workspace-testing-extension',
+      'workspace-collection-extension',
+      'collection-extension',
+    ],
+    getProps: (route) => ({ route }),
+  }),
   workspaces: route('Loading Workspaces...', 'Failed to load Workspaces', {
     getProps: () => ({ showAdminHeader: false }),
   }),

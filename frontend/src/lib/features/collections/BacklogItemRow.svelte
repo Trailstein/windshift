@@ -90,7 +90,7 @@
     {#snippet trailing()}
       {#if trailingExtra}{@render trailingExtra()}{/if}
       {#if canEdit}
-        <BacklogItemActions {item} iterations={assignableIterations}
+        <BacklogItemActions {item} {sectionId} {canEdit} iterations={assignableIterations}
           disabled={pendingActionItemIds.has(item.id)}
           onMoveToBoundary={onMoveItemToBoundary} onAssignIteration={onAssignItemToIteration} />
       {/if}

@@ -1,4 +1,5 @@
 <script>
+  import { fragmentMenu } from '../services/fragments.js';
   import { authStore } from '../stores/auth.svelte.js';
   import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { attachmentStatus } from '../stores/attachmentStatus.svelte.js';
@@ -242,6 +243,7 @@
       title: t('components.userAvatar.desktopSite'),
       onClick: switchToDesktop
     }, { type: 'divider' }] : []),
+    ...fragmentMenu('global.user.menu'),
     {
       id: 'logout',
       testid: 'user-avatar-sign-out',

@@ -1,4 +1,6 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
+  import { appendFragmentMenu } from '../../services/fragments.js';
   import { onMount } from 'svelte';
   import IconCalendar from '@tabler/icons-svelte-runes/icons/calendar';
   import IconTarget from '@tabler/icons-svelte-runes/icons/target';
@@ -83,6 +85,12 @@
       if (!wsId) return false;
       return workspacePermissions.canEdit(wsId);
     }
+  });
+
+  const fragmentContext = $derived({
+    iterationId,
+    workspaceId: detail.entity?.is_global ? null : detail.entity?.workspace_id ?? workspaceId,
+    canEdit: canManage,
   });
 
   onMount(() => {
@@ -231,7 +239,7 @@
   backLabel={t('iterations.backToIterations')}
   onBack={goBack}
   dropdownIcon={IconDots}
-  dropdownItems={buildDropdownItems()}
+  dropdownItems={appendFragmentMenu(buildDropdownItems(), 'iteration.detail.actions', fragmentContext)}
   onRetry={() => detail.loadProgress()}
   summary={{
     ariaLabel: 'Iteration progress',
@@ -303,6 +311,7 @@
   {/snippet}
 
   {#snippet afterSummary()}
+    <FragmentSlot point="iteration.detail.content" context={fragmentContext} />
     <IterationBurndown data={burndownData} />
   {/snippet}
 </PlanningEntityDetail>

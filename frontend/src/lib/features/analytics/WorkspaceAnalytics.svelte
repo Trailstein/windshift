@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { onMount } from 'svelte';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import CircleCheck from '@lucide/svelte/icons/circle-check';
@@ -743,6 +744,7 @@
       </div>
     {/if}
 
+    <FragmentSlot point="workspace.analytics.panel" context={{workspaceId,startDate,endDate}} />
     <section class="mb-8" aria-label={t('analytics.health.title')}>
       <SectionHeader title={t('analytics.health.title')} subtitle={t('analytics.health.description')}>
         {#snippet actions()}

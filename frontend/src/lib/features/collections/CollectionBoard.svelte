@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { useEventListener } from 'runed';
   import { t } from '../../stores/i18n.svelte.js';
@@ -1866,6 +1867,7 @@
         >
           {#snippet actions()}
             <div class="flex flex-wrap items-center justify-end gap-3">
+              <FragmentSlot point="board.actions" context={{workspaceId,collectionId}} />
               <!-- The filter bar is only useful with an option to pick or an
                    active filter to clear; a lone "All Items" tab would be a
                    no-op. -->
@@ -2210,6 +2212,7 @@
                               {@const moveMenuItems = getMoveMenuItems(item)}
                               {@const canDragCard = workspacePermissions.canEdit(item.workspace_id)}
                               <BoardItemCard
+                                boardContext={{collectionId,boardWorkspaceId:workspaceId}}
                                 {item}
                                 {workspace}
                                 {itemTypes}

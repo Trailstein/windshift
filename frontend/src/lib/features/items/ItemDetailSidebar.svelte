@@ -1,4 +1,7 @@
 <script>
+  import FragmentSlot from '../../components/FragmentSlot.svelte';
+  import { appendFragmentMenu, itemContext } from '../../services/fragments.js';
+  let sidebarFragments = $state(null);
   import { untrack } from 'svelte';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -693,7 +696,7 @@
           triggerTooltip={t('common.actions')}
           triggerClass="flex items-center justify-center p-1.5 rounded-md transition-colors"
           triggerStyle="color: var(--ds-text-subtle);"
-          items={dropdownItems}
+          items={appendFragmentMenu(dropdownItems, 'item.detail.actions', itemContext(item, canEdit), key => sidebarFragments?.reveal(key))}
           align="right"
         />
       </div>
@@ -1410,12 +1413,15 @@
     {/if}
 
     <!-- Personal Tasks (only show for non-personal workspaces) -->
-    {#if workspace && !workspace.is_personal}
+    {#if item?.id && workspace && !workspace.is_personal}
       <PersonalTasksPanel
         itemId={item?.id}
         workspaceId={item?.workspace_id}
         {hasPersonalTasks}
       />
+      {#key item.id}
+        <FragmentSlot bind:this={sidebarFragments} point="item.detail.sidebar" context={itemContext(item, canEdit)} />
+      {/key}
     {/if}
   </div>
 </div>

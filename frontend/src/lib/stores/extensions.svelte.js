@@ -3,10 +3,10 @@
 
 export const EDITOR_MARKDOWN_POINT = 'editor.markdown';
 
-let extensionsData = $state({});
+let extensionsData = $state.raw({});
 // Cache flag kept apart from the registry size: a successful empty registry is
 // still a cache hit, so reactive re-runs and remounts do not refetch forever.
-let loaded = false;
+let loaded = $state(false);
 // Single in-flight load shared by every consumer. The editor host mounts many
 // times per page (item description, comment composers, page editors), so it
 // cannot fetch per mount.
@@ -16,6 +16,9 @@ let loadPromise = null;
 let generation = 0;
 
 export const extensions = {
+  get loaded() {
+    return loaded;
+  },
   get value() {
     return extensionsData;
   },
@@ -74,6 +77,7 @@ export async function ensureExtensionsLoaded({ force = false } = {}) {
  * reload, delete); editor mounts between changes keep sharing one request.
  */
 export function invalidateExtensions() {
+  extensionsData = {};
   loaded = false;
   loadPromise = null;
   generation += 1;
@@ -94,7 +98,18 @@ export async function loadExtensions() {
  * @returns {Array} Array of extensions for the given point
  */
 export function getExtensionsForPoint(data, point) {
-  return data?.[point] || [];
+  const list = data?.[point] ?? [];
+  if (point !== 'admin.tab' && point !== 'admin.sso.tab') return list;
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const { id } of list) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  return list.filter(
+    ({ id, label }) =>
+      id && label && !duplicates.has(id) && !(point === 'admin.sso.tab' && id === 'oidc')
+  );
 }
 
 /**

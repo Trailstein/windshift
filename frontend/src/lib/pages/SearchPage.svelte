@@ -1,4 +1,5 @@
 <script>
+  import FragmentSlot from '../components/FragmentSlot.svelte';
   import { onMount } from 'svelte';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import Search from '@lucide/svelte/icons/search';
@@ -151,7 +152,11 @@
 
 <div data-testid="global-search-page" class="min-h-screen" style="background-color: var(--ds-surface);">
   <div class="p-6">
-    <PageHeader icon={Search} title={t('search.title')} subtitle={t('search.subtitle')} />
+    <PageHeader icon={Search} title={t('search.title')} subtitle={t('search.subtitle')}>
+      {#snippet actions()}
+        <FragmentSlot point="search.results.actions" context={{searchQuery,qlQuery}} />
+      {/snippet}
+    </PageHeader>
 
     <div class="mb-6 p-4 rounded-lg border" style="background-color: var(--ds-surface-raised); border-color: var(--ds-border);">
       <QlQueryBar
