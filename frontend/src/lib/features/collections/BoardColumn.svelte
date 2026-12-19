@@ -67,6 +67,7 @@
           <button
             type="button"
             onclick={oncollapse}
+            data-testid="board-column-collapse"
             class="rounded p-1 text-[var(--ds-text-subtle)] transition-colors hover:text-[var(--ds-text)]"
             title={t('collections.collapseColumn')}
             aria-label={t('collections.collapseColumn')}

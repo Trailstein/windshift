@@ -2050,6 +2050,7 @@
         >
           {#each boardSwimlanes as lane (lane.id)}
             {@const laneExpanded = isSwimlaneExpanded(lane.id)}
+            {@const headerOffset = boardGroupingActive ? swimlaneHeaderHeights[lane.id] ?? 0 : 0}
             {@const canAdd = creationContext(lane) !== null}
             <section
               class={boardGroupingActive ? 'rounded-lg border overflow-clip' : ''}
@@ -2147,8 +2148,8 @@
                       <button
                         use:registerBoardColumn={column.status_ids[0]}
                         type="button"
-                        class="relative rounded border shadow-sm flex flex-col items-center justify-between gap-2 pt-5 pb-3 px-1 text-center cursor-pointer transition-colors"
-                        style="{styles.columnStyle(12)} border-top: 4px solid {column.color};"
+                        class="relative rounded border shadow-sm flex flex-col text-center cursor-pointer transition-colors"
+                        style={styles.columnStyle(12)}
                         data-testid="board-column"
                         id={`board-column-status-${column.status_ids[0]}`}
                         data-status-column
@@ -2162,18 +2163,24 @@
                         onclick={() => toggleColumnCollapse(column.id)}
                       >
                         <span class="sr-only" data-testid={`board-column-status-${column.status_ids[0]}`} aria-hidden="true"></span>
-                        <ChevronRight class="w-4 h-4 flex-shrink-0" style={styles.glassTextStyle} />
-                        <span class="board-column-collapsed-name font-medium text-sm break-words" style={styles.glassTextStyle}>
-                          {objectDisplayName(column, 'status')}
-                        </span>
-                        <span class="text-xs px-1.5 py-0.5 rounded-full flex-shrink-0" style="background: var(--ds-background-neutral); color: var(--ds-text-subtle);">
-                          {columnTotal}
+                        <span
+                          class="sticky z-10 flex flex-col items-center gap-2 border-t-4 pt-5 pb-3 px-1"
+                          style:top="{headerOffset}px"
+                          style:border-top-color={column.color}
+                        >
+                          <ChevronRight data-testid="board-column-expand" class="w-4 h-4 flex-shrink-0" style={styles.glassTextStyle} />
+                          <span class="board-column-collapsed-name font-medium text-sm break-words" style={styles.glassTextStyle}>
+                            {objectDisplayName(column, 'status')}
+                          </span>
+                          <span class="text-xs px-1.5 py-0.5 rounded-full flex-shrink-0" style="background: var(--ds-background-neutral); color: var(--ds-text-subtle);">
+                            {columnTotal}
+                          </span>
                         </span>
                       </button>
                     {:else}
                     <BoardColumn
                       {column}
-                      headerOffset={boardGroupingActive ? swimlaneHeaderHeights[lane.id] : 0}
+                      {headerOffset}
                       itemCount={columnTotal}
                       wipCount={columnModel.wipCount}
                       visibleItemCount={columnItems.length}
