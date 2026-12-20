@@ -23,7 +23,7 @@
   import MilkdownEditor from '../editors/LazyMilkdownEditor.svelte';
   import ChipPicker from '../pickers/ChipPicker.svelte';
   import DatePicker from '../pickers/DatePicker.svelte';
-  import CustomFieldRenderer from '../features/items/CustomFieldRenderer.svelte';
+  import WorkItemCustomField from './WorkItemCustomField.svelte';
   import { screenFieldHint } from '../utils/screenFields.js';
   import PriorityPicker from '../pickers/PriorityPicker.svelte';
   import MilestoneCombobox from '../pickers/MilestoneCombobox.svelte';
@@ -47,9 +47,6 @@
   // Use the store
   let store = $derived(formStore);
   const workspaceChoices = $derived(workspaceOptions ?? $workspacesStore.regularWorkspaces);
-
-  // Track priority object for display (not persisted)
-  let selectedPriorityObj = $state(null);
 
   // Derived state for UI
   // Additional fields toggle
@@ -101,67 +98,12 @@
   // calendar-aware date field. Native locales open the OS picker on mount so
   // setting a date stays a one-click interaction.
 
-  // Reactive effects for data loading based on form state
-
-  // Load workspace details when workspace changes
-  $effect(() => {
-    if (store.selectedWorkspace) {
-      store.loadWorkspaceDetails(store.selectedWorkspace.id);
-    }
-  });
-
-  // Load config set when workspace_id changes
-  $effect(() => {
-    if (store.formData.workspace_id && store.configSetLoadedForWorkspace !== store.formData.workspace_id) {
-      store.loadConfigSetForWorkspace(store.formData.workspace_id);
-    }
-  });
-
-  // Load screen fields when workspace and item type are ready. The custom
-  // field definitions load with them.
-  $effect(() => {
-    if (
-      store.formData.workspace_id &&
-      store.formData.item_type_id &&
-      store.configSetLoadedForWorkspace === store.formData.workspace_id
-    ) {
-      const key = `${store.formData.workspace_id}-${store.formData.item_type_id}`;
-      if (store.screenFieldsLoadedForKey !== key) {
-        store.loadScreenFieldsForItemType(store.formData.workspace_id, store.formData.item_type_id);
-      }
-    }
-  });
-
   // Apply stored workspace when workspaces are available, restricted to
   // workspaces where item.create is held (the create endpoint denies the
   // rest with 404).
   $effect(() => {
     if (!store.formData.workspace_id && store.storedWorkspaceId && workspaceChoices.length > 0) {
       store.applyStoredWorkspace(workspaceChoices.filter((workspace) => workspacePermissions.canCreate(workspace.id)));
-    }
-  });
-
-  // Apply stored item type when available types are loaded
-  $effect(() => {
-    store.applyStoredItemType();
-  });
-
-  // Apply config set default item type
-  $effect(() => {
-    store.applyConfigSetDefault();
-  });
-
-  // Persist workspace selection
-  $effect(() => {
-    if (store.selectedWorkspace?.id) {
-      // Persistence is handled in setWorkspace method
-    }
-  });
-
-  // Persist item type selection
-  $effect(() => {
-    if (store.formData.item_type_id && store.formData.item_type_id !== store.lastPersistedItemTypeId) {
-      store.setItemType(store.formData.item_type_id);
     }
   });
 
@@ -173,20 +115,13 @@
     }
   });
 
-  // Sync selectedWorkspace when formData.workspace_id changes externally
-  $effect(() => {
-    if (store.formData.workspace_id && workspaceChoices.length > 0) {
-      const workspace = workspaceChoices.find(w => w.id === store.formData.workspace_id);
-      if (workspace && (!store.selectedWorkspace || store.selectedWorkspace.id !== workspace.id)) {
-        store.selectedWorkspace = workspace;
-      }
-    }
-  });
 </script>
 
 <div class="space-y-3">
   <!-- Validation Errors -->
-  {#if store.validationErrors.length > 0}
+  {#if store.itemTypeError}
+    <AlertBox variant="error">{store.itemTypeError}</AlertBox>
+  {:else if store.validationErrors.length > 0}
     <AlertBox variant="error">
       <p class="mb-1">{t('createModal.fillRequiredFields')}</p>
       <ul class="list-disc list-inside">
@@ -245,16 +180,7 @@
         {field.name}
         {#if screenField?.is_required}<span class="text-ds-text-danger">*</span>{/if}
       </Label>
-      <CustomFieldRenderer
-        {field}
-        hint={screenField?.hint}
-        bind:value={store.customFieldValues[field.id]}
-        readonly={false}
-        onChange={(val) => store.customFieldValues[field.id] = val}
-        onDeferredImageUpload={(image) => store.addPendingCustomFieldImage(field.id, image)}
-        isDarkMode={false}
-        workspaceId={store.formData.workspace_id}
-      />
+      <WorkItemCustomField {store} {field} />
     </div>
   {/each}
 
@@ -262,10 +188,6 @@
   <div class="flex flex-wrap items-center gap-2 pt-2 border-t" style="border-color: var(--ds-border);">
     <!-- Item Type Chip -->
     {#if store.availableItemTypes.length && (!workspaceOptions || store.formData.workspace_id)}
-      <!-- Keep the picker inert until the workspace's config set resolves:
-           applying its item-type restrictions late re-renders the option list
-           (and can switch the selection), which hijacks an in-flight click
-           onto the wrong option. -->
       <ChipPicker
         value={store.formData.item_type_id}
         items={store.availableItemTypes}
@@ -274,7 +196,6 @@
         icon={Layers}
         placeholder={t('createModal.type')}
         testId="create-item-type-chip"
-        disabled={!!store.formData.workspace_id && store.configSetLoadedForWorkspace !== store.formData.workspace_id}
         onSelect={(itemType) => store.setItemType(itemType.id)}
       >
         {#snippet triggerSnippet({ item })}
@@ -318,12 +239,9 @@
       {#if store.selectedWorkspace}
         <PriorityPicker
           workspaceId={store.selectedWorkspace.id}
-          items={store.configSetPriorities}
+          items={store.priorityOptions ?? []}
           selectedPriorityId={store.formData.priority_id}
-          onChange={(priorityId, priority) => {
-            store.formData.priority_id = priorityId;
-            selectedPriorityObj = priority;
-          }}
+          onChange={(priorityId) => store.formData.priority_id = priorityId}
           showUnassigned={true}
           unassignedLabel={t('createModal.noPriority')}
         >
@@ -336,7 +254,7 @@
               style="color: {store.formData.priority_id ? 'var(--ds-text)' : 'var(--ds-text-subtle)'};"
             >
               <Flag size={14} style="color: var(--ds-text-subtle); flex-shrink: 0;" />
-              <span class="truncate max-w-[120px]">{objectDisplayName(selectedPriorityObj, 'priority') || t('createModal.priority')}</span>
+              <span class="truncate max-w-[120px]">{objectDisplayName(store.selectedPriority, 'priority') || t('createModal.priority')}</span>
               <ChevronDown size={12} style="color: var(--ds-text-subtle); flex-shrink: 0;" />
             </div>
           {/snippet}
@@ -357,6 +275,8 @@
     {#if store.isFieldConfigured('assignee') && !store.isFieldRequired('assignee') && store.selectedWorkspace}
       <UserPicker
         bind:value={store.formData.assignee_id}
+        users={store.users}
+        loading={!store.usersLoaded}
         showUnassigned={true}
         unassignedLabel={t('createModal.unassigned')}
         workspaceId={store.formData.workspace_id}
@@ -371,7 +291,7 @@
             style="color: {store.formData.assignee_id ? 'var(--ds-text)' : 'var(--ds-text-subtle)'};"
           >
             <User size={14} style="color: var(--ds-text-subtle); flex-shrink: 0;" />
-            <span class="truncate max-w-[120px]">{store.selectedAssignee?.name || store.selectedAssignee?.email || t('createModal.assignee')}</span>
+            <span class="truncate max-w-[120px]">{store.assigneeLabel(store.selectedAssignee) || t('createModal.assignee')}</span>
             <ChevronDown size={12} style="color: var(--ds-text-subtle); flex-shrink: 0;" />
           </div>
         {/snippet}
@@ -380,7 +300,7 @@
 
     <!-- Team Chip -->
     {#if store.isFieldConfigured('team') && !store.isFieldRequired('team')}
-      <TeamPicker bind:value={store.formData.team_id} placeholder={t('createModal.team')}>
+      <TeamPicker bind:value={store.formData.team_id} teams={store.teams} loading={!store.teamsLoaded} placeholder={t('createModal.team')}>
         {#snippet children()}
           <!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_element_to_interactive_role -->
           <div
@@ -636,6 +556,8 @@
               id="create-label-picker-input"
               testidPrefix="create-label-picker"
               workspaceId={store.formData.workspace_id}
+              labels={store.labelOptions ?? []}
+              loading={!store.labelOptions}
               bind:value={store.formData.label_names}
               placeholder={t('items.selectOrCreateLabels') || 'Select or create labels...'}
               onSelect={(result) => {
@@ -649,18 +571,7 @@
       {#each store.nonRequiredCustomFields as field}
         <div class="space-y-1">
           <Label color="default">{field.name}</Label>
-          <CustomFieldRenderer
-            {field}
-            hint={screenFieldHint(store.screenFields, { customFieldId: field.id })}
-            bind:value={store.customFieldValues[field.id]}
-            readonly={false}
-            onChange={(val) => store.customFieldValues[field.id] = val}
-            onDeferredImageUpload={(image) => store.addPendingCustomFieldImage(field.id, image)}
-            milestones={store.milestones}
-            iterations={store.iterations}
-            isDarkMode={false}
-            workspaceId={store.formData.workspace_id}
-          />
+          <WorkItemCustomField {store} {field} />
         </div>
       {/each}
     </div>
@@ -678,7 +589,7 @@
             {#if store.selectedWorkspace}
               <PriorityPicker
                 workspaceId={store.selectedWorkspace.id}
-                items={store.configSetPriorities}
+                items={store.priorityOptions ?? []}
                 selectedPriorityId={store.formData.priority_id}
                 onChange={(priorityId) => store.formData.priority_id = priorityId}
                 placeholder={t('createModal.noPriority')}
@@ -748,6 +659,8 @@
             {#if store.selectedWorkspace}
               <UserPicker
                 bind:value={store.formData.assignee_id}
+                users={store.users}
+                loading={!store.usersLoaded}
                 placeholder={t('createModal.unassigned')}
                 workspaceId={store.formData.workspace_id}
               />
@@ -763,7 +676,7 @@
             <Label color="default" required>
               {t('createModal.team')}
             </Label>
-            <TeamPicker bind:value={store.formData.team_id} placeholder={t('items.noTeam')} />
+            <TeamPicker bind:value={store.formData.team_id} teams={store.teams} loading={!store.teamsLoaded} placeholder={t('items.noTeam')} />
             </FormField>
           </div>
         {:else if field.field_identifier === 'iteration'}
@@ -801,6 +714,8 @@
               id="create-label-picker-input"
               testidPrefix="create-label-picker"
               workspaceId={store.formData.workspace_id}
+              labels={store.labelOptions ?? []}
+              loading={!store.labelOptions}
               bind:value={store.formData.label_names}
               placeholder={t('items.selectOrCreateLabels') || 'Select or create labels...'}
               onSelect={(result) => {
@@ -849,18 +764,7 @@
           <Label color="default">
             {field.name} <span style="color: var(--ds-text-danger, #ef4444);">*</span>
           </Label>
-          <CustomFieldRenderer
-            {field}
-            hint={screenFieldHint(store.screenFields, { customFieldId: field.id })}
-            bind:value={store.customFieldValues[field.id]}
-            readonly={false}
-            onChange={(val) => store.customFieldValues[field.id] = val}
-            onDeferredImageUpload={(image) => store.addPendingCustomFieldImage(field.id, image)}
-            milestones={store.milestones}
-            iterations={store.iterations}
-            isDarkMode={false}
-            workspaceId={store.formData.workspace_id}
-          />
+          <WorkItemCustomField {store} {field} />
         </div>
       {/each}
     </div>

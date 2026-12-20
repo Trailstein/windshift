@@ -89,7 +89,9 @@
   });
 
   $effect(() => {
-    onSearchChange?.(searchTerm);
+    if (!$open) return;
+    const cleanup = onSearchChange?.(searchTerm);
+    if (typeof cleanup === 'function') return cleanup;
   });
 
   // Focus input when popover opens, reset state

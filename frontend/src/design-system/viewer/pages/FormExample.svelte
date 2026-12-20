@@ -235,7 +235,7 @@
     },
     selectedWorkspace: workspace,
     availableItemTypes: itemTypes,
-    currentConfigSet: { priorities_detailed: priorities },
+    priorityOptions: priorities,
     users: [],
     milestones: [],
     iterations: [],
@@ -260,14 +260,15 @@
     lastPersistedItemTypeId: 1,
     parentItem: null,
     nonRequiredCustomFields: [],
+    mainColumnCustomFields: [],
     nonRequiredFullSystemFields: [],
     requiredCustomFields: [],
     requiredSystemFields: [],
     get selectedItemType() {
       return itemTypes.find((type) => type.id === workItemData.item_type_id) || null;
     },
-    get configSetPriorities() {
-      return priorities;
+    get selectedPriority() {
+      return priorities.find((priority) => priority.id === workItemData.priority_id);
     },
     get templateLocked() {
       return false;
@@ -300,11 +301,6 @@
       this.templateApplyNonce += 1;
     },
     applyStoredWorkspace() {},
-    applyStoredItemType() {},
-    applyConfigSetDefault() {},
-    loadWorkspaceDetails() {},
-    loadConfigSetForWorkspace() {},
-    loadScreenFieldsForItemType() {},
     addPendingDescriptionImage() {},
   };
 

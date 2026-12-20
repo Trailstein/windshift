@@ -7,18 +7,14 @@
   import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { shouldNavigateAfterCreate } from '../stores/navigationConfig.svelte.js';
   import { workItemFormStore } from '../stores/workItemFormStore.svelte.js';
-  import { workspaceDataStore } from '../stores/workspaceDataStore.svelte.js';
   import { permissionStore, isSystemAdmin } from '../stores/permissions.svelte.js';
   import { workspacePermissions } from '../stores/workspacePermissions.svelte.js';
   import { packs as packsApi } from '../api/packs.js';
   import { workspaces } from '../api/workspaces.js';
-  import { attachments, search } from '../api/misc.js';
-  import { items } from '../api/items.js';
-  import ItemTypeIcon from '../components/ItemTypeIcon.svelte';
-  import ItemKey from '../components/ItemKey.svelte';
+  import { createWorkItem } from '../forms/createWorkItem.js';
+  import WorkItemParentPicker from '../forms/WorkItemParentPicker.svelte';
   import StatusPill from '../components/StatusPill.svelte';
   import Columns3 from '@lucide/svelte/icons/columns-3';
-  import { childItemTypesForParent, canHaveChildren } from '../utils/hierarchy.js';
   import { collections } from '../api/collections.js';
   import X from '@lucide/svelte/icons/x';
   import Target from '@lucide/svelte/icons/target';
@@ -37,7 +33,6 @@
   import { getShortcut, matchesShortcut, getDisplayString } from '../utils/keyboardShortcuts.js';
   import { errorToast, surfaceError } from '../stores/toasts.svelte.js';
   import { showCreatedItemToast } from '../utils/createdItemToast.js';
-  import { runWithConcurrency } from '../utils/concurrency.js';
 
   // Import form components
   import WorkItemForm from '../forms/WorkItemForm.svelte';
@@ -177,10 +172,6 @@
   let selectedType = $state(lockedType || resolveAllowedType(initialType, typeOptions));
   const typeAllowed = $derived(typeOptions.some(option => option.value === selectedType));
 
-  // Set once item creation commits so a failed post-create step can be retried
-  // without creating a duplicate.
-  let recoverableItemId = $state(null);
-
   // Form references
   let milestoneFormRef = $state(null);
   let collectionFormRef = $state(null);
@@ -221,117 +212,6 @@
   let collectionCategoryId = $state(null);
   let submitting = $state(false);
 
-  // Parent chosen from the header picker (as opposed to a pre-set parent context).
-  const NO_PARENT = '__none__';
-  let parentPickedHere = $state(false);
-  let parentSearchResults = $state([]);
-  let parentSearchTimer;
-  let parentSearchController;
-  let pickedParent = $state(null);
-  // Workspace-bound item types for the candidate filter: only parents whose
-  // children this workspace's configuration set actually binds are offered.
-  let parentCandidateTypes = $state([]);
-  const parentCandidateTypesByWorkspace = new Map();
-  let parentItems = $derived([
-    { id: NO_PARENT, title: t('createModal.noParentOption') },
-    ...(pickedParent && !parentSearchResults.some((r) => r.id === pickedParent.id) ? [pickedParent] : []),
-    ...parentSearchResults
-  ]);
-
-  // A candidate's own type is read from the global catalog so its hierarchy
-  // level is known even when the workspace does not bind it; its child
-  // candidates always come from the workspace-bound set.
-  function parentTypeOf(item, catalog = workItemFormStore.itemTypes) {
-    return catalog.find((ty) => ty.id === item.item_type_id);
-  }
-
-  async function loadParentCandidateTypes(workspaceId) {
-    const id = Number(workspaceId);
-    if (!Number.isInteger(id) || id <= 0) {
-      parentCandidateTypes = [];
-      return;
-    }
-    if (parentCandidateTypesByWorkspace.has(id)) {
-      parentCandidateTypes = parentCandidateTypesByWorkspace.get(id);
-      return;
-    }
-    try {
-      const snapshot = await workspaceDataStore.getReferenceSnapshot(id);
-      const types = snapshot?.item_types ?? [];
-      parentCandidateTypesByWorkspace.set(id, types);
-      if (Number(workItemFormStore.formData.workspace_id) === id) parentCandidateTypes = types;
-    } catch (error) {
-      // Keep the picker usable when the workspace reference read fails.
-      surfaceError(error, { silent: true, context: 'loadParentCandidateTypes' });
-      if (Number(workItemFormStore.formData.workspace_id) === id) {
-        parentCandidateTypes = workItemFormStore.itemTypes;
-      }
-    }
-  }
-
-  // Re-resolve the bound types whenever the target workspace changes.
-  $effect(() => {
-    const workspaceId = workItemFormStore.formData.workspace_id;
-    if (!workspaceId) {
-      parentCandidateTypes = [];
-      return;
-    }
-    // The loader reads the shared store's state; keep that out of this effect's
-    // dependencies so only the target workspace re-triggers a load.
-    untrack(() => void loadParentCandidateTypes(workspaceId));
-  });
-
-  function resetParentSearch() {
-    clearTimeout(parentSearchTimer);
-    parentSearchController?.abort();
-    parentSearchResults = [];
-  }
-
-  function onParentSearchChange(query) {
-    resetParentSearch();
-    const workspaceId = workItemFormStore.formData.workspace_id;
-    // Read both synchronously so the picker re-queries once the bound types and
-    // the global catalog finish loading.
-    const types = parentCandidateTypes;
-    const catalog = workItemFormStore.itemTypes;
-    if (!workspaceId || !types.length || !catalog.length) return;
-    // Short or empty input browses the workspace's open items instead of searching.
-    const browsing = query.trim().length < 2;
-    const params = browsing ? { ql: 'statusCompleted = false', limit: 50 } : { query, limit: 20 };
-    parentSearchTimer = setTimeout(async () => {
-      const controller = new AbortController();
-      parentSearchController = controller;
-      try {
-        const results = await search.items({ ...params, workspaceIds: [workspaceId], signal: controller.signal });
-        if (controller.signal.aborted) return;
-        parentSearchResults = (results || [])
-          .filter((r) => canHaveChildren(types, parentTypeOf(r, catalog)))
-          .slice(0, browsing ? 50 : 10);
-      } catch (error) {
-        if (!controller.signal.aborted) errorToast(error?.message || String(error));
-      }
-    }, 300);
-  }
-
-  function selectParent(item) {
-    if (item.id === NO_PARENT) {
-      clearPickedParent();
-      return;
-    }
-    pickedParent = item;
-    parentPickedHere = true;
-    workItemFormStore.setParentItem(
-      { id: item.id, title: item.title },
-      childItemTypesForParent(parentCandidateTypes, parentTypeOf(item))
-    );
-  }
-
-  function clearPickedParent() {
-    pickedParent = null;
-    parentPickedHere = false;
-    workItemFormStore.setParentItem(null, null);
-  }
-
   // Derived state for display
   let currentTypeName = $derived(typeLabels[selectedType] || 'Item');
   let currentFormData = $derived.by(() => {
@@ -350,7 +230,7 @@
     switch (selectedType) {
       case 'work-item':
         if (boardContext && (!boardType || !placement || !workflow)) return false;
-        return workItemFormStore.formData.name.trim() !== '' && workItemFormStore.formData.workspace_id;
+        return workItemFormStore.canSubmit;
       case 'milestone':
         return milestoneFormData.name.trim() !== '' && milestoneFormData.target_date;
       case 'workspace':
@@ -369,10 +249,6 @@
   function close() {
     isOpen = false;
     selectedType = lockedType || resolveAllowedType(initialType, typeOptions);
-    recoverableItemId = null;
-    parentPickedHere = false;
-    pickedParent = null;
-    resetParentSearch();
 
     // Reset work item form store
     workItemFormStore.resetForm();
@@ -445,128 +321,26 @@
     }
   }
 
-  async function uploadPendingDescriptionImages(itemId, description) {
-    const pending = workItemFormStore.pendingDescriptionImages;
-    if (pending.length === 0) {
-      return description;
-    }
-
-    let updatedDescription = description || '';
-    const toUpload = pending.filter((image) => updatedDescription.includes(image.url));
-    const results = await runWithConcurrency(toUpload, async (image) => {
-      const attachment = await attachments.uploadToItem(itemId, image.file);
-      const attachmentId = attachment?.id;
-      if (!attachmentId) {
-        throw new Error('Image upload failed');
-      }
-      return { image, attachment };
-    });
-
-    for (const result of results) {
-      if (!result.ok) throw result.error;
-      const value = result.value;
-      if (!value) throw new Error('Image upload failed');
-      const { image, attachment } = value;
-      const downloadUrl = attachments.getContentUrl(attachment.id);
-      updatedDescription = updatedDescription.split(image.url).join(downloadUrl);
-    }
-
-    return updatedDescription;
-  }
-
-  // Deferred images pasted into rich-text custom fields carry a temporary blob
-  // URL in the field's markdown. After the item exists, upload each image and
-  // rewrite the blob URL to the stored attachment URL, returning the updated
-  // markdown per field so the caller can persist custom_field_values.
-  async function uploadPendingCustomFieldImages(itemId) {
-    const pendingByField = workItemFormStore.pendingCustomFieldImages;
-    const updates = {};
-    for (const [fieldId, images] of Object.entries(pendingByField)) {
-      if (!images || images.length === 0) continue;
-      let value = workItemFormStore.customFieldValues[fieldId] || '';
-      const toUpload = images.filter((image) => value.includes(image.url));
-      if (toUpload.length === 0) continue;
-      const results = await runWithConcurrency(toUpload, async (image) => {
-        const attachment = await attachments.uploadToItem(itemId, image.file);
-        const attachmentId = attachment?.id;
-        if (!attachmentId) {
-          throw new Error('Image upload failed');
-        }
-        return { image, attachment };
-      });
-      for (const result of results) {
-        if (!result.ok) throw result.error;
-        const { image, attachment } = result.value;
-        const downloadUrl = attachments.getContentUrl(attachment.id);
-        value = value.split(image.url).join(downloadUrl);
-      }
-      updates[fieldId] = value;
-    }
-    return updates;
-  }
-
   async function handleSubmit() {
     if (submitting || !isFormValid) return;
     submitting = true;
     try {
       if (selectedType === 'work-item') {
-        // Validate using store
-        if (!workItemFormStore.validate()) {
-          return;
-        }
-
-        const formData = workItemFormStore.getFormData();
-        if (boardContext) formData.status_id = placement.statusId;
-
-        if (!formData.workspace_id) {
-          errorToast('Please select a workspace');
-          return;
-        }
-
-        // Creation may have committed on an earlier attempt whose post-create
-        // work failed. Reuse that item instead of posting a duplicate.
-        const reusingItem = recoverableItemId != null;
-        let result = reusingItem ? { id: recoverableItemId } : await items.create(formData);
-        recoverableItemId = result.id;
-
-        const originalDescription = formData.description || '';
-        const updatedDescription = await uploadPendingDescriptionImages(result.id, originalDescription);
-        // Always reconcile the description when retrying a committed item: the
-        // first attempt stored the pre-upload text and may hold a temporary URL.
-        if (updatedDescription !== originalDescription || reusingItem) {
-          result = await items.update(result.id, { description: updatedDescription });
-          formData.description = updatedDescription;
-        }
-
-        const customFieldImageUpdates = await uploadPendingCustomFieldImages(result.id);
-        if (Object.keys(customFieldImageUpdates).length > 0) {
-          result = await items.update(result.id, { custom_field_values: customFieldImageUpdates });
-          // Commit the rewritten (blob URL -> attachment URL) values only after
-          // persistence succeeds. A failed update leaves the blob URLs in the
-          // store so a retry (recoverableItemId) re-uploads and reconciles
-          // instead of submitting while the server keeps the temporary URL.
-          for (const [fieldId, value] of Object.entries(customFieldImageUpdates)) {
-            workItemFormStore.customFieldValues[fieldId] = value;
-          }
-        }
-
-        window.dispatchEvent(new CustomEvent('refresh-work-items', {
-          detail: {
-            item: result, itemId: result.id, parentId: formData.parent_id ?? null,
-            ...(boardContext && { boardCreate: true }),
-          }
-        }));
+        const result = await createWorkItem(workItemFormStore, {
+          boardCreate: !!boardContext,
+          statusId: placement?.statusId,
+        });
+        if (!result) return;
         oncreated?.(result);
 
         // When creating a child issue, stay on the parent so the user can see the new
         // child appear in the children list rather than being navigated away.
-        const shouldNavigate = !boardContext && !formData.parent_id && shouldNavigateAfterCreate($currentRoute.view);
+        const shouldNavigate = !boardContext && !result.parent_id && !workItemFormStore.parentItem && shouldNavigateAfterCreate($currentRoute.view);
         if (shouldNavigate) {
-          navigate(`/workspaces/${formData.workspace_id}/items/${result.id}`);
+          navigate(`/workspaces/${result.workspace_id}/items/${result.id}`);
         } else if (!boardContext) {
           showCreatedItemToast(result);
         }
-        recoverableItemId = null;
         close();
       } else if (selectedType === 'milestone') {
         await milestonesStore.add({
@@ -628,7 +402,7 @@
     } catch (error) {
       console.error('Failed to create item:', error);
       const errorMsg = error.message || String(error);
-      if (recoverableItemId != null && selectedType === 'work-item') {
+      if (workItemFormStore.recoverableItemId != null && selectedType === 'work-item') {
         errorToast(t('createModal.createdPartialError', { error: errorMsg }));
       } else if (errorMsg.includes('UNIQUE constraint failed: workspaces.key')) {
         errorToast('A workspace with this key already exists. Please choose a different key.');
@@ -804,7 +578,7 @@
     <CreateFormFrame dataTestid="create-modal" maxWidth="max-w-xl">
       {#snippet header()}
         <!-- Type Selector FIRST (independent of workspace) -->
-        {#if (!workItemFormStore.parentItem || parentPickedHere) && !lockedType}
+        {#if !workItemFormStore.parentLocked && !lockedType}
           <ChipPicker
             value={selectedType}
             items={typeOptions}
@@ -824,7 +598,7 @@
         {/if}
 
         <!-- Workspace Selector (only for work-items) -->
-        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere)}
+        {#if typeAllowed && selectedType === 'work-item' && !workItemFormStore.parentLocked}
           <WorkspacePicker
             items={workspaceOptions}
             disabled={workspaceOptions?.length === 0}
@@ -840,7 +614,6 @@
             optionTestid={() => 'create-workspace-chip-option'}
             onSelect={(workspace) => {
               if (workspace) {
-                if (parentPickedHere && workspace.id !== workItemFormStore.formData.workspace_id) clearPickedParent();
                 workItemFormStore.setWorkspace(workspace);
               }
             }}
@@ -881,30 +654,8 @@
           <ChevronRight size={14} style="color: var(--ds-text-subtle);" />
         {/if}
 
-        {#if typeAllowed && selectedType === 'work-item' && (!workItemFormStore.parentItem || parentPickedHere) && (!lockedType || boardContext)}
-          <ChipPicker
-            value={pickedParent?.id ?? null}
-            items={parentItems}
-            getValue={(p) => p.id}
-            getLabel={(p) => p.id === NO_PARENT ? '' : p.title}
-            placeholder={`${t('createModal.new')} ${currentTypeName}`}
-            searchable={true}
-            dropdownWidth="28rem"
-            testId="create-parent-chip"
-            onSearchChange={onParentSearchChange}
-            onSelect={selectParent}
-          >
-            {#snippet itemSnippet({ item })}
-              {#if item.id === NO_PARENT}
-                <span>{item.title}</span>
-              {:else}
-                {@const itemType = workItemFormStore.itemTypes.find((ty) => ty.id === item.item_type_id)}
-                {#if itemType}<ItemTypeIcon {itemType} />{/if}
-                <ItemKey {item} workspace={{ key: item.workspace_key }} clickable={false} />
-                <span class="text-sm truncate" title={item.title}>{item.title}</span>
-              {/if}
-            {/snippet}
-          </ChipPicker>
+        {#if typeAllowed && selectedType === 'work-item' && !workItemFormStore.parentLocked && (!lockedType || boardContext)}
+          <WorkItemParentPicker store={workItemFormStore} placeholder={`${t('createModal.new')} ${currentTypeName}`} />
         {:else}
           <span data-testid="create-modal-heading" style="color: var(--ds-text);">
             {#if workItemFormStore.parentItem}

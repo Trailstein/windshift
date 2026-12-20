@@ -1,17 +1,12 @@
 // Centralized reactive state for the work-item create form.
 
-import {
-  customFields,
-  hierarchyLevels,
-  itemTemplates,
-  itemTypes,
-  screens,
-} from '../api/configuration.js';
+import { customFields, itemTemplates, itemTypes, screens } from '../api/configuration.js';
+import { labels } from '../api/misc.js';
 import { iterations, milestones } from '../api/planning.js';
 import { FOREGROUND_READ } from '../api/readScheduler.js';
 import { teams } from '../api/teams.js';
 import { time } from '../api/time.js';
-import { getAssignableUsers, getUsers } from '../api/users.js';
+import { getAssignableUsers } from '../api/users.js';
 import { workspaces } from '../api/workspaces.js';
 import {
   defaultCustomFieldValue,
@@ -21,7 +16,7 @@ import {
 import { dateInputToISOString } from '../utils/dateFormatter.js';
 import { isGenericSubtaskType, sortItemTypesByHierarchy } from '../utils/hierarchy.js';
 import {
-  ALWAYS_VISIBLE_SYSTEM_FIELDS,
+  isAlwaysVisibleSystemField,
   isCreateSystemFieldAutoManaged,
   isCreateSystemFieldRenderable,
   isMainColumnScreenField,
@@ -30,7 +25,8 @@ import {
 } from '../utils/screenFields.js';
 import { isUntouchedTemplateText } from '../utils/templateText.js';
 import { parseDuration } from '../utils/timeUtils.js';
-import { getSystemFieldName } from './fieldConfig.js';
+import { getSystemFieldI18nKey } from './fieldConfig.js';
+import { t } from './i18n.svelte.js';
 import { workspaceDataStore } from './workspaceDataStore.svelte.js';
 
 const STORAGE_KEYS = {
@@ -38,15 +34,11 @@ const STORAGE_KEYS = {
   itemType: 'vertex_create_modal_item_type',
 };
 
-// System fields managed or rendered outside generated form sections.
-const FIXED_SYSTEM_FIELDS = ALWAYS_VISIBLE_SYSTEM_FIELDS;
-
 /**
  * Default work-item form values. Single source of truth for both initial
  * state and form resets so the create modal starts and restarts the same way.
- * @param {{ itemTypeId?: number|null }} [opts]
  */
-function defaultFormData({ itemTypeId = null } = {}) {
+function defaultFormData() {
   return {
     name: '',
     description: '',
@@ -63,16 +55,17 @@ function defaultFormData({ itemTypeId = null } = {}) {
     label_names: [],
     story_points: '',
     estimate: '',
-    item_type_id: itemTypeId,
+    item_type_id: null,
   };
 }
 
-class WorkItemFormStore {
+export class WorkItemFormStore {
   // === Form Data ===
   formData = $state(defaultFormData());
   customFieldValues = $state({});
   selectedLabels = $state([]);
   validationErrors = $state([]);
+  recoverableItemId = $state(null);
   pendingDescriptionImages = $state([]);
   // Images pasted into rich-text custom fields before the item exists, keyed by
   // custom field id. Uploaded and reconciled after creation (mirrors the
@@ -82,12 +75,15 @@ class WorkItemFormStore {
   // === Selection Context ===
   selectedWorkspace = $state(null);
   parentItem = $state(null);
+  parentLocked = $state(false);
   restrictedItemTypes = $state(null);
   #itemTypeFilter = null;
 
   // === Data Loading State ===
   users = $state([]);
   usersLoaded = $state(false);
+  labelOptions = $state(null);
+  priorityOptions = $state(null);
 
   teams = $state([]);
   teamsLoaded = $state(false);
@@ -109,7 +105,6 @@ class WorkItemFormStore {
   timeProjectsLoadedForKey = $state(null);
 
   itemTypes = $state([]);
-  hierarchyLevels = $state([]);
   availableItemTypes = $state([]);
   itemTypesLoaded = $state(false);
 
@@ -145,8 +140,6 @@ class WorkItemFormStore {
   storedItemTypeId = $state(null);
   lastPersistedWorkspaceId = $state(null);
   lastPersistedItemTypeId = $state(null);
-  storedItemTypeApplied = $state(false);
-  configSetDefaultApplied = $state(false);
 
   // === Initialization Flag ===
   #initialized = false;
@@ -158,6 +151,8 @@ class WorkItemFormStore {
   }
   #milestonesLoadToken = 0;
   #configLoadToken = 0;
+  #screenLoadToken = 0;
+  #templateLoadToken = 0;
   #iterationsLoadToken = 0;
   #timeProjectsLoadToken = 0;
 
@@ -168,6 +163,27 @@ class WorkItemFormStore {
    */
   get selectedItemType() {
     return this.availableItemTypes.find((t) => t.id === this.formData.item_type_id) || null;
+  }
+
+  get itemTypeError() {
+    const id = this.formData.workspace_id;
+    if (!id) return '';
+    const configFailed = this.configSetLoadedForWorkspace === id && !this.currentConfigSet;
+    const catalogFailed =
+      this.itemTypesLoaded && !this.itemTypes.length && !this.restrictedItemTypes;
+    return configFailed || catalogFailed ? t('settings.itemTypes.failedToLoad') : '';
+  }
+
+  get canSubmit() {
+    const { name, workspace_id, item_type_id } = this.formData;
+    return Boolean(
+      name.trim() &&
+        workspace_id &&
+        this.configSetLoadedForWorkspace === workspace_id &&
+        this.selectedItemType &&
+        this.screenFieldsLoadedForKey === `${workspace_id}-${item_type_id}` &&
+        !this.templatesLoading
+    );
   }
 
   /**
@@ -192,6 +208,12 @@ class WorkItemFormStore {
    */
   get selectedAssignee() {
     return this.users.find((u) => u.id === this.formData.assignee_id) || null;
+  }
+
+  assigneeLabel(user) {
+    if (!user) return '';
+    const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+    return fullName || user.name || user.email || user.username || '';
   }
 
   /**
@@ -260,27 +282,23 @@ class WorkItemFormStore {
     );
   }
 
-  /**
-   * Get optional system fields that should be rendered as full-width controls
-   * instead of compact chips.
-   */
-  get nonRequiredFullSystemFields() {
+  get configuredSystemFields() {
     return this.screenFields.filter(
-      (f) => f.field_type === 'system' && !f.is_required && f.field_identifier === 'labels'
+      (field) =>
+        field.field_type === 'system' &&
+        isCreateSystemFieldRenderable(field.field_identifier) &&
+        !isAlwaysVisibleSystemField(field.field_identifier)
     );
   }
 
-  /**
-   * Get required system fields that should be shown as full inputs.
-   */
-  get requiredSystemFields() {
-    return this.screenFields.filter(
-      (f) =>
-        f.is_required &&
-        f.field_type === 'system' &&
-        isCreateSystemFieldRenderable(f.field_identifier) &&
-        !FIXED_SYSTEM_FIELDS.includes(f.field_identifier)
+  get nonRequiredFullSystemFields() {
+    return this.configuredSystemFields.filter(
+      (field) => !field.is_required && field.field_identifier === 'labels'
     );
+  }
+
+  get requiredSystemFields() {
+    return this.configuredSystemFields.filter((field) => field.is_required);
   }
 
   /**
@@ -288,19 +306,13 @@ class WorkItemFormStore {
    */
   get requiredCustomFields() {
     return this.customFields.filter((cf) => {
-      const screenField = this.screenFields.find(
-        (f) => f.field_type === 'custom' && parseInt(f.field_identifier, 10) === cf.id
-      );
+      const screenField = this.#screenFieldFor(cf);
       return screenField?.is_required === true && !isMainColumnScreenField(screenField);
     });
   }
 
   // === Data Loading Methods ===
 
-  /**
-   * Load assignable users. When workspaceId is provided, fetches only active users
-   * via the assignable-users endpoint; otherwise falls back to the general users endpoint.
-   */
   async loadTeams() {
     const generation = this.#generation;
     if (this.teamsLoaded) return;
@@ -318,23 +330,97 @@ class WorkItemFormStore {
     }
   }
 
-  async loadUsers(workspaceId = null) {
-    const generation = this.#generation;
-    if (this.usersLoaded) return;
-    try {
-      const result = workspaceId
-        ? await getAssignableUsers(workspaceId, this.#readOptions())
-        : await getUsers(this.#readOptions());
-      if (generation !== this.#generation) return;
-      this.users = result || [];
-      this.usersLoaded = true;
-    } catch (error) {
-      if (generation !== this.#generation) return;
-      if (error?.name === 'AbortError') return;
-      console.error('Failed to load users:', error);
-      this.users = [];
-      this.usersLoaded = true;
+  #loadPickerOptions(workspaceId, token) {
+    const options = this.#readOptions();
+    const load = async (field, read, apply) => {
+      if (!this.isFieldConfigured(field)) return;
+      try {
+        const result = await read();
+        if (token === this.#screenLoadToken) apply(result ?? []);
+      } catch (error) {
+        if (token !== this.#screenLoadToken) return;
+        console.error(`Failed to load ${field}:`, error);
+        apply([]);
+      }
+    };
+    if (this.isFieldConfigured('team')) this.loadTeams();
+    if (!this.usersLoaded) {
+      load(
+        'assignee',
+        () => getAssignableUsers(workspaceId, options),
+        (users) => {
+          this.users = users;
+          this.usersLoaded = true;
+        }
+      );
     }
+    if (!this.labelOptions) {
+      load(
+        'labels',
+        () => labels.getAll(workspaceId, options),
+        (list) => {
+          this.labelOptions = list;
+        }
+      );
+    }
+    if (!this.priorityOptions) {
+      load(
+        'priority',
+        () => this.configSetPriorities ?? workspaces.getPriorities(workspaceId, options),
+        (list) => {
+          this.priorityOptions = [...list].sort((a, b) => a.sort_order - b.sort_order);
+        }
+      );
+    }
+  }
+
+  #clearPickerOptions() {
+    this.users = [];
+    this.usersLoaded = false;
+    this.labelOptions = null;
+    this.priorityOptions = null;
+    this.workspaceDetails = null;
+    this.#milestonesLoadToken++;
+    this.#iterationsLoadToken++;
+    this.#timeProjectsLoadToken++;
+    this.allMilestones = [];
+    this.milestones = [];
+    this.milestonesLoading = false;
+    this.milestonesLoaded = false;
+    this.milestonesLoadedForKey = null;
+    this.iterations = [];
+    this.iterationsLoading = false;
+    this.iterationsLoaded = false;
+    this.iterationsLoadedForKey = null;
+    this.timeProjects = [];
+    this.timeProjectsLoading = false;
+    this.timeProjectsLoaded = false;
+    this.timeProjectsLoadedForKey = null;
+  }
+
+  get selectedPriority() {
+    return this.priorityOptions?.find((priority) => priority.id === this.formData.priority_id);
+  }
+
+  #clearScreen() {
+    this.#screenLoadToken++;
+    this.screenFieldsLoadedForKey = null;
+    this.loadingScreenFields = false;
+    this.screenFields = [];
+    this.screenSystemFields = [];
+    this.customFields = [];
+  }
+
+  get workspaceItemTypes() {
+    if (!this.formData.workspace_id || !this.currentConfigSet) return [];
+    return this.#configuredTypes(this.itemTypes);
+  }
+
+  #configuredTypes(types) {
+    const configs = this.currentConfigSet?.item_type_configs;
+    if (!configs?.length) return types;
+    const allowed = new Set(configs.map((config) => config.item_type_id));
+    return types.filter((type) => allowed.has(type.id));
   }
 
   /**
@@ -486,20 +572,13 @@ class WorkItemFormStore {
     }
   }
 
-  /**
-   * Load all item types and hierarchy levels.
-   */
   async loadItemTypes(forceReload = false) {
     const generation = this.#generation;
     if (this.itemTypesLoaded && !forceReload) return;
     try {
-      const [itemTypesResult, hierarchyLevelsResult] = await Promise.all([
-        itemTypes.getAll({}, this.#readOptions()),
-        hierarchyLevels.getAll({}, this.#readOptions()),
-      ]);
+      const itemTypesResult = await itemTypes.getAll({}, this.#readOptions());
       if (generation !== this.#generation) return;
       this.itemTypes = itemTypesResult || [];
-      this.hierarchyLevels = hierarchyLevelsResult || [];
 
       this.#updateAvailableItemTypes();
       this.itemTypesLoaded = true;
@@ -507,7 +586,6 @@ class WorkItemFormStore {
       if (generation !== this.#generation) return;
       console.error('Failed to load item types:', error);
       this.itemTypes = [];
-      this.hierarchyLevels = [];
       this.availableItemTypes = [];
       this.itemTypesLoaded = true;
     }
@@ -520,10 +598,19 @@ class WorkItemFormStore {
   }
 
   #updateAvailableItemTypes() {
+    const workspaceId = this.formData.workspace_id;
+    if (
+      !this.currentConfigSet ||
+      (workspaceId && this.configSetLoadedForWorkspace !== workspaceId)
+    ) {
+      this.availableItemTypes = [];
+      this.formData.item_type_id = null;
+      return;
+    }
     let baseTypes = this.itemTypes;
 
     // Apply restricted item types if set (child item creation)
-    if (this.restrictedItemTypes?.length > 0) {
+    if (this.restrictedItemTypes != null) {
       baseTypes = this.restrictedItemTypes;
     } else if (!this.parentItem) {
       // A level -1 generic sub-task is invalid without a parent. The API also
@@ -531,23 +618,35 @@ class WorkItemFormStore {
       baseTypes = baseTypes.filter((type) => !isGenericSubtaskType(type));
     }
 
-    // Apply config set item type restrictions
-    if (this.currentConfigSet?.item_type_configs?.length > 0) {
-      const allowedItemTypeIds = this.currentConfigSet.item_type_configs.map((c) => c.item_type_id);
-      baseTypes = baseTypes.filter((t) => allowedItemTypeIds.includes(t.id));
-    }
+    baseTypes = this.#configuredTypes(baseTypes);
 
     if (this.#itemTypeFilter) {
       baseTypes = baseTypes.filter((type) => this.#itemTypeFilter(this.selectedWorkspace, type));
     }
     this.availableItemTypes = sortItemTypesByHierarchy(baseTypes);
 
-    // Auto-select first item type if current is invalid
-    if (!this.selectedItemType) this.formData.item_type_id = this.availableItemTypes[0]?.id ?? null;
+    if (!this.selectedItemType) {
+      const stored =
+        !this.parentItem && this.storedWorkspaceId === workspaceId
+          ? this.availableItemTypes.find((type) => type.id === this.storedItemTypeId)
+          : null;
+      const configured = this.availableItemTypes.find(
+        (type) => type.id === this.currentConfigSet?.default_item_type_id
+      );
+      this.formData.item_type_id = (stored ?? configured ?? this.availableItemTypes[0])?.id ?? null;
+    }
+    this.#loadTypeFields();
+  }
 
-    // Load templates for the resolved type so a mandatory template auto-applies
-    // before the create modal's editor mounts (WI-438).
+  #loadTypeFields() {
+    const { workspace_id, item_type_id } = this.formData;
+    this.validationErrors = [];
     this.loadTemplatesForCurrentType();
+    if (workspace_id && item_type_id && this.configSetLoadedForWorkspace === workspace_id) {
+      this.loadScreenFieldsForItemType(workspace_id, item_type_id);
+    } else if (workspace_id) {
+      this.#clearScreen();
+    }
   }
 
   /**
@@ -574,7 +673,7 @@ class WorkItemFormStore {
    */
   async loadConfigSetForWorkspace(workspaceId) {
     const token = ++this.#configLoadToken;
-    if (this.configSetLoadedForWorkspace === workspaceId) return;
+    if (this.configSetLoadedForWorkspace === workspaceId && this.currentConfigSet) return;
     try {
       const config = await this.#effectiveConfig(workspaceId, null);
       if (token !== this.#configLoadToken) return;
@@ -609,23 +708,25 @@ class WorkItemFormStore {
    * one pass, so the rendered fields and their required flags cannot disagree.
    */
   async loadScreenFieldsForItemType(workspaceId, itemTypeId) {
-    const generation = this.#generation;
     const key = `${workspaceId}-${itemTypeId}`;
-    if (this.loadingScreenFields || this.screenFieldsLoadedForKey === key) return;
+    if (this.screenFieldsLoadedForKey === key) return;
+    this.#clearScreen();
+    const token = this.#screenLoadToken;
     try {
       this.loadingScreenFields = true;
       const createScreenId = await this.#resolveCreateScreenId(workspaceId, itemTypeId);
-      if (generation !== this.#generation) return;
+      if (token !== this.#screenLoadToken) return;
       const [fields, definitions] = await Promise.all([
         createScreenId ? screens.getFields(createScreenId, this.#readOptions()) : [],
         customFields.getAll({}, this.#readOptions()),
       ]);
-      if (generation !== this.#generation) return;
+      if (token !== this.#screenLoadToken) return;
       this.screenFields = fields || [];
 
       this.screenSystemFields = this.screenFields
         .filter((field) => field.field_type === 'system')
         .map((field) => field.field_identifier);
+      this.#loadPickerOptions(workspaceId, token);
 
       const customFieldIds = new Set(
         this.screenFields
@@ -656,7 +757,7 @@ class WorkItemFormStore {
 
       this.screenFieldsLoadedForKey = key;
     } catch (error) {
-      if (generation !== this.#generation) return;
+      if (token !== this.#screenLoadToken) return;
       console.error('Failed to load screen fields:', error);
       this.screenSystemFields = ['priority', 'milestone'];
       this.screenFields = [];
@@ -664,7 +765,7 @@ class WorkItemFormStore {
       this.customFieldValues = {};
       this.screenFieldsLoadedForKey = key;
     } finally {
-      if (generation === this.#generation) this.loadingScreenFields = false;
+      if (token === this.#screenLoadToken) this.loadingScreenFields = false;
     }
   }
 
@@ -691,19 +792,36 @@ class WorkItemFormStore {
 
   // === Selection Methods ===
 
-  /**
-   * Set the selected workspace.
-   */
+  #clearWorkspaceSelections() {
+    this.formData.priority_id = null;
+    this.formData.assignee_id = null;
+    this.formData.team_id = null;
+    if (!this.parentLocked) {
+      this.parentItem = null;
+      this.restrictedItemTypes = null;
+    }
+    this.formData.label_names = [];
+    this.selectedLabels = [];
+    this.formData.milestone_ids = this.formData.milestone_ids.filter(
+      (id) => !this.milestones.some((milestone) => milestone.id === id && !milestone.is_global)
+    );
+    if (!this.selectedIteration?.is_global) this.formData.iteration_id = null;
+    this.formData.project_id = null;
+  }
+
   setWorkspace(workspace) {
     const nextWorkspaceID = workspace?.id || null;
-    if (this.formData.workspace_id && this.formData.workspace_id !== nextWorkspaceID) {
-      this.formData.label_names = [];
-      this.selectedLabels = [];
-      this.formData.milestone_ids = this.formData.milestone_ids.filter(
-        (id) => !this.milestones.some((milestone) => milestone.id === id && !milestone.is_global)
-      );
-      if (!this.selectedIteration?.is_global) this.formData.iteration_id = null;
-      this.formData.project_id = null;
+    if (this.formData.workspace_id !== nextWorkspaceID) {
+      if (this.formData.workspace_id) this.#clearWorkspaceSelections();
+      this.#clearPickerOptions();
+      this.#configLoadToken++;
+      this.#clearScreen();
+      this.configSetLoadedForWorkspace = null;
+      this.currentConfigSet = null;
+      this.formData.item_type_id = null;
+      this.availableItemTypes = [];
+      this.validationErrors = [];
+      this.loadTemplatesForCurrentType();
     }
     this.selectedWorkspace = workspace;
     this.formData.workspace_id = nextWorkspaceID;
@@ -712,9 +830,6 @@ class WorkItemFormStore {
       this.#persistWorkspaceSelection(workspace.id);
       this.loadWorkspaceDetails(workspace.id);
       this.loadConfigSetForWorkspace(workspace.id);
-    } else {
-      this.workspaceDetails = null;
-      this.#filterMilestones();
     }
   }
 
@@ -723,8 +838,8 @@ class WorkItemFormStore {
    */
   setItemType(itemTypeId) {
     this.formData.item_type_id = itemTypeId;
-    this.#persistItemTypeSelection(itemTypeId);
-    this.loadTemplatesForCurrentType();
+    if (!this.parentItem) this.#persistItemTypeSelection(itemTypeId);
+    this.#loadTypeFields();
   }
 
   // True when the description is empty or still holds the last applied
@@ -742,10 +857,11 @@ class WorkItemFormStore {
 
   // Load selectable and mandatory templates for the current workspace and type.
   async loadTemplatesForCurrentType() {
-    const generation = this.#generation;
     const workspaceId = this.formData.workspace_id;
     const itemTypeId = this.formData.item_type_id;
     if (!workspaceId || !itemTypeId) {
+      this.#templateLoadToken++;
+      this.templatesLoading = false;
       this.templateOptions = [];
       this.mandatoryTemplate = null;
       this.selectedTemplateId = null;
@@ -761,7 +877,10 @@ class WorkItemFormStore {
     // Never cache resolved keys: templates can change while the modal is open.
     if (this.#templatesInFlightKey === key) return;
     this.#templatesInFlightKey = key;
-
+    const token = ++this.#templateLoadToken;
+    this.templateOptions = [];
+    this.mandatoryTemplate = null;
+    this.selectedTemplateId = null;
     this.templatesLoading = true;
     try {
       const list =
@@ -772,7 +891,7 @@ class WorkItemFormStore {
         )) ?? [];
       // Guard against an out-of-order response after another type change.
       if (
-        generation !== this.#generation ||
+        token !== this.#templateLoadToken ||
         `${this.formData.workspace_id}:${this.formData.item_type_id}` !== key
       )
         return;
@@ -800,13 +919,13 @@ class WorkItemFormStore {
         }
       }
     } catch (err) {
-      if (generation !== this.#generation) return;
+      if (token !== this.#templateLoadToken) return;
       console.error('Failed to load item templates:', err);
       this.templateOptions = [];
       this.mandatoryTemplate = null;
     } finally {
-      if (generation === this.#generation) {
-        if (this.#templatesInFlightKey === key) this.#templatesInFlightKey = null;
+      if (token === this.#templateLoadToken) {
+        this.#templatesInFlightKey = null;
         this.templatesLoading = false;
       }
     }
@@ -825,8 +944,9 @@ class WorkItemFormStore {
   /**
    * Set the parent item context (for child item creation).
    */
-  setParentItem(parent, allowedItemTypes = null) {
+  setParentItem(parent, allowedItemTypes = null, { locked = true } = {}) {
     this.parentItem = parent;
+    this.parentLocked = !!parent && locked;
     this.restrictedItemTypes = allowedItemTypes;
     this.#updateAvailableItemTypes();
   }
@@ -862,6 +982,11 @@ class WorkItemFormStore {
     if (typeof window === 'undefined' || !workspaceId) return;
     if (workspaceId === this.lastPersistedWorkspaceId) return;
     try {
+      if (workspaceId !== this.storedWorkspaceId) {
+        this.storedItemTypeId = null;
+        this.lastPersistedItemTypeId = null;
+        window.localStorage.removeItem(STORAGE_KEYS.itemType);
+      }
       window.localStorage.setItem(STORAGE_KEYS.workspace, String(workspaceId));
       this.storedWorkspaceId = workspaceId;
       this.lastPersistedWorkspaceId = workspaceId;
@@ -891,51 +1016,6 @@ class WorkItemFormStore {
       if (storedWorkspace) {
         this.setWorkspace(storedWorkspace);
       }
-    }
-  }
-
-  /**
-   * Apply stored item type selection if available.
-   */
-  applyStoredItemType() {
-    // Don't apply stored item type when creating child items
-    if (
-      this.storedItemTypeId &&
-      this.availableItemTypes.length > 0 &&
-      !this.storedItemTypeApplied &&
-      !this.restrictedItemTypes
-    ) {
-      const storedItemType = this.availableItemTypes.find(
-        (type) => type.id === this.storedItemTypeId
-      );
-      if (storedItemType) {
-        this.formData.item_type_id = storedItemType.id;
-      }
-      this.storedItemTypeApplied = true;
-    }
-  }
-
-  /**
-   * Apply config set default item type if no valid stored type.
-   */
-  applyConfigSetDefault() {
-    if (
-      this.availableItemTypes.length > 0 &&
-      this.currentConfigSet?.default_item_type_id &&
-      !this.configSetDefaultApplied
-    ) {
-      const hasValidStoredType =
-        this.storedItemTypeId &&
-        this.availableItemTypes.find((type) => type.id === this.storedItemTypeId);
-      if (!hasValidStoredType) {
-        const configDefault = this.availableItemTypes.find(
-          (type) => type.id === this.currentConfigSet.default_item_type_id
-        );
-        if (configDefault) {
-          this.formData.item_type_id = configDefault.id;
-        }
-      }
-      this.configSetDefaultApplied = true;
     }
   }
 
@@ -1050,17 +1130,16 @@ class WorkItemFormStore {
             continue;
           }
           const value = this.#getSystemFieldValue(identifier);
-          const labelIdentifier = identifier === 'estimate_minutes' ? 'estimate' : identifier;
-          const label = getSystemFieldName(labelIdentifier);
           if (this.#isEmptyValue(value)) {
-            errors.push(`${label} is required`);
+            const field = t(`pickers.fields.${getSystemFieldI18nKey(identifier)}.name`);
+            errors.push(t('validation.requiredField', { field }));
           } else if (identifier === 'story_points' && this.#parsedStoryPoints() === null) {
-            errors.push(`${label} must be a valid number`);
+            errors.push(t('mobile.create.invalidStoryPoints'));
           } else if (
             (identifier === 'estimate' || identifier === 'estimate_minutes') &&
             this.#parsedEstimateMinutes() === null
           ) {
-            errors.push(`${label} must be a valid duration`);
+            errors.push(t('mobile.create.invalidEstimate'));
           }
         } else if (field.field_type === 'custom') {
           const fieldId = parseInt(field.field_identifier, 10);
@@ -1070,7 +1149,7 @@ class WorkItemFormStore {
           const fieldDef = this.customFields.find((f) => f.id === fieldId);
           if (!fieldDef || isBooleanCustomFieldType(fieldDef.field_type)) continue;
           if (this.#isEmptyValue(this.customFieldValues[fieldId])) {
-            errors.push(`${fieldDef.name} is required`);
+            errors.push(t('validation.requiredField', { field: fieldDef.name }));
           }
         }
       }
@@ -1115,9 +1194,14 @@ class WorkItemFormStore {
    */
   resetForm() {
     this.#configLoadToken++;
-    this.formData = defaultFormData({
-      itemTypeId: this.availableItemTypes.length > 0 ? this.availableItemTypes[0].id : null,
-    });
+    this.#screenLoadToken++;
+    this.#templateLoadToken++;
+    this.loadingScreenFields = false;
+    this.templatesLoading = false;
+    this.recoverableItemId = null;
+    this.formData = defaultFormData();
+    this.currentConfigSet = null;
+    this.availableItemTypes = [];
     // Keep one defined value per rendered field. Blanking the map to {} while
     // customFields still holds the old screen leaves `bind:value` undefined on
     // reopen, which makes Svelte throw props_invalid_value.
@@ -1130,15 +1214,14 @@ class WorkItemFormStore {
     this.clearPendingCustomFieldImages();
     this.selectedWorkspace = null;
     this.parentItem = null;
+    this.parentLocked = false;
     this.restrictedItemTypes = null;
-    this.workspaceDetails = null;
+    this.#clearPickerOptions();
 
     // Reset cache keys to force reload for new workspace/item type
     this.configSetLoadedForWorkspace = null;
     this.setItemTypeFilter(null);
     this.screenFieldsLoadedForKey = null;
-    this.storedItemTypeApplied = false;
-    this.configSetDefaultApplied = false;
 
     // Reset template state (WI-438) so a new modal doesn't inherit the prior
     // type's picker options / mandatory lock.
@@ -1148,8 +1231,6 @@ class WorkItemFormStore {
     this.#templatesInFlightKey = null;
     this.#appliedTemplateBody = null;
     this.#appliedTemplateMandatory = false;
-
-    // Keep loaded data (users, milestones, itemTypes, customFields, etc.)
   }
 
   /**
@@ -1159,42 +1240,13 @@ class WorkItemFormStore {
     this.#generation += 1;
     this.#controller.abort();
     this.#controller = new AbortController();
-    this.#milestonesLoadToken += 1;
-    this.#iterationsLoadToken += 1;
-    this.#timeProjectsLoadToken += 1;
     this.resetForm();
-    this.formData = defaultFormData();
     this.customFieldValues = {};
     this.teams = [];
     this.teamsLoaded = false;
-    this.templatesLoading = false;
-
-    // Reset all loaded data
-    this.users = [];
-    this.usersLoaded = false;
-    this.allMilestones = [];
-    this.milestones = [];
-    this.milestonesLoading = false;
-    this.milestonesLoaded = false;
-    this.milestonesLoadedForKey = null;
-    this.iterations = [];
-    this.iterationsLoading = false;
-    this.iterationsLoaded = false;
-    this.iterationsLoadedForKey = null;
-    this.timeProjects = [];
-    this.timeProjectsLoading = false;
-    this.timeProjectsLoaded = false;
-    this.timeProjectsLoadedForKey = null;
     this.itemTypes = [];
-    this.hierarchyLevels = [];
-    this.availableItemTypes = [];
     this.itemTypesLoaded = false;
-    this.customFields = [];
-    this.selectedLabels = [];
-    this.screenFields = [];
-    this.screenSystemFields = [];
-    this.loadingScreenFields = false;
-    this.currentConfigSet = null;
+    this.#clearScreen();
     this.#initialized = false;
   }
 
@@ -1209,12 +1261,7 @@ class WorkItemFormStore {
     if (this.#initialized) return;
 
     this.loadStoredSelections();
-    await Promise.all([
-      this.loadUsers(),
-      this.loadTeams(),
-      this.loadMilestones(),
-      this.loadItemTypes(),
-    ]);
+    await this.loadItemTypes();
     if (generation === this.#generation) this.#initialized = true;
   }
 
