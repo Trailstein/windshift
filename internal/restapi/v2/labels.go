@@ -1,7 +1,6 @@
 package v2
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 
@@ -196,7 +195,7 @@ func bulkLabelError(err error) error {
 		return nil
 	}
 	switch {
-	case errors.Is(err, repository.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+	case repository.IsNotFound(err):
 		return newError(http.StatusNotFound, "not_found", "Label was not found")
 	case errors.Is(err, services.ErrLabelNameRequired), errors.Is(err, services.ErrLabelIDRequired):
 		return newError(http.StatusBadRequest, "invalid_request", err.Error())
@@ -273,7 +272,7 @@ func labelMutationError(err error) error {
 		return nil
 	}
 	switch {
-	case errors.Is(err, repository.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+	case repository.IsNotFound(err):
 		return newError(http.StatusNotFound, "not_found", "Label was not found")
 	case errors.Is(err, repository.ErrDuplicateEntry):
 		return newError(http.StatusConflict, "conflict", "Label already exists")

@@ -34,6 +34,11 @@ var (
 	ErrChannelSlugConflict = errors.New("channel public slug is already in use")
 )
 
+// IsNotFound recognizes missing entities, including queries that return a raw row error.
+func IsNotFound(err error) bool {
+	return errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows)
+}
+
 // notFoundOrWrap maps missing rows to ErrNotFound and wraps other errors.
 // Use only when absence is an error, not a soft nil/zero result.
 func notFoundOrWrap(err error, context string) error {

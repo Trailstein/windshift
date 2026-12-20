@@ -1,7 +1,6 @@
 package v2
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -619,7 +618,7 @@ func pathID(r *http.Request, name string) (int, error) {
 }
 
 func readError(err error, message string) error {
-	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+	if repository.IsNotFound(err) {
 		return newError(http.StatusNotFound, "not_found", message)
 	}
 	var serviceErr *services.ServiceError

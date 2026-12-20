@@ -10,7 +10,6 @@ import (
 	"slices"
 
 	"windshift/internal/models"
-	"windshift/internal/repository"
 )
 
 func (h *CustomerAccessHandler) portalBoard(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
@@ -35,7 +34,7 @@ func (h *CustomerAccessHandler) portalBoard(w http.ResponseWriter, r *http.Reque
 		respondInternalError(w, r, err)
 		return nil, false
 	}
-	placement, err := repository.NewBoardPlacementRepository(h.boardViewer.db).Get(r.Context(), portal.ID, r.PathValue("placement_id"))
+	placement, err := h.placements.Get(r.Context(), portal.ID, r.PathValue("placement_id"))
 	if err != nil || !placement.Enabled {
 		respondNotFound(w, r, "board")
 		return nil, false
@@ -196,7 +195,7 @@ func (h *CustomerAccessHandler) GetPortalExperience(w http.ResponseWriter, r *ht
 		})
 	}
 	if h.boardViewer != nil && (h.publicBoards == nil || h.publicBoards.PublicBoardsEnabled()) {
-		placements, err := repository.NewBoardPlacementRepository(h.boardViewer.db).List(r.Context(), surface.ID)
+		placements, err := h.placements.List(r.Context(), surface.ID)
 		if err != nil {
 			respondInternalError(w, r, err)
 			return

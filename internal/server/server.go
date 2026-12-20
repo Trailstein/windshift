@@ -748,7 +748,8 @@ func (s *Server) initialize() error {
 		importScratch = os.TempDir()
 	}
 
-	publicBoardHandler := handlers.NewPublicBoardHandler(s.db, permService, attachmentStorage)
+	publicBoardService := services.NewPublicBoardService(s.db, permService)
+	publicBoardHandler := handlers.NewPublicBoardHandler(publicBoardService, attachmentStorage)
 	permissionHandler := handlers.NewPermissionHandlerWithCache(repository.NewPermissionRepository(s.db), permService, logger.NewAuditor(s.db))
 	apiTokenHandler := handlers.NewAPITokenHandler(
 		tokenManager,
@@ -1452,6 +1453,7 @@ func (s *Server) initialize() error {
 		)
 	}
 	customerAccessHandler := handlers.NewCustomerAccessHandler(handlers.CustomerAccessDependencies{
+		Placements:     repository.NewBoardPlacementRepository(s.db),
 		Access:         repository.NewCustomerAccessRepository(s.db),
 		Providers:      sso.NewProviderStore(s.db),
 		Customers:      repository.NewPortalCustomerRepository(s.db),
@@ -2070,7 +2072,7 @@ func (s *Server) initialize() error {
 		WithAssetPermissions(services.NewAssetPermissionService(repository.NewAssetRepository(s.db), permService)).
 		WithClock(slaClock)
 	// Board surfaces reuse the internal item reads to authorize staff viewers.
-	publicBoardHandler.SetItemAccess(itemApplication)
+	publicBoardService.SetItemAccess(itemApplication)
 	customerAccessHandler.SetItemAccess(itemApplication)
 	// Chat tools write through the same item and worklog pipelines as HTTP.
 	aiHandler.SetMutationServices(itemApplication, timeWorklogService)

@@ -1,7 +1,6 @@
 package v2
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 
@@ -179,7 +178,7 @@ func preferenceMutationError(err error) error {
 		return newError(http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, services.ErrPreferencesTooLarge):
 		return newError(http.StatusRequestEntityTooLarge, "payload_too_large", "Preferences exceed the storage limit")
-	case errors.Is(err, repository.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+	case repository.IsNotFound(err):
 		return newError(http.StatusNotFound, "not_found", "Theme was not found")
 	default:
 		return internalError(err)

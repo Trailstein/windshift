@@ -1220,16 +1220,20 @@ func sanitizeCollectionCategory(category *models.CollectionCategory) {
 	)
 }
 
-func ValidatePublicBoardCardFields(fields []models.ListColumn) error {
-	allowed := map[string]struct{}{
-		"key": {}, "title": {}, "status": {}, "priority": {}, "assignee": {},
-		"item_type": {}, "story_points": {}, "due_date": {}, "labels": {},
+func publicBoardFieldAllowed(id string) bool {
+	switch id {
+	case "key", "title", "status", "priority", "assignee", "item_type", "story_points", "due_date", "labels":
+		return true
 	}
+	return false
+}
+
+func ValidatePublicBoardCardFields(fields []models.ListColumn) error {
 	for _, field := range fields {
 		if field.FieldType != "system" {
 			return fmt.Errorf("card field %q is not approved for public boards", field.FieldIdentifier)
 		}
-		if _, ok := allowed[field.FieldIdentifier]; !ok {
+		if !publicBoardFieldAllowed(field.FieldIdentifier) {
 			return fmt.Errorf("card field %q is not supported on public boards", field.FieldIdentifier)
 		}
 	}

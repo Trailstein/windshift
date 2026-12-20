@@ -38,6 +38,7 @@ type CustomerAccessHandler struct {
 	customers      *repository.PortalCustomerRepository
 	channels       *repository.ChannelRepository
 	collections    *repository.CollectionRepository
+	placements     *repository.BoardPlacementRepository
 	permissions    *services.PermissionService
 	scope          *services.PublicBoardScopeService
 	portalSessions *auth.PortalSessionManager
@@ -87,6 +88,7 @@ type CustomerAccessDependencies struct {
 	Customers      *repository.PortalCustomerRepository
 	Channels       *repository.ChannelRepository
 	Collections    *repository.CollectionRepository
+	Placements     *repository.BoardPlacementRepository
 	Permissions    *services.PermissionService
 	Scope          *services.PublicBoardScopeService
 	PortalSessions *auth.PortalSessionManager
@@ -101,7 +103,7 @@ type CustomerAccessDependencies struct {
 }
 
 func NewCustomerAccessHandler(deps CustomerAccessDependencies) *CustomerAccessHandler {
-	return &CustomerAccessHandler{repo: deps.Access, providers: deps.Providers, customers: deps.Customers, channels: deps.Channels, collections: deps.Collections, permissions: deps.Permissions, scope: deps.Scope, portalSessions: deps.PortalSessions, portalAuth: deps.PortalAuth, passkeys: deps.Passkeys, magicLinks: deps.MagicLinks, ip: deps.IP, secure: deps.Secure, publicBoards: deps.PublicBoards, sharing: deps.Sharing, boardViewer: deps.BoardViewer}
+	return &CustomerAccessHandler{repo: deps.Access, providers: deps.Providers, customers: deps.Customers, channels: deps.Channels, collections: deps.Collections, placements: deps.Placements, permissions: deps.Permissions, scope: deps.Scope, portalSessions: deps.PortalSessions, portalAuth: deps.PortalAuth, passkeys: deps.Passkeys, magicLinks: deps.MagicLinks, ip: deps.IP, secure: deps.Secure, publicBoards: deps.PublicBoards, sharing: deps.Sharing, boardViewer: deps.BoardViewer}
 }
 
 func customerSurfacePath(surface models.CustomerSurface) string {

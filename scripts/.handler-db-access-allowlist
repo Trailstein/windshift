@@ -32,7 +32,6 @@ internal/handlers/portal.go
 internal/handlers/portal_assets.go
 internal/handlers/portal_customers.go
 internal/handlers/priorities.go
-internal/handlers/public_board.go
 internal/handlers/reviews.go
 internal/handlers/scm_item_links.go
 internal/handlers/scm_providers.go
@@ -43,6 +42,3 @@ internal/handlers/setup.go
 internal/handlers/sla.go
 internal/handlers/webauthn.go
 internal/handlers/workspaces_personal.go
-internal/restapi/v2/catalog.go
-internal/restapi/v2/labels.go
-internal/restapi/v2/preferences.go
