@@ -303,6 +303,18 @@ func (s *ItemApplicationService) authorizedItemList(request ItemListRequest) (Li
 	}, nil
 }
 
+// Search runs the authorized item list with the search-specific query budget and outcome counters.
+func (s *ItemApplicationService) Search(ctx context.Context, request ItemListRequest, timeout time.Duration) (ItemListResult, error) {
+	if timeout <= 0 {
+		timeout = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	result, err := s.List(ctx, request)
+	database.ObserveRequestQueryError(err)
+	return result, err
+}
+
 func (s *ItemApplicationService) List(ctx context.Context, request ItemListRequest) (ItemListResult, error) {
 	params, err := s.authorizedItemList(request)
 	if err != nil {

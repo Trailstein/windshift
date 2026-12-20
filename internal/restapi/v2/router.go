@@ -17,7 +17,6 @@ import (
 	apispec "windshift/api"
 	tokenauth "windshift/internal/auth"
 	"windshift/internal/contextkeys"
-	"windshift/internal/handlers"
 	"windshift/internal/jiracsv"
 	"windshift/internal/logger"
 	"windshift/internal/models"
@@ -674,10 +673,9 @@ type actionApplication interface {
 	Execute(int, int, int, int) (models.ActionExecutionStatus, error)
 }
 
-// proxyTrustDiagnostics is the admin proxy-trust read the v2 session route
-// exposes. *handlers.DiagnosticsHandler satisfies it.
+// proxyTrustDiagnostics enforces the runtime diagnostics control for both API surfaces.
 type proxyTrustDiagnostics interface {
-	ProxyTrust(r *http.Request) (handlers.ProxyTrustStatus, error)
+	ProxyTrust() (services.ProxyTrustStatus, error)
 }
 
 // Deps lists every required v2 dependency. Construction has no fallbacks.

@@ -1713,8 +1713,16 @@ func (s *Server) initialize() error {
 	// Build route dependencies
 	slaHandler := handlers.NewSLAHandler(s.db, s.slaEngine, permService)
 
-	// One diagnostics handler serves both the unversioned admin routes and the
-	// canonical v2 session route.
+	proxyTrustDiagnostics := services.ProxyTrustDiagnostics{
+		Controls:          controls,
+		UseProxy:          cfg.UseProxy,
+		ProxyAutoDetected: cfg.UseProxy && !cfg.UseProxyExplicit,
+		Strict:            cfg.ProxyTrustMode == config.ProxyTrustModeStrict,
+		AdditionalProxies: trustPolicy.ConfiguredProxies(),
+		InvalidProxies:    trustPolicy.InvalidAdditional,
+		Observer:          proxyTrustObserver,
+		Policy:            trustPolicy,
+	}
 	diagnosticsHandler := handlers.NewDiagnosticsHandler(
 		sessionManager,
 		s.databaseDiagRepo,
@@ -1739,15 +1747,7 @@ func (s *Server) initialize() error {
 		repository.NewSCMHealthRepository(s.db),
 		repository.NewChannelRepository(s.db),
 		s.sideEffectDispatcher,
-		handlers.ProxyTrustConfig{
-			UseProxy:          cfg.UseProxy,
-			ProxyAutoDetected: cfg.UseProxy && !cfg.UseProxyExplicit,
-			Strict:            cfg.ProxyTrustMode == config.ProxyTrustModeStrict,
-			AdditionalProxies: trustPolicy.ConfiguredProxies(),
-			InvalidProxies:    trustPolicy.InvalidAdditional,
-			Observer:          proxyTrustObserver,
-			Policy:            trustPolicy,
-		},
+		proxyTrustDiagnostics,
 	)
 	diagnosticsHandler.SetE2BStore(e2bStore)
 
@@ -2184,7 +2184,7 @@ func (s *Server) initialize() error {
 		JiraCSV:                      jiracsv.New(s.db, importScratch, workspaceAppService, itemHandler.ItemCreationService()),
 		OperatorControls:             services.NewOperatorControlsService(s.db, attachmentStorage),
 		Notifications:                notificationHandler,
-		Diagnostics:                  diagnosticsHandler,
+		Diagnostics:                  proxyTrustDiagnostics,
 		SessionMiddleware:            authMiddleware.OptionalAuth,
 		SearchAllowed:                s.searchLimiter.AllowRequest,
 		DBRequestTimeout:             s.config.DB.RequestTimeout,

@@ -153,93 +153,6 @@ func isPublicBoardScopeError(err error) bool {
 		errors.Is(err, services.ErrPublicBoardWorkspaceNotFound)
 }
 
-// publicBoardCard is a stripped-down item for public display
-type publicBoardCard struct {
-	Key            string        `json:"key"`
-	Title          string        `json:"title"`
-	PriorityName   string        `json:"priority_name,omitempty"`
-	PriorityIcon   string        `json:"priority_icon,omitempty"`
-	PriorityColor  string        `json:"priority_color,omitempty"`
-	AssigneeName   string        `json:"assignee_name,omitempty"`
-	AssigneeAvatar string        `json:"assignee_avatar,omitempty"`
-	Labels         []publicLabel `json:"labels,omitempty"`
-	MilestoneIDs   []int         `json:"milestone_ids,omitempty"`
-	DueDate        string        `json:"due_date,omitempty"`
-	StatusName     string        `json:"status_name,omitempty"`
-	ItemTypeName   string        `json:"item_type_name,omitempty"`
-	StoryPoints    *float64      `json:"story_points,omitempty"`
-}
-
-type publicMilestone struct {
-	ID            int    `json:"id"`
-	Name          string `json:"name"`
-	TargetDate    string `json:"target_date,omitempty"`
-	Status        string `json:"status,omitempty"`
-	CategoryColor string `json:"category_color,omitempty"`
-}
-
-type publicLabel struct {
-	Name  string `json:"name"`
-	Color string `json:"color"`
-}
-
-type publicColumn struct {
-	Name     string            `json:"name"`
-	Color    string            `json:"color"`
-	WIPLimit *int              `json:"wip_limit,omitempty"`
-	Items    []publicBoardCard `json:"items"`
-}
-
-type publicBoardResponse struct {
-	Collection struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	} `json:"collection"`
-	Columns     []publicColumn      `json:"columns"`
-	CardFields  []models.ListColumn `json:"card_fields,omitempty"`
-	Swimlanes   bool                `json:"swimlanes"`
-	Milestones  []publicMilestone   `json:"milestones,omitempty"`
-	TotalItems  int                 `json:"total_items"`
-	LoadedItems int                 `json:"loaded_items"`
-	Truncated   bool                `json:"truncated"`
-	ItemLimit   int                 `json:"item_limit"`
-	UpdatedAt   string              `json:"updated_at"`
-}
-
-type PublicBoardResponse = publicBoardResponse
-
-type publicComment struct {
-	AuthorName   string `json:"author_name"`
-	AuthorAvatar string `json:"author_avatar,omitempty"`
-	Content      string `json:"content"`
-	ContentHTML  string `json:"content_html,omitempty"`
-	CreatedAt    string `json:"created_at"`
-}
-
-type publicItemDetail struct {
-	Key             string          `json:"key"`
-	Title           string          `json:"title"`
-	Description     string          `json:"description"`
-	DescriptionHTML string          `json:"description_html,omitempty"`
-	StatusName      string          `json:"status_name,omitempty"`
-	StatusColor     string          `json:"status_color,omitempty"`
-	PriorityName    string          `json:"priority_name,omitempty"`
-	PriorityIcon    string          `json:"priority_icon,omitempty"`
-	PriorityColor   string          `json:"priority_color,omitempty"`
-	ItemTypeName    string          `json:"item_type_name,omitempty"`
-	ItemTypeIcon    string          `json:"item_type_icon,omitempty"`
-	ItemTypeColor   string          `json:"item_type_color,omitempty"`
-	AssigneeName    string          `json:"assignee_name,omitempty"`
-	AssigneeAvatar  string          `json:"assignee_avatar,omitempty"`
-	DueDate         string          `json:"due_date,omitempty"`
-	Labels          []publicLabel   `json:"labels,omitempty"`
-	StoryPoints     *float64        `json:"story_points,omitempty"`
-	Comments        []publicComment `json:"comments"`
-	CreatedAt       string          `json:"created_at"`
-}
-
-type PublicBoardItemResponse = publicItemDetail
-
 // GetPublicBoardItem serves a single item detail for a public collection
 func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.Request) {
 	if !h.available(w, r) {
@@ -332,7 +245,7 @@ func (h *PublicBoardHandler) GetPublicBoardItem(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	detail := publicItemDetail{
+	detail := models.PublicBoardItemResponse{
 		Key:             key,
 		Title:           title,
 		Description:     description,
@@ -492,14 +405,14 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 	// Public milestone lanes are opt-in. Only load and expose milestone data
 	// when the owner enabled them, so flat public boards keep the minimal
 	// projection.
-	var publicMilestones []publicMilestone
+	var publicMilestones []models.PublicBoardMilestone
 	itemMilestoneIDs := make(map[int][]int)
 	if publicMilestoneSwimlanes {
 		if err := repository.NewMilestoneAttachRepository(h.db).LoadForItems(items); err != nil {
 			respondInternalError(w, r, err)
 			return
 		}
-		byID := make(map[int]publicMilestone)
+		byID := make(map[int]models.PublicBoardMilestone)
 		for _, item := range items {
 			if len(item.Milestones) == 0 {
 				continue
@@ -507,7 +420,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 			ids := make([]int, 0, len(item.Milestones))
 			for _, milestone := range item.Milestones {
 				ids = append(ids, milestone.ID)
-				pm := publicMilestone{
+				pm := models.PublicBoardMilestone{
 					ID:            milestone.ID,
 					Name:          milestone.Name,
 					Status:        milestone.Status,
@@ -520,7 +433,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 			}
 			itemMilestoneIDs[item.ID] = ids
 		}
-		publicMilestones = make([]publicMilestone, 0, len(byID))
+		publicMilestones = make([]models.PublicBoardMilestone, 0, len(byID))
 		for _, milestone := range byID {
 			publicMilestones = append(publicMilestones, milestone)
 		}
@@ -540,13 +453,13 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Build response columns with grouped items
-	responseColumns := make([]publicColumn, len(columns))
+	responseColumns := make([]models.PublicBoardColumn, len(columns))
 	for i, col := range columns {
-		responseColumns[i] = publicColumn{
+		responseColumns[i] = models.PublicBoardColumn{
 			Name:     col.name,
 			Color:    col.color,
 			WIPLimit: col.wipLimit,
-			Items:    []publicBoardCard{},
+			Items:    []models.PublicBoardCard{},
 		}
 	}
 
@@ -564,7 +477,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 
-		card := publicBoardCard{
+		card := models.PublicBoardCard{
 			Key:            item.WorkspaceKey + "-" + itoa(item.WorkspaceItemNumber),
 			Title:          item.Title,
 			PriorityName:   item.PriorityName,
@@ -590,7 +503,7 @@ func (h *PublicBoardHandler) GetPublicBoard(w http.ResponseWriter, r *http.Reque
 		responseColumns[colIdx].Items = append(responseColumns[colIdx].Items, card)
 	}
 
-	resp := publicBoardResponse{
+	resp := models.PublicBoardResponse{
 		Columns:     responseColumns,
 		CardFields:  cardFields,
 		Swimlanes:   publicMilestoneSwimlanes,
@@ -763,17 +676,17 @@ func (h *PublicBoardHandler) resolveCollectionWorkspaceIDs(collectionID int) ([]
 	return []int{}, nil
 }
 
-func (h *PublicBoardHandler) loadItemLabels(items []models.Item) map[int][]publicLabel {
+func (h *PublicBoardHandler) loadItemLabels(items []models.Item) map[int][]models.PublicBoardLabel {
 	if len(items) == 0 {
 		return nil
 	}
 
-	result := make(map[int][]publicLabel)
+	result := make(map[int][]models.PublicBoardLabel)
 	for _, item := range items {
 		if len(item.Labels) > 0 {
-			var labels []publicLabel
+			var labels []models.PublicBoardLabel
 			for _, l := range item.Labels {
-				labels = append(labels, publicLabel{Name: l.Name, Color: l.Color})
+				labels = append(labels, models.PublicBoardLabel{Name: l.Name, Color: l.Color})
 			}
 			result[item.ID] = labels
 		}
@@ -781,8 +694,8 @@ func (h *PublicBoardHandler) loadItemLabels(items []models.Item) map[int][]publi
 	return result
 }
 
-func (h *PublicBoardHandler) buildEmptyResponse(name, desc string, columns []boardColumnInfo, cardFields []models.ListColumn, updatedAt string, swimlanes bool) publicBoardResponse {
-	resp := publicBoardResponse{
+func (h *PublicBoardHandler) buildEmptyResponse(name, desc string, columns []boardColumnInfo, cardFields []models.ListColumn, updatedAt string, swimlanes bool) models.PublicBoardResponse {
+	resp := models.PublicBoardResponse{
 		CardFields: cardFields,
 		Swimlanes:  swimlanes,
 		ItemLimit:  publicBoardItemLimit,
@@ -791,17 +704,17 @@ func (h *PublicBoardHandler) buildEmptyResponse(name, desc string, columns []boa
 	resp.Collection.Name = name
 	resp.Collection.Description = desc
 	for _, col := range columns {
-		resp.Columns = append(resp.Columns, publicColumn{
+		resp.Columns = append(resp.Columns, models.PublicBoardColumn{
 			Name:     col.name,
 			Color:    col.color,
 			WIPLimit: col.wipLimit,
-			Items:    []publicBoardCard{},
+			Items:    []models.PublicBoardCard{},
 		})
 	}
 	return resp
 }
 
-func (h *PublicBoardHandler) loadSingleItemLabels(itemID int) []publicLabel {
+func (h *PublicBoardHandler) loadSingleItemLabels(itemID int) []models.PublicBoardLabel {
 	rows, err := h.db.Query(`
 		SELECT l.name, l.color
 		FROM labels l
@@ -813,9 +726,9 @@ func (h *PublicBoardHandler) loadSingleItemLabels(itemID int) []publicLabel {
 	}
 	defer func() { _ = rows.Close() }()
 
-	var labels []publicLabel
+	var labels []models.PublicBoardLabel
 	for rows.Next() {
-		var l publicLabel
+		var l models.PublicBoardLabel
 		if err := rows.Scan(&l.Name, &l.Color); err != nil {
 			return labels
 		}
@@ -827,7 +740,7 @@ func (h *PublicBoardHandler) loadSingleItemLabels(itemID int) []publicLabel {
 	return labels
 }
 
-func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string, requests ...*http.Request) ([]publicComment, error) {
+func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string, requests ...*http.Request) ([]models.PublicBoardComment, error) {
 	rows, err := h.db.Query(`
 		SELECT COALESCE(u.first_name || ' ' || u.last_name, pc.name, 'Unknown'),
 		       COALESCE(u.avatar_url, ''),
@@ -843,9 +756,9 @@ func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string, request
 	}
 	defer func() { _ = rows.Close() }()
 
-	var comments []publicComment
+	var comments []models.PublicBoardComment
 	for rows.Next() {
-		var c publicComment
+		var c models.PublicBoardComment
 		if err := rows.Scan(&c.AuthorName, &c.AuthorAvatar, &c.Content, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("failed to scan comment: %w", err)
 		}
@@ -860,7 +773,7 @@ func (h *PublicBoardHandler) loadPublicComments(itemID int, slug string, request
 		return nil, err
 	}
 	if comments == nil {
-		comments = []publicComment{}
+		comments = []models.PublicBoardComment{}
 	}
 	return comments, nil
 }

@@ -9,15 +9,11 @@ import (
 	"time"
 
 	"windshift/internal/cql"
-	"windshift/internal/database"
 	"windshift/internal/models"
 	"windshift/internal/services"
 )
 
 func searchItems(app *services.ItemApplicationService, timeout time.Duration) pageOperation[models.Item] {
-	if timeout <= 0 {
-		timeout = 12 * time.Second
-	}
 	return func(r *http.Request) ([]models.Item, Pagination, int, error) {
 		user, err := principal(r)
 		if err != nil {
@@ -27,14 +23,9 @@ func searchItems(app *services.ItemApplicationService, timeout time.Duration) pa
 		if err != nil {
 			return nil, Pagination{}, 0, err
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
-		defer cancel()
-		result, err := app.List(ctx, request)
-		if err != nil {
-			database.ObserveRequestQueryError(err)
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, page, 0, newError(http.StatusGatewayTimeout, "database_deadline_exceeded", "The database request timed out.")
-			}
+		result, err := app.Search(r.Context(), request, timeout)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, page, 0, newError(http.StatusGatewayTimeout, "database_deadline_exceeded", "The database request timed out.")
 		}
 		return result.Items, page, result.Total, itemError(err)
 	}

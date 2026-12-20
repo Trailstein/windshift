@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"windshift/internal/auth"
-	"windshift/internal/handlers"
 	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/repository"
@@ -30,15 +29,15 @@ func registerAdminRoutes(builder *routeBuilder, deps Deps) {
 // getProxyTrustDiagnostics exposes the proxy-trust verdict on the canonical
 // API contract. It keeps the system-admin and runtime-diagnostics denials:
 // requireSystemAdmin here and the operator-controls check inside ProxyTrust.
-func getProxyTrustDiagnostics(deps Deps) readOperation[handlers.ProxyTrustStatus] {
-	return func(r *http.Request) (handlers.ProxyTrustStatus, error) {
+func getProxyTrustDiagnostics(deps Deps) readOperation[services.ProxyTrustStatus] {
+	return func(r *http.Request) (services.ProxyTrustStatus, error) {
 		if _, err := requireSystemAdmin(r, deps); err != nil {
-			return handlers.ProxyTrustStatus{}, err
+			return services.ProxyTrustStatus{}, err
 		}
 		if deps.Diagnostics == nil {
-			return handlers.ProxyTrustStatus{}, newError(http.StatusServiceUnavailable, "diagnostics_unavailable", "Diagnostics are unavailable")
+			return services.ProxyTrustStatus{}, newError(http.StatusServiceUnavailable, "diagnostics_unavailable", "Diagnostics are unavailable")
 		}
-		return deps.Diagnostics.ProxyTrust(r)
+		return deps.Diagnostics.ProxyTrust()
 	}
 }
 

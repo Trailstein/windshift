@@ -3,7 +3,6 @@ package v2
 import (
 	"net/http"
 
-	"windshift/internal/handlers"
 	"windshift/internal/models"
 )
 
@@ -27,9 +26,9 @@ func registerPortalBoardRoutes(b *routeBuilder, deps Deps) {
 	b.sessionOnly(func() {
 		b.RawResponse[models.CustomerExperience](http.MethodGet, "/portal/{slug}/experience", http.StatusOK, "application/json", AuthPublic, nil,
 			wrap(func(h portalBoardHTTP, w http.ResponseWriter, r *http.Request) { h.GetPortalExperience(w, r) }))
-		b.RawResponse[handlers.PublicBoardResponse](http.MethodGet, "/portal/{slug}/boards/{placement_id}", http.StatusOK, "application/json", AuthPublic, nil,
+		b.RawResponse[models.PublicBoardResponse](http.MethodGet, "/portal/{slug}/boards/{placement_id}", http.StatusOK, "application/json", AuthPublic, nil,
 			wrap(func(h portalBoardHTTP, w http.ResponseWriter, r *http.Request) { h.GetPortalBoard(w, r) }))
-		b.RawResponse[handlers.PublicBoardItemResponse](http.MethodGet, "/portal/{slug}/boards/{placement_id}/items/{key}", http.StatusOK, "application/json", AuthPublic, nil,
+		b.RawResponse[models.PublicBoardItemResponse](http.MethodGet, "/portal/{slug}/boards/{placement_id}/items/{key}", http.StatusOK, "application/json", AuthPublic, nil,
 			wrap(func(h portalBoardHTTP, w http.ResponseWriter, r *http.Request) { h.GetPortalBoardItem(w, r) }))
 		b.RawHandler(http.MethodGet, "/portal/{slug}/boards/{placement_id}/attachments/{id}/download", "application/octet-stream", http.StatusOK, AuthPublic, nil,
 			wrap(func(h portalBoardHTTP, w http.ResponseWriter, r *http.Request) { h.DownloadPortalBoardAttachment(w, r) }))
