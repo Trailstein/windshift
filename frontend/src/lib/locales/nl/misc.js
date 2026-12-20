@@ -784,6 +784,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: 'Beschrijving vervangen?',
+    replaceDescriptionMessage: 'Als je ‘{name}’ toepast, gaan je wijzigingen in de beschrijving verloren.',
+    replace: 'Vervangen',
+    keepDraft: 'Concept behouden',
     noParentOption: 'Nieuw werkitem (zonder bovenliggend item)',
     // Type labels
     workItem: 'Werkitem',

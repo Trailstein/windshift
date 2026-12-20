@@ -779,6 +779,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: 'Remplacer la description ?',
+    replaceDescriptionMessage: 'Appliquer « {name} » supprimera vos modifications de la description.',
+    replace: 'Remplacer',
+    keepDraft: 'Garder le brouillon',
     noParentOption: 'Nouvel élément de travail (sans parent)',
     // Type labels
     workItem: 'Élément de travail',

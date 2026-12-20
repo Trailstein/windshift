@@ -710,6 +710,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: '替换描述？',
+    replaceDescriptionMessage: '应用“{name}”将丢弃你对描述所做的修改。',
+    replace: '替换',
+    keepDraft: '保留草稿',
     noParentOption: '新建工作项（无父项）',
     workItem: '工作项',
     milestone: '里程碑',

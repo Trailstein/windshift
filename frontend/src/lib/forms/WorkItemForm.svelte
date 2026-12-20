@@ -47,6 +47,14 @@
   // Use the store
   let store = $derived(formStore);
   const workspaceChoices = $derived(workspaceOptions ?? $workspacesStore.regularWorkspaces);
+  let descriptionEditor = $state(null);
+
+  function selectTemplate(template) {
+    if (descriptionEditor) {
+      store.formData.description = descriptionEditor.getMarkdown({ preserveUnchanged: true });
+    }
+    void store.applyTemplate(template.id);
+  }
 
   // Derived state for UI
   // Additional fields toggle
@@ -159,6 +167,7 @@
   <div class="min-h-[60px]">
     {#key store.templateApplyNonce}
       <MilkdownEditor
+        bind:this={descriptionEditor}
         bind:content={store.formData.description}
         placeholder={screenFieldHint(store.screenFields, { system: 'description' }) || t('createModal.addDescription')}
         compact={true}
@@ -223,14 +232,14 @@
       </span>
     {:else if store.templateOptions.length >= 1}
       <ChipPicker
-        value={store.selectedTemplateId}
+        value={store.pendingTemplateId ?? store.selectedTemplateId}
         items={store.templateOptions}
         getValue={(tmpl) => tmpl.id}
         getLabel={(tmpl) => tmpl.name}
         icon={FileText}
         placeholder={t('createModal.template')}
         testId="template-picker"
-        onSelect={(tmpl) => store.applyTemplate(tmpl.id)}
+        onSelect={selectTemplate}
       />
     {/if}
 

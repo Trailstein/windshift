@@ -8,6 +8,7 @@ import { teams } from '../api/teams.js';
 import { time } from '../api/time.js';
 import { getAssignableUsers } from '../api/users.js';
 import { workspaces } from '../api/workspaces.js';
+import { confirm } from '../composables/useConfirm.js';
 import {
   defaultCustomFieldValue,
   isBooleanCustomFieldType,
@@ -112,6 +113,7 @@ export class WorkItemFormStore {
   templateOptions = $state([]);
   mandatoryTemplate = $state(null);
   selectedTemplateId = $state(null);
+  pendingTemplateId = $state(null);
   templatesLoading = $state(false);
   templateApplyNonce = $state(0);
   // Body of the template last written into the description, and whether it was
@@ -182,6 +184,7 @@ export class WorkItemFormStore {
         this.configSetLoadedForWorkspace === workspace_id &&
         this.selectedItemType &&
         this.screenFieldsLoadedForKey === `${workspace_id}-${item_type_id}` &&
+        this.pendingTemplateId == null &&
         !this.templatesLoading
     );
   }
@@ -855,17 +858,21 @@ export class WorkItemFormStore {
     this.templateApplyNonce += 1;
   }
 
-  // Load selectable and mandatory templates for the current workspace and type.
+  #clearTemplateOptions() {
+    this.#templateLoadToken++;
+    this.#templatesInFlightKey = null;
+    this.templatesLoading = false;
+    this.templateOptions = [];
+    this.mandatoryTemplate = null;
+    this.selectedTemplateId = null;
+    this.pendingTemplateId = null;
+  }
+
   async loadTemplatesForCurrentType() {
     const workspaceId = this.formData.workspace_id;
     const itemTypeId = this.formData.item_type_id;
     if (!workspaceId || !itemTypeId) {
-      this.#templateLoadToken++;
-      this.templatesLoading = false;
-      this.templateOptions = [];
-      this.mandatoryTemplate = null;
-      this.selectedTemplateId = null;
-      this.#templatesInFlightKey = null;
+      this.#clearTemplateOptions();
       return;
     }
     // Wait for the workspace's effective configuration first: the unfiltered
@@ -876,11 +883,9 @@ export class WorkItemFormStore {
     const key = `${workspaceId}:${itemTypeId}`;
     // Never cache resolved keys: templates can change while the modal is open.
     if (this.#templatesInFlightKey === key) return;
+    this.#clearTemplateOptions();
+    const token = this.#templateLoadToken;
     this.#templatesInFlightKey = key;
-    const token = ++this.#templateLoadToken;
-    this.templateOptions = [];
-    this.mandatoryTemplate = null;
-    this.selectedTemplateId = null;
     this.templatesLoading = true;
     try {
       const list =
@@ -934,9 +939,23 @@ export class WorkItemFormStore {
   /**
    * Apply a selectable template's body into the description (from the picker).
    */
-  applyTemplate(templateId) {
+  async applyTemplate(templateId) {
     const tmpl = this.templateOptions.find((t) => t.id === templateId);
-    if (!tmpl) return;
+    if (!tmpl || this.pendingTemplateId != null) return;
+    if (!this.#descriptionIsUntouchedTemplate()) {
+      const token = this.#templateLoadToken;
+      const draft = this.formData.description;
+      this.pendingTemplateId = templateId;
+      const replace = await confirm({
+        title: t('createModal.replaceDescription'),
+        message: t('createModal.replaceDescriptionMessage', { name: tmpl.name }),
+        confirmText: t('createModal.replace'),
+        cancelText: t('createModal.keepDraft'),
+      });
+      if (token !== this.#templateLoadToken) return;
+      this.pendingTemplateId = null;
+      if (!replace || this.formData.description !== draft) return;
+    }
     this.selectedTemplateId = templateId;
     this.#setDescriptionFromTemplate(tmpl.description_body || '', false);
   }
@@ -1195,9 +1214,7 @@ export class WorkItemFormStore {
   resetForm() {
     this.#configLoadToken++;
     this.#screenLoadToken++;
-    this.#templateLoadToken++;
     this.loadingScreenFields = false;
-    this.templatesLoading = false;
     this.recoverableItemId = null;
     this.formData = defaultFormData();
     this.currentConfigSet = null;
@@ -1225,10 +1242,7 @@ export class WorkItemFormStore {
 
     // Reset template state (WI-438) so a new modal doesn't inherit the prior
     // type's picker options / mandatory lock.
-    this.templateOptions = [];
-    this.mandatoryTemplate = null;
-    this.selectedTemplateId = null;
-    this.#templatesInFlightKey = null;
+    this.#clearTemplateOptions();
     this.#appliedTemplateBody = null;
     this.#appliedTemplateMandatory = false;
   }

@@ -696,6 +696,10 @@ export default {
     "continue": "ادامه",
   },
   "createModal": {
+    "replaceDescription": "توضیحات جایگزین شود؟",
+    "replaceDescriptionMessage": "با اعمال «{name}»، تغییرات شما در توضیحات از بین می‌رود.",
+    "replace": "جایگزین کردن",
+    "keepDraft": "حفظ پیش‌نویس",
     "noParentOption": "مورد کار جدید (بدون والد)",
     "workItem": "مورد کار",
     "team": "تیم",

@@ -588,6 +588,10 @@ export default {
     continue: 'Weiter',
   },
   createModal: {
+    replaceDescription: 'Beschreibung ersetzen?',
+    replaceDescriptionMessage: 'Wenn du „{name}“ anwendest, gehen deine Änderungen an der Beschreibung verloren.',
+    replace: 'Ersetzen',
+    keepDraft: 'Entwurf behalten',
     noParentOption: 'Neuer Vorgang (ohne übergeordneten Vorgang)',
     workItem: 'Vorgang',
     milestone: 'Meilenstein',

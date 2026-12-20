@@ -231,6 +231,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: 'Заменить описание?',
+    replaceDescriptionMessage: 'При применении шаблона «{name}» ваши изменения в описании будут потеряны.',
+    replace: 'Заменить',
+    keepDraft: 'Сохранить черновик',
     noParentOption: 'Новый рабочий элемент (без родителя)',
     workItem: 'Рабочий элемент', team: 'Команда', milestone: 'Этап', workspace: 'Рабочее пространство', collection: 'Коллекция', planning: 'Планирование', inProgress: 'В работе', completed: 'Завершено', cancelled: 'Отменено', newChildItem: 'Новый дочерний элемент', new: 'Создать', issueTitle: 'Название задачи', milestoneName: 'Название этапа', workspaceName: 'Название: {type}', workspaceKeyPlaceholder: 'Ключ пространства, например PROJ или TEAM', addDescription: 'Добавить описание…', workspaceTemplate: 'Шаблон', workspaceTemplateBlank: 'Пустое рабочее пространство', workspaceTemplateLoading: 'Загрузка шаблонов…', workspaceTemplateError: 'Не удалось загрузить шаблоны рабочих пространств',
     workspaceRestrict: 'Ограничить видимость',

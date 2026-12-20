@@ -798,6 +798,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: 'Замінити опис?',
+    replaceDescriptionMessage: 'Якщо застосувати шаблон «{name}», ваші зміни в описі буде втрачено.',
+    replace: 'Замінити',
+    keepDraft: 'Зберегти чернетку',
     noParentOption: 'Новий робочий елемент (без батьківського)',
     // Type labels
     workItem: 'Робочий елемент',

@@ -784,6 +784,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: 'Replace description?',
+    replaceDescriptionMessage: 'Applying “{name}” will discard your edits to the description.',
+    replace: 'Replace',
+    keepDraft: 'Keep draft',
     noParentOption: 'New work item (no parent)',
     // Type labels
     workItem: 'Work Item',

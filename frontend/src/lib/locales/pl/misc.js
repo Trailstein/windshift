@@ -798,6 +798,10 @@ export default {
   },
 
   createModal: {
+    replaceDescription: 'Zastąpić opis?',
+    replaceDescriptionMessage: 'Zastosowanie szablonu „{name}” spowoduje utratę zmian w opisie.',
+    replace: 'Zastąp',
+    keepDraft: 'Zachowaj wersję roboczą',
     noParentOption: 'Nowy element pracy (bez elementu nadrzędnego)',
     // Etykiety typów
     workItem: 'Element pracy',

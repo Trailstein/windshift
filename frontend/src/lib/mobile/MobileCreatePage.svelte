@@ -216,7 +216,7 @@
           <label class="inline-field">
             <span>{t('workspaces.template')}</span>
             <NativeSelect
-              value={store.selectedTemplateId ?? ''}
+              value={store.pendingTemplateId ?? store.selectedTemplateId ?? ''}
               onchange={(id) => {
                 if (id === '') store.selectedTemplateId = null;
                 else store.applyTemplate(id);
