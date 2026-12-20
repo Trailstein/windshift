@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Tokenizer converts QL query strings into tokens
@@ -12,17 +13,13 @@ type Tokenizer struct {
 	input    string
 	position int
 	current  rune
+	width    int
 }
 
 // NewTokenizer creates a new QL tokenizer
 func NewTokenizer(input string) *Tokenizer {
-	t := &Tokenizer{
-		input:    input,
-		position: 0,
-	}
-	if input != "" {
-		t.current = rune(input[0])
-	}
+	t := &Tokenizer{input: input}
+	t.setPosition(0)
 	return t
 }
 
@@ -31,14 +28,18 @@ func (t *Tokenizer) Error(message string) error {
 	return fmt.Errorf("QL syntax error at position %d: %s", t.position, message)
 }
 
-// advance moves to the next character
-func (t *Tokenizer) advance() {
-	t.position++
-	if t.position >= len(t.input) {
-		t.current = 0 // EOF
-	} else {
-		t.current = rune(t.input[t.position])
+// setPosition decodes the rune at a byte offset, keeping token positions usable as string indices.
+func (t *Tokenizer) setPosition(pos int) {
+	t.position = pos
+	if pos >= len(t.input) {
+		t.current, t.width = 0, 0
+		return
 	}
+	t.current, t.width = utf8.DecodeRuneInString(t.input[pos:])
+}
+
+func (t *Tokenizer) advance() {
+	t.setPosition(t.position + t.width)
 }
 
 // skipWhitespace skips whitespace characters
@@ -90,7 +91,6 @@ func (t *Tokenizer) readNumber() string {
 // number, so existing numeric literals keep their behavior.
 func (t *Tokenizer) tryReadRelativeLiteral() (value string, found bool, err error) {
 	startPosition := t.position
-	startCurrent := t.current
 	if t.current == '-' {
 		t.advance()
 	}
@@ -100,8 +100,7 @@ func (t *Tokenizer) tryReadRelativeLiteral() (value string, found bool, err erro
 		t.advance()
 	}
 	if t.position == digitStart || (t.current != 'd' && t.current != 'h' && t.current != 'm') {
-		t.position = startPosition
-		t.current = startCurrent
+		t.setPosition(startPosition)
 		return "", false, nil
 	}
 
@@ -119,20 +118,30 @@ func (t *Tokenizer) tryReadRelativeLiteral() (value string, found bool, err erro
 // for the part after `cf_` / `custom.`.
 func (t *Tokenizer) readIdentifier() string {
 	var value strings.Builder
-	for t.current != 0 && (unicode.IsLetter(t.current) || unicode.IsDigit(t.current) || t.current == '_' || t.current == '-' || t.current == '.') {
+	for isIdentifierContinuation(t.current) {
 		value.WriteRune(t.current)
 		t.advance()
 	}
 	return value.String()
 }
 
-// peekAhead looks ahead in the input without advancing position
-func (t *Tokenizer) peekAhead(offset int) rune { //nolint:unparam // offset kept for flexibility
-	pos := t.position + offset
-	if pos >= len(t.input) {
-		return 0
+func (t *Tokenizer) peek() rune {
+	next := *t
+	next.advance()
+	return next.current
+}
+
+func (t *Tokenizer) consumeKeyword(keyword string) bool {
+	end := t.position + len(keyword)
+	if end > len(t.input) || !strings.EqualFold(t.input[t.position:end], keyword) {
+		return false
 	}
-	return rune(t.input[pos])
+	next, _ := utf8.DecodeRuneInString(t.input[end:])
+	if isIdentifierContinuation(next) {
+		return false
+	}
+	t.setPosition(end)
+	return true
 }
 
 // isIdentifierContinuation reports whether r could continue an identifier — used
@@ -236,7 +245,7 @@ func (t *Tokenizer) Tokenize() ([]Token, error) {
 		// Unary-minus prefix for negative numeric literals. Only legal in literal
 		// position (after an operator, comma, opening paren, or at start of input)
 		// — QL has no binary minus.
-		if t.current == '-' && unicode.IsDigit(t.peekAhead(1)) && canPrefixUnaryMinus(previousNonWhitespaceTokenType(tokens)) {
+		if t.current == '-' && unicode.IsDigit(t.peek()) && canPrefixUnaryMinus(previousNonWhitespaceTokenType(tokens)) {
 			if value, ok, err := t.tryReadRelativeLiteral(); err != nil {
 				return nil, err
 			} else if ok {
@@ -260,16 +269,10 @@ func (t *Tokenizer) Tokenize() ([]Token, error) {
 			case "OR":
 				tokens = append(tokens, Token{Type: OR, Value: "OR", Pos: start})
 			case "NOT":
-				// Look ahead for "NOT IN"
-				oldPos := t.position
 				t.skipWhitespace()
-				if t.position+1 < len(t.input) && strings.ToUpper(t.input[t.position:t.position+2]) == "IN" {
-					t.advance()
-					t.advance()
+				if t.consumeKeyword("IN") {
 					tokens = append(tokens, Token{Type: NotIn, Value: "NOT IN", Pos: start})
 				} else {
-					t.position = oldPos
-					t.current = rune(t.input[t.position])
 					tokens = append(tokens, Token{Type: NOT, Value: "NOT", Pos: start})
 				}
 			case "IN":
@@ -281,68 +284,46 @@ func (t *Tokenizer) Tokenize() ([]Token, error) {
 			case "EMPTY":
 				tokens = append(tokens, Token{Type: EMPTY, Value: "empty", Pos: start})
 			case "IS":
-				// Look ahead for "IS NOT"
-				oldPos := t.position
 				t.skipWhitespace()
-				if t.position+3 <= len(t.input) && strings.ToUpper(t.input[t.position:t.position+3]) == "NOT" {
-					afterPos := t.position + 3
-					if afterPos == len(t.input) || !isIdentifierContinuation(rune(t.input[afterPos])) {
-						for i := 0; i < 3; i++ {
-							t.advance()
-						}
-						tokens = append(tokens, Token{Type: IsNot, Value: "IS NOT", Pos: start})
-						continue
-					}
-				}
-				t.position = oldPos
-				if t.position < len(t.input) {
-					t.current = rune(t.input[t.position])
+				if t.consumeKeyword("NOT") {
+					tokens = append(tokens, Token{Type: IsNot, Value: "IS NOT", Pos: start})
 				} else {
-					t.current = 0
+					tokens = append(tokens, Token{Type: IS, Value: "IS", Pos: start})
 				}
-				tokens = append(tokens, Token{Type: IS, Value: "IS", Pos: start})
 			default:
-				// Check if it's a function (followed by parentheses)
-				oldPos := t.position
 				t.skipWhitespace()
 				if t.current == '(' {
 					tokens = append(tokens, Token{Type: FUNCTION, Value: identifier, Pos: start})
 				} else {
 					tokens = append(tokens, Token{Type: IDENTIFIER, Value: identifier, Pos: start})
 				}
-				t.position = oldPos
-				if t.position < len(t.input) {
-					t.current = rune(t.input[t.position])
-				} else {
-					t.current = 0
-				}
 			}
 			continue
 		}
 
 		// Two-character operators
-		if t.current == '!' && t.peekAhead(1) == '=' {
+		if t.current == '!' && t.peek() == '=' {
 			t.advance()
 			t.advance()
 			tokens = append(tokens, Token{Type: NotEquals, Value: "!=", Pos: start})
 			continue
 		}
 
-		if t.current == '<' && t.peekAhead(1) == '=' {
+		if t.current == '<' && t.peek() == '=' {
 			t.advance()
 			t.advance()
 			tokens = append(tokens, Token{Type: LessEqual, Value: "<=", Pos: start})
 			continue
 		}
 
-		if t.current == '>' && t.peekAhead(1) == '=' {
+		if t.current == '>' && t.peek() == '=' {
 			t.advance()
 			t.advance()
 			tokens = append(tokens, Token{Type: GreaterEqual, Value: ">=", Pos: start})
 			continue
 		}
 
-		if t.current == '<' && t.peekAhead(1) == '>' {
+		if t.current == '<' && t.peek() == '>' {
 			t.advance()
 			t.advance()
 			tokens = append(tokens, Token{Type: NotEquals, Value: "<>", Pos: start})
