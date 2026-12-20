@@ -33,11 +33,7 @@ type virtualFieldOption struct {
 	Label string `json:"label"`
 }
 
-// availableCreateFields is the canonical create-screen lookup for both
-// request-type and asset-report form schemas. Keeping validation and the
-// management picker on the same result prevents a direct API caller from
-// binding a custom field the target create screen does not expose or the
-// public form cannot render.
+// availableCreateFields adds the built-in fields to the form builder's custom fields.
 func availableCreateFields(screenRepo *repository.ScreenRepository, workspaceID *int, itemTypeID int, allowAssets, excludeMultiAsset bool) ([]AvailableField, error) {
 	fields := []AvailableField{
 		{Identifier: "title", Name: "Title", Type: "default"},
@@ -47,28 +43,11 @@ func availableCreateFields(screenRepo *repository.ScreenRepository, workspaceID 
 		return fields, nil
 	}
 
-	createScreenID, err := screenRepo.GetEffectiveCreateScreenID(*workspaceID, itemTypeID)
+	screenFields, err := services.PublicFormCreateScreenFields(screenRepo, *workspaceID, itemTypeID, allowAssets, excludeMultiAsset)
 	if err != nil {
 		return nil, err
 	}
-	if createScreenID == nil {
-		return fields, nil
-	}
-	screenFields, err := screenRepo.ListFields(*createScreenID)
-	if err != nil {
-		return nil, err
-	}
-	fillable := services.PublicFormFillableCustomFieldType(allowAssets)
 	for _, field := range screenFields {
-		if field.FieldType != "custom" || field.FieldIdentifier == "" || field.FieldName == "" {
-			continue
-		}
-		if !fillable(field.CustomFieldType) {
-			continue
-		}
-		if excludeMultiAsset && services.IsMultiAssetField(field.CustomFieldOptions) {
-			continue
-		}
 		fields = append(fields, AvailableField{
 			Identifier: field.FieldIdentifier,
 			Name:       field.FieldName,

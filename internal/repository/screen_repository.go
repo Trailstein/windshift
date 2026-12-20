@@ -115,6 +115,23 @@ func (r *ScreenRepository) ListFields(screenID int) ([]ScreenFieldRow, error) {
 	return out, nil
 }
 
+// ListAllowedCreateFields returns no fields for an item type excluded by the
+// workspace, even when the configuration set has a shared create screen.
+func (r *ScreenRepository) ListAllowedCreateFields(workspaceID, itemTypeID int) ([]ScreenFieldRow, error) {
+	if workspaceID <= 0 || itemTypeID <= 0 {
+		return nil, nil
+	}
+	allowed, err := NewConfigurationSetRepository(r.db).ItemTypeAllowed(workspaceID, itemTypeID)
+	if err != nil || !allowed {
+		return nil, err
+	}
+	screenID, err := r.GetEffectiveCreateScreenID(workspaceID, itemTypeID)
+	if err != nil || screenID == nil {
+		return nil, err
+	}
+	return r.ListFields(*screenID)
+}
+
 // BindImportedFields clones the configured screens and appends imported custom
 // fields without mutating shared source screens.
 func (r *ScreenRepository) BindImportedFields(workspaceID int, projectKey string, fieldIDs []int) error {

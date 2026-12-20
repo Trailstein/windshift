@@ -167,32 +167,14 @@ func normalizeVirtualFieldValue(fieldID string, field virtualRequestField, raw a
 	}
 }
 
-// AllowedCreateScreenCustomFieldIdentifiers resolves the custom fields that
-// may be used when creating an item of itemTypeID in workspaceID. Public form
-// schemas and submissions both use this list so stale or forged field rows do
-// not expose or write fields outside the effective create screen.
-func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID, itemTypeID int, allowAssets, excludeMultiAsset bool) (map[string]struct{}, error) {
-	allowed := make(map[string]struct{})
-	if workspaceID <= 0 || itemTypeID <= 0 {
-		return allowed, nil
-	}
-	itemTypeAllowed, err := IsItemTypeAllowedInWorkspace(db, workspaceID, itemTypeID)
+// PublicFormCreateScreenFields returns the ordered custom fields a form can
+// offer and accept for its workspace and item type.
+func PublicFormCreateScreenFields(screenRepo *repository.ScreenRepository, workspaceID, itemTypeID int, allowAssets, excludeMultiAsset bool) ([]repository.ScreenFieldRow, error) {
+	fields, err := screenRepo.ListAllowedCreateFields(workspaceID, itemTypeID)
 	if err != nil {
 		return nil, err
 	}
-	if !itemTypeAllowed {
-		return allowed, nil
-	}
-
-	screenRepo := repository.NewScreenRepository(db)
-	createScreenID, err := screenRepo.GetEffectiveCreateScreenID(workspaceID, itemTypeID)
-	if err != nil || createScreenID == nil {
-		return allowed, err
-	}
-	fields, err := screenRepo.ListFields(*createScreenID)
-	if err != nil {
-		return nil, err
-	}
+	allowed := fields[:0]
 	fillable := PublicFormFillableCustomFieldType(allowAssets)
 	for _, field := range fields {
 		if field.FieldType != "custom" || field.FieldIdentifier == "" || field.FieldName == "" {
@@ -204,6 +186,20 @@ func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID
 		if excludeMultiAsset && IsMultiAssetField(field.CustomFieldOptions) {
 			continue
 		}
+		allowed = append(allowed, field)
+	}
+	return allowed, nil
+}
+
+// AllowedCreateScreenCustomFieldIdentifiers indexes the form builder's fields
+// for validating stored bindings and submissions.
+func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID, itemTypeID int, allowAssets, excludeMultiAsset bool) (map[string]struct{}, error) {
+	fields, err := PublicFormCreateScreenFields(repository.NewScreenRepository(db), workspaceID, itemTypeID, allowAssets, excludeMultiAsset)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]struct{}, len(fields))
+	for _, field := range fields {
 		allowed[field.FieldIdentifier] = struct{}{}
 	}
 	return allowed, nil

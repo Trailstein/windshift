@@ -964,23 +964,6 @@ func (s *PortalService) collectVisibleChannelCustomFieldIDs(ctx context.Context,
 // effective create screen. This keeps legacy or forged field rows from
 // exposing definitions outside the portal/form workspace configuration.
 func (s *PortalService) collectBoundCustomFieldIDs(ctx context.Context, out map[int]struct{}, ownerType string, ownerID, workspaceID, itemTypeID int, allowAssets bool) error {
-	createScreenID, err := repository.NewScreenRepository(s.db).GetEffectiveCreateScreenID(workspaceID, itemTypeID)
-	if err != nil || createScreenID == nil {
-		return err
-	}
-	screenFields, err := repository.NewScreenRepository(s.db).ListFields(*createScreenID)
-	if err != nil {
-		return err
-	}
-	fillable := PublicFormFillableCustomFieldType(allowAssets)
-	allowed := make(map[string]struct{}, len(screenFields))
-	for _, field := range screenFields {
-		if field.FieldType == "custom" && field.FieldName != "" &&
-			fillable(field.CustomFieldType) {
-			allowed[field.FieldIdentifier] = struct{}{}
-		}
-	}
-
 	var query string
 	switch ownerType {
 	case "request_type":
@@ -989,6 +972,10 @@ func (s *PortalService) collectBoundCustomFieldIDs(ctx context.Context, out map[
 		query = "SELECT field_identifier FROM asset_report_fields WHERE field_type = 'custom' AND asset_report_id = ?"
 	default:
 		return fmt.Errorf("unsupported public form owner %q", ownerType)
+	}
+	allowed, err := AllowedCreateScreenCustomFieldIdentifiers(s.db, workspaceID, itemTypeID, allowAssets, ownerType == "asset_report")
+	if err != nil || len(allowed) == 0 {
+		return err
 	}
 	rows, err := s.db.QueryContext(ctx, query, ownerID)
 	if err != nil {
