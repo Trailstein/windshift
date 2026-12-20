@@ -566,6 +566,10 @@ func validateAssetFieldValue(f models.AssetTypeField, v any) error {
 		if !assetFieldOptionAllowed(f, v) {
 			return fmt.Errorf("value %v is not an allowed option for this field", v)
 		}
+	case models.CustomFieldTypeCascadingSelect:
+		def := models.CustomFieldDefinition{ID: f.CustomFieldID, FieldType: f.FieldType, Options: f.Options}
+		_, err := validation.NormalizeSelectValue(&def, v)
+		return err
 	case "multiselect":
 		arr, ok := v.([]any)
 		if !ok {

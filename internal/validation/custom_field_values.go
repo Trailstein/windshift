@@ -36,8 +36,8 @@ func ValidateAndNormalizeCustomFieldValues(db database.Database, cfv map[string]
 			continue
 		}
 		switch def.FieldType {
-		case "select":
-			normalized, err := normalizeSelectValue(fieldKey, def, raw)
+		case "select", models.CustomFieldTypeCascadingSelect:
+			normalized, err := NormalizeSelectValue(def, raw)
 			if err != nil {
 				return err
 			}
@@ -512,11 +512,16 @@ func loadFieldsForCFV(db database.Database, cfv map[string]any) (map[string]*mod
 	return out, nil
 }
 
-// normalizeSelectValue accepts an integer or numeric-string value that matches
+// NormalizeSelectValue accepts an integer or numeric-string value that matches
 // a known option id on the field and returns the canonical integer id. Anything
 // else is a ValidationError.
-func normalizeSelectValue(fieldKey string, def *models.CustomFieldDefinition, raw any) (any, error) {
+func NormalizeSelectValue(def *models.CustomFieldDefinition, raw any) (any, error) {
+	fieldKey := strconv.Itoa(def.ID)
+	cascading := def.FieldType == models.CustomFieldTypeCascadingSelect
 	if raw == nil {
+		return nil, nil
+	}
+	if s, ok := raw.(string); cascading && ok && strings.TrimSpace(s) == "" {
 		return nil, nil
 	}
 	id, ok := CoerceOptionID(raw)
@@ -526,14 +531,21 @@ func normalizeSelectValue(fieldKey string, def *models.CustomFieldDefinition, ra
 			Message: fmt.Sprintf("select option id must be an integer, got %v (%T)", raw, raw),
 		}
 	}
-	allowed, err := optionIDSet(def)
+	opts, err := models.ParseSelectOptions(def.Options)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse options for field %d: %w", def.ID, err)
 	}
-	if !allowed[id] {
+	item, found := opts.FindItem(id)
+	if !found {
 		return nil, &ValidationError{
 			Field:   "custom_field_values." + fieldKey,
 			Message: fmt.Sprintf("option id %d is not in the field's option set", id),
+		}
+	}
+	if cascading && opts.RequireChild && item.ParentID == 0 && opts.HasChildren(id) {
+		return nil, &ValidationError{
+			Field:   "custom_field_values." + fieldKey,
+			Message: fmt.Sprintf("option %q needs a child option", item.Label),
 		}
 	}
 	return id, nil

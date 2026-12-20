@@ -14,6 +14,7 @@ import (
 	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/sanitize"
+	"windshift/internal/validation"
 )
 
 // Workspace bundles carry a workspace's distributable content — pages,
@@ -751,21 +752,42 @@ func (s *WorkspaceBundleExportService) loadCustomFieldDefs(ctx context.Context) 
 	return out, rows.Err()
 }
 
-// encodeChoiceFieldValue turns a select/multiselect option id (or list of ids)
-// into its option label(s) so the bundle is portable across instances whose
-// option ids differ. Non-choice values pass through unchanged.
+func (def customFieldDef) choiceOptions(value any) (*models.SelectFieldOptions, error) {
+	if !models.IsOptionCustomFieldType(def.FieldType) || value == nil {
+		return nil, nil
+	}
+	opts, err := models.ParseSelectOptions(def.Options)
+	if err != nil {
+		return nil, fmt.Errorf("custom field %q: %w", def.Name, err)
+	}
+	return opts, nil
+}
+
+// encodeChoiceFieldValue exports portable labels, keeping child and parent
+// separate so a literal separator in a label never changes the selection.
 func encodeChoiceFieldValue(def customFieldDef, value any) (any, error) {
+	opts, err := def.choiceOptions(value)
+	if err != nil || opts == nil {
+		return value, err
+	}
 	switch def.FieldType {
-	case "select":
-		id, ok := coerceFieldOptionID(value)
+	case "select", models.CustomFieldTypeCascadingSelect:
+		id, ok := validation.CoerceOptionID(value)
 		if !ok {
 			return value, nil
 		}
-		label, ok := selectOptionLabel(def.Options, id)
+		item, ok := opts.FindItem(id)
 		if !ok {
 			return nil, fmt.Errorf("custom field %q: option id %d has no label", def.Name, id)
 		}
-		return label, nil
+		if item.ParentID == 0 {
+			return item.Label, nil
+		}
+		parent, ok := opts.FindItem(item.ParentID)
+		if !ok {
+			return nil, fmt.Errorf("custom field %q: missing parent option %d", def.Name, item.ParentID)
+		}
+		return map[string]any{"parent": parent.Label, "child": item.Label}, nil
 	case "multiselect":
 		items, ok := value.([]any)
 		if !ok {
@@ -773,53 +795,20 @@ func encodeChoiceFieldValue(def customFieldDef, value any) (any, error) {
 		}
 		labels := make([]any, 0, len(items))
 		for _, item := range items {
-			id, ok := coerceFieldOptionID(item)
+			id, ok := validation.CoerceOptionID(item)
 			if !ok {
 				return value, nil
 			}
-			label, ok := selectOptionLabel(def.Options, id)
+			option, ok := opts.FindItem(id)
 			if !ok {
 				return nil, fmt.Errorf("custom field %q: option id %d has no label", def.Name, id)
 			}
-			labels = append(labels, label)
+			labels = append(labels, option.Label)
 		}
 		return labels, nil
 	default:
 		return value, nil
 	}
-}
-
-// coerceFieldOptionID accepts JSON numbers and legacy numeric strings.
-func coerceFieldOptionID(value any) (int, bool) {
-	switch typed := value.(type) {
-	case float64:
-		return int(typed), true
-	case int:
-		return typed, true
-	case int64:
-		return int(typed), true
-	case string:
-		n, err := strconv.Atoi(typed)
-		if err != nil {
-			return 0, false
-		}
-		return n, true
-	default:
-		return 0, false
-	}
-}
-
-func selectOptionLabel(optionsJSON string, id int) (string, bool) {
-	opts, err := models.ParseSelectOptions(optionsJSON)
-	if err != nil {
-		return "", false
-	}
-	for _, item := range opts.Items {
-		if item.ID == id {
-			return item.Label, true
-		}
-	}
-	return "", false
 }
 
 func (s *WorkspaceBundleExportService) itemLabelNames(ctx context.Context, workspaceID int) (map[int][]string, error) {

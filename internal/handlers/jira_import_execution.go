@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1352,8 +1354,7 @@ func loadJiraCustomFieldConfigurations(
 		if mapping.Action == "skip" || mapping.JiraID == "" {
 			continue
 		}
-		includeOptions := mapping.WindshiftType == string(jira.FieldTypeSelect) ||
-			mapping.WindshiftType == string(jira.FieldTypeMultiselect)
+		includeOptions := models.IsOptionCustomFieldType(mapping.WindshiftType)
 		if !supported {
 			captures[mapping.JiraID] = jiraCustomFieldConfigurationCapture{
 				unavailableReason: jira.ErrCustomFieldConfigurationNotAvailable.Error(),
@@ -1376,8 +1377,23 @@ func loadJiraCustomFieldConfigurations(
 	return captures
 }
 
+type jiraChoiceLabels map[string]map[jiraChoiceLabel]jiraChoiceLabel
+
+func (labels jiraChoiceLabels) add(fieldID string, choice jiraChoiceLabel) {
+	if choice.Label == "" {
+		return
+	}
+	if labels[fieldID] == nil {
+		labels[fieldID] = make(map[jiraChoiceLabel]jiraChoiceLabel)
+	}
+	key := jiraChoiceLabel{Parent: strings.ToLower(choice.Parent), Label: strings.ToLower(choice.Label)}
+	if _, found := labels[fieldID][key]; !found {
+		labels[fieldID][key] = choice
+	}
+}
+
 func mergeJiraConfiguredChoiceLabels(
-	labelsByField map[string][]string,
+	labelsByField jiraChoiceLabels,
 	captures map[string]jiraCustomFieldConfigurationCapture,
 ) {
 	for fieldID, capture := range captures {
@@ -1385,40 +1401,18 @@ func mergeJiraConfiguredChoiceLabels(
 		if configuration == nil {
 			continue
 		}
-		labelsByKey := make(map[string]string)
-		for _, label := range labelsByField[fieldID] {
-			label = strings.TrimSpace(label)
-			if label != "" {
-				labelsByKey[strings.ToLower(label)] = label
-			}
-		}
 		for _, context := range configuration.Contexts {
 			optionValues := make(map[string]string, len(context.Options))
 			for _, option := range context.Options {
 				optionValues[option.ID] = strings.TrimSpace(option.Value)
 			}
 			for _, option := range context.Options {
-				label := strings.TrimSpace(option.Value)
-				if parent := optionValues[option.ParentOptionID]; parent != "" {
-					label = parent + " / " + label
-				}
-				if label == "" {
-					continue
-				}
-				key := strings.ToLower(label)
-				if _, exists := labelsByKey[key]; !exists {
-					labelsByKey[key] = label
-				}
+				labelsByField.add(fieldID, jiraChoiceLabel{
+					Parent: optionValues[option.ParentOptionID],
+					Label:  strings.TrimSpace(option.Value),
+				})
 			}
 		}
-		labels := make([]string, 0, len(labelsByKey))
-		for _, label := range labelsByKey {
-			labels = append(labels, label)
-		}
-		sort.Slice(labels, func(i, j int) bool {
-			return strings.ToLower(labels[i]) < strings.ToLower(labels[j])
-		})
-		labelsByField[fieldID] = labels
 	}
 }
 
@@ -1442,7 +1436,7 @@ func (h *JiraImportHandler) preflightJiraCustomFields(
 	issueKeysByIDByProject map[string]map[string]string,
 	resolved map[string]int,
 	applicableFieldsByProject map[string]map[string]bool,
-	choiceLabelsByField map[string][]string,
+	choiceLabelsByField jiraChoiceLabels,
 ) {
 	issueKeysByProject = make(map[string][]string, len(projectKeys))
 	issueKeysByIDByProject = make(map[string]map[string]string, len(projectKeys))
@@ -1455,10 +1449,10 @@ func (h *JiraImportHandler) preflightJiraCustomFields(
 		if mapping.Action == "skip" || mapping.JiraID == "" {
 			continue
 		}
-		switch mapping.WindshiftType {
-		case string(jira.FieldTypeAsset):
+		switch {
+		case mapping.WindshiftType == string(jira.FieldTypeAsset):
 			assetMappings = append(assetMappings, mapping)
-		case string(jira.FieldTypeSelect), string(jira.FieldTypeMultiselect):
+		case models.IsOptionCustomFieldType(mapping.WindshiftType):
 			choiceMappings = append(choiceMappings, mapping)
 		}
 		if !seenFieldIDs[mapping.JiraID] {
@@ -1495,12 +1489,12 @@ func (h *JiraImportHandler) preflightJiraCustomFields(
 		issueKeysByProject[projectKey] = keys
 		issueKeysByIDByProject[projectKey] = keysByID
 	}
+	choiceLabelsByField = make(jiraChoiceLabels, len(choiceMappings))
 	if len(fieldIDs) == 0 {
-		return issueKeysByProject, issueKeysByIDByProject, map[string]int{}, applicableFieldsByProject, map[string][]string{}
+		return issueKeysByProject, issueKeysByIDByProject, map[string]int{}, applicableFieldsByProject, choiceLabelsByField
 	}
 
 	setCandidates := make(map[string]map[int]struct{}, len(assetMappings))
-	choiceLabels := make(map[string]map[string]string, len(choiceMappings))
 	for _, projectKey := range projectKeys {
 		keys := issueKeysByProject[projectKey]
 		for start := 0; start < len(keys); start += 100 {
@@ -1542,18 +1536,12 @@ func (h *JiraImportHandler) preflightJiraCustomFields(
 				}
 				for _, mapping := range choiceMappings {
 					value := issue.Fields.CustomFields[mapping.JiraID]
-					for _, label := range customFieldDisplayValues(value) {
-						label = strings.TrimSpace(label)
-						if label == "" {
-							continue
-						}
-						if choiceLabels[mapping.JiraID] == nil {
-							choiceLabels[mapping.JiraID] = make(map[string]string)
-						}
-						key := strings.ToLower(label)
-						if _, exists := choiceLabels[mapping.JiraID][key]; !exists {
-							choiceLabels[mapping.JiraID][key] = label
-						}
+					values, multiple := value.([]any)
+					if !multiple {
+						values = []any{value}
+					}
+					for _, entry := range values {
+						choiceLabelsByField.add(mapping.JiraID, jiraChoiceFromValue(entry))
 					}
 				}
 			}
@@ -1576,17 +1564,6 @@ func (h *JiraImportHandler) preflightJiraCustomFields(
 				resolved[mapping.JiraID] = setID
 			}
 		}
-	}
-	choiceLabelsByField = make(map[string][]string, len(choiceLabels))
-	for fieldID, labelsByKey := range choiceLabels {
-		labels := make([]string, 0, len(labelsByKey))
-		for _, label := range labelsByKey {
-			labels = append(labels, label)
-		}
-		sort.Slice(labels, func(i, j int) bool {
-			return strings.ToLower(labels[i]) < strings.ToLower(labels[j])
-		})
-		choiceLabelsByField[fieldID] = labels
 	}
 	return issueKeysByProject, issueKeysByIDByProject, resolved, applicableFieldsByProject, choiceLabelsByField
 }
@@ -2672,89 +2649,67 @@ type jiraAffectsVersionCustomField struct {
 	OptionLabelsByJiraID map[string]string
 }
 
-type jiraImportCustomFieldOption struct {
-	ID    int    `json:"id"`
-	Label string `json:"label"`
-}
-
-type jiraImportCustomFieldOptions struct {
-	NextID int                           `json:"next_id"`
-	Items  []jiraImportCustomFieldOption `json:"items"`
-}
-
 func mergeJiraChoiceOptions(
-	raw string,
-	labels []string,
+	raw, fieldType string,
+	labels map[jiraChoiceLabel]jiraChoiceLabel,
 ) (encodedOptions string, optionIDs map[string]int, err error) {
-	options := jiraImportCustomFieldOptions{NextID: 1, Items: []jiraImportCustomFieldOption{}}
-	raw = strings.TrimSpace(raw)
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &options); err != nil {
-			var legacyLabels []string
-			if legacyErr := json.Unmarshal([]byte(raw), &legacyLabels); legacyErr != nil {
-				return "", nil, fmt.Errorf("decode existing choice options: %w", err)
-			}
-			for _, label := range legacyLabels {
-				options.Items = append(options.Items, jiraImportCustomFieldOption{
-					ID:    options.NextID,
-					Label: label,
-				})
-				options.NextID++
-			}
-		}
+	options, err := models.ParseSelectOptions(raw)
+	if err != nil {
+		return "", nil, fmt.Errorf("decode existing choice options: %w", err)
 	}
-	if options.NextID <= 0 {
-		options.NextID = 1
-	}
-	optionIDs = make(map[string]int, len(options.Items)+len(labels))
+	parents := make(map[int]string)
 	for _, item := range options.Items {
 		if item.ID >= options.NextID {
 			options.NextID = item.ID + 1
 		}
-		label := strings.TrimSpace(item.Label)
-		if label != "" {
-			optionIDs[strings.ToLower(label)] = item.ID
+		if item.ParentID == 0 {
+			parents[item.ID] = strings.TrimSpace(item.Label)
 		}
 	}
-	sortedLabels := append([]string(nil), labels...)
-	sort.Slice(sortedLabels, func(i, j int) bool {
-		return strings.ToLower(sortedLabels[i]) < strings.ToLower(sortedLabels[j])
-	})
-	for _, label := range sortedLabels {
-		label = strings.TrimSpace(label)
-		if label == "" {
-			continue
+	optionIDs = make(map[string]int, len(options.Items)+len(labels))
+	for _, item := range options.Items {
+		choice := jiraChoiceLabel{Parent: parents[item.ParentID], Label: strings.TrimSpace(item.Label)}
+		optionIDs[choice.key(fieldType)] = item.ID
+	}
+	ensure := func(choice jiraChoiceLabel, parentID int) int {
+		key := choice.key(fieldType)
+		if id, ok := optionIDs[key]; ok {
+			return id
 		}
-		key := strings.ToLower(label)
-		if _, exists := optionIDs[key]; exists {
-			continue
-		}
-		optionIDs[key] = options.NextID
-		options.Items = append(options.Items, jiraImportCustomFieldOption{
-			ID:    options.NextID,
-			Label: label,
-		})
+		id := options.NextID
 		options.NextID++
+		options.Items = append(options.Items, models.SelectOption{ID: id, Label: choice.Label, ParentID: parentID})
+		optionIDs[key] = id
+		return id
 	}
-	data, err := json.Marshal(options)
-	if err != nil {
-		return "", nil, err
+	sorted := slices.SortedFunc(maps.Values(labels), func(a, b jiraChoiceLabel) int {
+		return strings.Compare(a.key(fieldType), b.key(fieldType))
+	})
+	for _, choice := range sorted {
+		parentID := 0
+		if fieldType != models.CustomFieldTypeCascadingSelect {
+			choice = jiraChoiceLabel{Label: choice.display()}
+		} else if choice.Parent != "" {
+			parentID = ensure(jiraChoiceLabel{Label: choice.Parent}, 0)
+		}
+		ensure(choice, parentID)
 	}
-	return string(data), optionIDs, nil
+	encoded, err := models.SerializeSelectOptions(options)
+	return encoded, optionIDs, err
 }
 
 func (h *JiraImportHandler) ensureJiraChoiceFieldOptions(
 	fieldID int,
-	labels []string,
+	labels map[jiraChoiceLabel]jiraChoiceLabel,
 ) (map[string]int, error) {
 	fieldType, rawOptions, err := h.imports.ChoiceFieldOptions(fieldID)
 	if err != nil {
 		return nil, err
 	}
-	if fieldType != string(jira.FieldTypeSelect) && fieldType != string(jira.FieldTypeMultiselect) {
+	if !models.IsOptionCustomFieldType(fieldType) {
 		return nil, fmt.Errorf("custom field %d has type %q, not a choice type", fieldID, fieldType)
 	}
-	merged, optionIDs, err := mergeJiraChoiceOptions(rawOptions, labels)
+	merged, optionIDs, err := mergeJiraChoiceOptions(rawOptions, fieldType, labels)
 	if err != nil {
 		return nil, err
 	}
@@ -2776,7 +2731,7 @@ func (h *JiraImportHandler) ensureAffectsVersionCustomField(_ context.Context, j
 		fieldType = "multiselect"
 	)
 
-	options := jiraImportCustomFieldOptions{NextID: 1}
+	options := models.SelectFieldOptions{NextID: 1}
 	optionIDByLabel := make(map[string]int)
 	optionIDsByJiraID := make(map[string]int)
 	optionLabelsByJiraID := make(map[string]string)
@@ -2793,7 +2748,7 @@ func (h *JiraImportHandler) ensureAffectsVersionCustomField(_ context.Context, j
 		if id <= 0 {
 			id = len(options.Items) + 1
 		}
-		options.Items = append(options.Items, jiraImportCustomFieldOption{ID: id, Label: label})
+		options.Items = append(options.Items, models.SelectOption{ID: id, Label: label})
 		optionIDByLabel[key] = id
 		options.NextID = id + 1
 		return id
@@ -2809,7 +2764,7 @@ func (h *JiraImportHandler) ensureAffectsVersionCustomField(_ context.Context, j
 		existingOptions = field.Options
 	}
 	if err == nil && strings.TrimSpace(existingOptions) != "" {
-		var parsed jiraImportCustomFieldOptions
+		var parsed models.SelectFieldOptions
 		if json.Unmarshal([]byte(existingOptions), &parsed) == nil {
 			options = parsed
 			if options.NextID <= 0 {
@@ -2887,7 +2842,7 @@ func (h *JiraImportHandler) ensureCustomFields(
 	jobID string,
 	mappings []CustomFieldMapping,
 	assetFieldSetIDs map[string]int,
-	choiceLabelsByField map[string][]string,
+	choiceLabelsByField jiraChoiceLabels,
 	configurationCaptures ...map[string]jiraCustomFieldConfigurationCapture,
 ) (fieldIDs map[string]int, choiceOptionIDs map[string]map[string]int, err error) {
 	fieldIDs = make(map[string]int)
@@ -2909,7 +2864,7 @@ func (h *JiraImportHandler) ensureCustomFields(
 			continue
 		}
 		fieldOptions := ""
-		isChoice := fieldType == string(jira.FieldTypeSelect) || fieldType == string(jira.FieldTypeMultiselect)
+		isChoice := models.IsOptionCustomFieldType(fieldType)
 		if isChoice {
 			fieldOptions = `{"next_id":1,"items":[]}`
 		}

@@ -86,7 +86,7 @@ func (s *ItemApplicationService) resolveCustomFieldValue(field, value string, re
 			}
 			return s.resolver.ResolveAssetName(ref.id)
 		})
-	case "select", "multiselect":
+	case "select", "multiselect", models.CustomFieldTypeCascadingSelect:
 		return historySelectLabels(def.Options, value)
 	default:
 		return ""
@@ -300,10 +300,7 @@ func historySelectLabels(optionsJSON, raw string) string {
 	if err != nil {
 		return ""
 	}
-	labels := make(map[int]string, len(opts.Items))
-	for _, item := range opts.Items {
-		labels[item.ID] = item.Label
-	}
+	labels := opts.DisplayLabels()
 	parts := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		label := ref.name

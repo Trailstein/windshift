@@ -350,7 +350,18 @@ const (
 	// CustomFieldTypeCheckbox is retained as a compatibility alias for
 	// definitions written by older clients and prerelease WI-891 builds.
 	CustomFieldTypeCheckbox = "checkbox"
+	// CustomFieldTypeCascadingSelect is a two-level select: each child option
+	// names its parent, and the stored value is a single option id.
+	CustomFieldTypeCascadingSelect = "cascading_select"
+	// CascadingPathSeparator joins a parent and child option label for display.
+	CascadingPathSeparator = " › "
 )
+
+// IsOptionCustomFieldType reports whether a field type stores ids from its own
+// option list.
+func IsOptionCustomFieldType(fieldType string) bool {
+	return fieldType == "select" || fieldType == "multiselect" || fieldType == CustomFieldTypeCascadingSelect
+}
 
 // IsBooleanCustomFieldType reports whether a definition uses either the
 // canonical asset type or its legacy UI-oriented alias.
@@ -590,12 +601,61 @@ type ComprehensiveMigrationRequest struct {
 type SelectOption struct {
 	ID    int    `json:"id"`
 	Label string `json:"label"`
+	// ParentID is set only on the child options of a cascading select.
+	ParentID int `json:"parent_id,omitempty"`
 }
 
 // SelectFieldOptions represents the ID-based options format for select/multiselect fields
 type SelectFieldOptions struct {
 	NextID int            `json:"next_id"`
 	Items  []SelectOption `json:"items"`
+	// RequireChild makes a cascading select reject a parent that has children.
+	RequireChild bool `json:"require_child,omitempty"`
+}
+
+// FindItem returns the option with the given id.
+func (o *SelectFieldOptions) FindItem(id int) (SelectOption, bool) {
+	for _, item := range o.Items {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return SelectOption{}, false
+}
+
+// HasChildren reports whether any option names id as its parent.
+func (o *SelectFieldOptions) HasChildren(id int) bool {
+	for _, item := range o.Items {
+		if item.ParentID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ChildrenByParent indexes child option IDs for parent-aware queries.
+func (o *SelectFieldOptions) ChildrenByParent() map[int][]int {
+	children := make(map[int][]int)
+	for _, item := range o.Items {
+		if item.ParentID != 0 {
+			children[item.ParentID] = append(children[item.ParentID], item.ID)
+		}
+	}
+	return children
+}
+
+// DisplayLabels indexes labels by ID, including the parent of each child.
+func (o *SelectFieldOptions) DisplayLabels() map[int]string {
+	labels := make(map[int]string, len(o.Items))
+	for _, item := range o.Items {
+		labels[item.ID] = item.Label
+	}
+	for _, item := range o.Items {
+		if parent, ok := labels[item.ParentID]; item.ParentID != 0 && ok {
+			labels[item.ID] = parent + CascadingPathSeparator + item.Label
+		}
+	}
+	return labels
 }
 
 // ParseSelectOptions parses the options JSON string for select/multiselect fields.

@@ -2311,6 +2311,10 @@ func (r *ItemRepository) GetCQLCustomFieldMapContext(ctx context.Context) (cql.C
 	if err != nil {
 		return nil, fmt.Errorf("failed to query item custom fields: %w", err)
 	}
+	return scanCQLCustomFields(rows)
+}
+
+func scanCQLCustomFields(rows *sql.Rows) (cql.CustomFieldMap, error) {
 	defer func() { _ = rows.Close() }()
 
 	cfMap := make(cql.CustomFieldMap)
@@ -2327,6 +2331,11 @@ func (r *ItemRepository) GetCQLCustomFieldMapContext(ctx context.Context) (cql.C
 		}
 		if info.Kind == cql.CFKindLinking {
 			info.MirrorOfFieldID, info.AllowedTargetTypes = cql.LinkingFieldOptions(options)
+		}
+		if info.FieldType == models.CustomFieldTypeCascadingSelect {
+			if opts, err := models.ParseSelectOptions(options); err == nil {
+				info.OptionChildren = opts.ChildrenByParent()
+			}
 		}
 		cfMap.AddCustomField(name, info)
 	}
