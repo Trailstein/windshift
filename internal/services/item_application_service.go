@@ -179,8 +179,9 @@ type ItemMutationCount struct {
 }
 
 type ItemRankInput struct {
-	PreviousItemID *int
-	NextItemID     *int
+	PreviousItemID   *int
+	NextItemID       *int
+	FollowingItemIDs []int
 }
 
 type ItemTransitionOption struct {
@@ -1223,6 +1224,12 @@ func (s *ItemApplicationService) MoveWorkspace(ctx context.Context, actor AuditA
 }
 
 func (s *ItemApplicationService) UpdateRank(ctx context.Context, actor AuditActor, itemID int, input ItemRankInput) (*models.Item, error) {
+	if len(input.FollowingItemIDs) > 0 {
+		if err := s.updateRankBlock(ctx, actor.UserID, itemID, input); err != nil {
+			return nil, err
+		}
+		return s.Get(ctx, actor.UserID, itemID, false)
+	}
 	workspaceID, err := s.items.GetWorkspaceID(itemID)
 	if err != nil {
 		return nil, err
@@ -1258,6 +1265,56 @@ func (s *ItemApplicationService) UpdateRank(ctx context.Context, actor AuditActo
 		return nil, err
 	}
 	return s.Get(ctx, actor.UserID, itemID, false)
+}
+
+func (s *ItemApplicationService) updateRankBlock(ctx context.Context, userID, itemID int, input ItemRankInput) error {
+	if len(input.FollowingItemIDs) >= MaxBulkItemUpdates {
+		return ErrBulkItemLimit
+	}
+	if input.PreviousItemID == nil && input.NextItemID == nil {
+		return &validation.ValidationError{Field: "following_item_ids", Message: "A block requires a rank neighbor"}
+	}
+	moving := append([]int{itemID}, input.FollowingItemIDs...)
+	ids := slices.Clone(moving)
+	for _, neighbor := range []*int{input.PreviousItemID, input.NextItemID} {
+		if neighbor != nil {
+			ids = append(ids, *neighbor)
+		}
+	}
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return &validation.ValidationError{Field: "following_item_ids", Message: "Items and neighbors must have distinct positive IDs"}
+		}
+		seen[id] = true
+	}
+	owners, err := s.items.GetWorkspaceIDsContext(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if len(owners) != len(ids) {
+		return repository.ErrNotFound
+	}
+	checked := make(map[int]string)
+	for i, id := range ids {
+		workspaceID := owners[id]
+		permission := models.PermissionItemEdit
+		if i >= len(moving) {
+			permission = models.PermissionItemView
+		}
+		if checked[workspaceID] == permission {
+			continue
+		}
+		if err := s.require(userID, workspaceID, permission); err != nil {
+			return err
+		}
+		checked[workspaceID] = permission
+	}
+	err = repository.MoveItemBlockBetween(ctx, s.db, moving, input.PreviousItemID, input.NextItemID, owners)
+	if errors.Is(err, repository.ErrConflict) || repository.IsFracIndexUniqueViolation(err) {
+		return ErrItemConflict
+	}
+	return err
 }
 
 func (s *ItemApplicationService) Transition(ctx context.Context, actor AuditActor, itemID, statusID int, fields map[string]any) (*ItemTransitionResult, error) {

@@ -3,7 +3,7 @@
   import { t } from '../../stores/i18n.svelte.js';
 
   let {
-    parent,
+    parent = null,
     items = [],
     width = null,
     workspace = null,
@@ -31,12 +31,12 @@
 {/snippet}
 
 <div class="flex flex-col gap-0.5" style:width={width ? `${width}px` : '28rem'} data-testid="backlog-drag-preview">
-  {@render card(parent, true)}
+  {#if parent}{@render card(parent, true)}{/if}
   {#each shown as item (item.id)}
-    <div class="pl-6">{@render card(item, false)}</div>
+    <div class:pl-6={!!parent}>{@render card(item, false)}</div>
   {/each}
   {#if hiddenCount > 0}
-    <div class="pl-6">
+    <div class:pl-6={!!parent}>
       <div class="rounded-md border border-dashed px-3 py-1.5 text-xs bg-[color:var(--ds-surface-raised)] border-[color:var(--ds-border)] text-[color:var(--ds-text-subtle)]"
         data-testid="backlog-drag-preview-more">
         {t('collections.dragPreviewMore', { count: hiddenCount })}

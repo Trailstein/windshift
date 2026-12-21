@@ -138,17 +138,20 @@ export function layoutSectionByGroup(items, groupsByItemId, groupOrder) {
 }
 
 /**
- * @param {Array<{ id: number }>} rankedGroups parents in rank order
- * @param {number} draggedId
+ * @param {Array<{ id: number }>} siblings
+ * @param {number[]} draggedIds in backlog order
  * @param {number} targetId
  * @param {'top'|'bottom'} edge
  * @returns {{ previous_item_id: number|null, next_item_id: number|null }|null}
  */
-export function groupReorderNeighbors(rankedGroups, draggedId, targetId, edge) {
-  const others = rankedGroups.filter((parent) => parent.id !== draggedId);
-  const targetIndex = others.findIndex((parent) => parent.id === targetId);
+export function backlogReorderNeighbors(siblings, draggedIds, targetId, edge) {
+  const moving = new Set(draggedIds);
+  const others = siblings.filter((item) => !moving.has(item.id));
+  if (siblings.length - others.length !== draggedIds.length) return null;
+  const targetIndex = others.findIndex((item) => item.id === targetId);
   if (targetIndex === -1) return null;
   const previousIndex = edge === 'top' ? targetIndex - 1 : targetIndex;
+  if (draggedIds.every((id, index) => siblings[previousIndex + 1 + index]?.id === id)) return null;
   return {
     previous_item_id: others[previousIndex]?.id ?? null,
     next_item_id: others[previousIndex + 1]?.id ?? null,

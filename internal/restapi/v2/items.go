@@ -103,8 +103,9 @@ type itemReparentRequest struct {
 }
 
 type itemRankRequest struct {
-	PreviousItemID *int `json:"previous_item_id"`
-	NextItemID     *int `json:"next_item_id"`
+	PreviousItemID   *int  `json:"previous_item_id"`
+	NextItemID       *int  `json:"next_item_id"`
+	FollowingItemIDs []int `json:"following_item_ids,omitempty"`
 }
 
 type itemTransitionRequest struct {
@@ -735,7 +736,9 @@ func registerItemReadRoutes(builder *routeBuilder, app *services.ItemApplication
 		if err != nil {
 			return nil, err
 		}
-		result, err := app.UpdateRank(r.Context(), auditActor(r, user), id, services.ItemRankInput{PreviousItemID: input.PreviousItemID, NextItemID: input.NextItemID})
+		result, err := app.UpdateRank(r.Context(), auditActor(r, user), id, services.ItemRankInput{
+			PreviousItemID: input.PreviousItemID, NextItemID: input.NextItemID, FollowingItemIDs: input.FollowingItemIDs,
+		})
 		return result, itemError(err)
 	})
 	builder.Read(path+"/available-transitions", AuthAuthenticated, []string{"items:read"}, func(r *http.Request) (services.ItemTransitionSummary, error) {

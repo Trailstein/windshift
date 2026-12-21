@@ -37,8 +37,8 @@
   import BacklogDragPreview from './BacklogDragPreview.svelte';
   import {
     backlogGroupCollapseKey,
+    backlogReorderNeighbors,
     groupHeaderDragKey,
-    groupReorderNeighbors,
     needsGroupAncestors,
     rankGroups,
     resolveBacklogGrouping,
@@ -436,24 +436,32 @@
     return !!item && workspacePermissions.canEdit(item.workspace_id ?? workspaceId);
   }
 
+  function draggingSelection(id) {
+    return selection.selectedCount > 1 && selection.selectedIdSet.has(id);
+  }
+
   function canDragGroup(groupId, children) {
-    return !search.active && (canEdit(backlogItemsById.get(groupId)) ||
+    return !search.active && !draggingSelection(groupId) && (canEdit(backlogItemsById.get(groupId)) ||
       (children.length > 0 && children.every(canEdit)));
   }
 
-  async function reorderGroup(draggedId, targetId, edge) {
-    if (!canEdit(backlogItemsById.get(draggedId))) return;
-    const neighbors = groupReorderNeighbors(rankedGroups, draggedId, targetId, edge);
-    if (!neighbors || pendingActionItemIds.has(draggedId)) return;
-    setItemActionPending(draggedId, true);
+  async function reorderBacklogRows(siblings, ids, targetId, edge) {
+    if (ids.some(id => !canEdit(backlogItemsById.get(id)) || pendingActionItemIds.has(id))) return;
+    const neighbors = backlogReorderNeighbors(siblings, ids, targetId, edge);
+    if (!neighbors) return;
+    const [first, ...following] = ids;
+    setItemActionPending(ids, true);
     try {
-      await items.updateFracIndex(draggedId, neighbors);
-      reloadCollection();
+      await items.updateFracIndex(first, {
+        ...neighbors,
+        following_item_ids: following.length ? following : undefined,
+      });
     } catch (error) {
-      console.error('Failed to reorder group:', error);
+      console.error('Failed to reorder backlog rows:', error);
       errorToast(t('collections.backlogActionFailed'));
     } finally {
-      setItemActionPending(draggedId, false);
+      setItemActionPending(ids, false);
+      reloadCollection();
     }
   }
 
@@ -480,6 +488,26 @@
     return targetGroupId != null && targetGroupId !== data.groupId && data.reorderable ? 'reorder' : null;
   }
 
+  function showDragPreview(element, nativeSetDragImage, moving, parent = null) {
+    if (!moving.length) return;
+    setCustomNativeDragPreview({
+      nativeSetDragImage,
+      getOffset: pointerOutsideOfPreview({ x: '12px', y: '8px' }),
+      render: ({ container }) => {
+        const preview = mount(BacklogDragPreview, {
+          target: container,
+          props: {
+            parent,
+            items: moving,
+            width: element.getBoundingClientRect().width,
+            workspace, itemTypes, statuses, priorities, statusCategories, visibleFields,
+          },
+        });
+        return () => unmount(preview);
+      },
+    });
+  }
+
   function registerGroupHeader(element, groupId) {
     const sectionKey = () => element.dataset.sectionId || 'unassigned';
     const headerKey = () => groupHeaderDragKey(sectionKey(), groupId);
@@ -498,39 +526,10 @@
         };
       },
       onGenerateDragPreview: ({ nativeSetDragImage }) => {
-        const moving = groupItemsIn(sectionKey(), groupId);
-        if (moving.length === 0) return;
-        setCustomNativeDragPreview({
-          nativeSetDragImage,
-          getOffset: pointerOutsideOfPreview({ x: '12px', y: '8px' }),
-          render: ({ container }) => {
-            const preview = mount(BacklogDragPreview, {
-              target: container,
-              props: {
-                parent: groupRecord(groupId),
-                items: moving,
-                width: element.getBoundingClientRect().width,
-                workspace, itemTypes, statuses, priorities, statusCategories, visibleFields,
-              },
-            });
-            return () => unmount(preview);
-          },
-        });
+        showDragPreview(element, nativeSetDragImage, groupItemsIn(sectionKey(), groupId), groupRecord(groupId));
       },
       canDrop: ({ source }) =>
         virtualDropAllowed(source.data) && groupDropMode(source.data, sectionKey(), groupId) !== null,
-      onDragStart: () => {
-        document.body.classList.add('is-dragging');
-        for (const item of groupItemsIn(sectionKey(), groupId)) {
-          dragState.set(item.id, { isDragging: true, closestEdge: null });
-        }
-        dragState = new Map(dragState);
-      },
-      onDragEnd: () => {
-        document.body.classList.remove('is-dragging');
-        dragState = new Map([...dragState].map(([id]) => [id, { isDragging: false, closestEdge: null }]));
-        sectionDropHighlight = new Map();
-      },
       onEnter: (closestEdge, source) => {
         const mode = groupDropMode(source.data, sectionKey(), groupId);
         if (mode === 'reorder') setGroupDragEdge(headerKey(), closestEdge);
@@ -545,7 +544,7 @@
         setGroupDragEdge(headerKey(), null);
         const mode = groupDropMode(data, sectionKey(), groupId);
         if (!mode || !claimVirtualDrop(data)) return;
-        if (mode === 'reorder' && closestEdge) void reorderGroup(data.groupId, groupId, closestEdge);
+        if (mode === 'reorder' && closestEdge) void reorderBacklogRows(rankedGroups, [data.groupId], groupId, closestEdge);
         else if (mode === 'move') void moveGroup(data, sectionKey());
       },
     });
@@ -803,17 +802,19 @@
     });
   }
 
-  function setItemActionPending(itemId, pending) {
+  function setItemActionPending(ids, pending) {
     const next = new Set(pendingActionItemIds);
-    if (pending) next.add(itemId);
-    else next.delete(itemId);
+    for (const id of ids) {
+      if (pending) next.add(id);
+      else next.delete(id);
+    }
     pendingActionItemIds = next;
   }
 
   async function moveItemToBoundary(item, boundary) {
     if (!canEdit(item)) return;
     if (pendingActionItemIds.has(item.id)) return;
-    setItemActionPending(item.id, true);
+    setItemActionPending([item.id], true);
 
     try {
       const boundaryItem = await items.getBacklogBoundary(
@@ -837,14 +838,14 @@
       console.error(`Failed to move backlog item to ${boundary}:`, error);
       errorToast(t('collections.backlogActionFailed'));
     } finally {
-      setItemActionPending(item.id, false);
+      setItemActionPending([item.id], false);
     }
   }
 
   async function assignItemToIteration(item, iteration) {
     if (!canEdit(item)) return;
     if (pendingActionItemIds.has(item.id)) return;
-    setItemActionPending(item.id, true);
+    setItemActionPending([item.id], true);
 
     try {
       if (iteration.status === 'active') {
@@ -861,7 +862,7 @@
       console.error('Failed to assign backlog item to iteration:', error);
       errorToast(t('collections.backlogActionFailed'));
     } finally {
-      setItemActionPending(item.id, false);
+      setItemActionPending([item.id], false);
     }
   }
 
@@ -927,6 +928,10 @@
    * @returns {'edge'|'section'|null}
    */
   function itemDropMode(data, targetItemId, targetKey) {
+    if (data?.type === 'backlog-selection') {
+      return !search.active && !isSectionClosed(targetKey) && data.sectionId === targetKey &&
+        data.groupId === groupOf(targetItemId) && !data.selectedIds.has(targetItemId) ? 'edge' : null;
+    }
     if (data?.type !== 'work-item' || !canEdit(data.item) || data.item.id === targetItemId || isSectionClosed(targetKey)) return null;
     if (groupOf(data.item.id) === groupOf(targetItemId)) return 'edge';
     return sectionHasItem(targetKey, data.item.id) ? null : 'section';
@@ -934,9 +939,19 @@
 
   $effect(() => {
     const stopMonitor = monitorForElements({
-      canMonitor: ({ source }) => source.data?.type === 'work-item' || source.data?.type === 'backlog-group',
-      onDragStart: () => preventUnhandled.start(),
-      onDrop: () => preventUnhandled.stop(),
+      canMonitor: ({ source }) => backlogListElement?.contains(source.element) &&
+        ['work-item', 'backlog-group', 'backlog-selection'].includes(String(source.data.type)),
+      onDragStart: ({ source }) => {
+        preventUnhandled.start();
+        const data = /** @type {any} */ (source.data);
+        const ids = data.type === 'work-item' ? [data.item.id] : data.itemIds;
+        dragState = new Map(ids.map(id => [id, { isDragging: true, closestEdge: null }]));
+      },
+      onDrop: () => {
+        preventUnhandled.stop();
+        dragState = new Map();
+        sectionDropHighlight = new Map();
+      },
     });
     return () => {
       stopMonitor();
@@ -944,16 +959,40 @@
     };
   });
 
+  function canDragBacklogItem(itemId, sectionId) {
+    if (!draggingSelection(itemId)) return canEdit(backlogItemsById.get(itemId));
+    if (search.active || selection.bulkBusy || isSectionClosed(sectionId)) return false;
+    const groupId = groupOf(itemId);
+    const iterationId = sectionIterationId(sectionId);
+    return selection.selectedItems.length === selection.selectedCount && selection.selectedItems.every(item =>
+      canEdit(item) && !pendingActionItemIds.has(item.id) && (item.iteration_id ?? null) === iterationId &&
+      item.id !== groupId && groupOf(item.id) === groupId
+    );
+  }
+
   function registerBacklogItem(element, itemId) {
-    dragState.set(itemId, { isDragging: false, closestEdge: null });
     const sectionKey = () => element.dataset.sectionId || 'unassigned';
 
     const cleanup = registerReorderable({
       element,
-      canDrag: () => canEdit(backlogItemsById.get(itemId)),
+      canDrag: () => canDragBacklogItem(itemId, sectionKey()),
       getDragData: () => {
+        if (draggingSelection(itemId)) {
+          return {
+            type: 'backlog-selection',
+            sectionId: sectionKey(),
+            groupId: groupOf(itemId),
+            selectedIds: selection.selectedIdSet,
+            itemIds: selection.selectedItems.map(item => item.id),
+          };
+        }
         const item = backlogItemsById.get(itemId);
         return { item, type: 'work-item', sectionId: sectionKey() };
+      },
+      onGenerateDragPreview: ({ nativeSetDragImage, source }) => {
+        if (source.data.type === 'backlog-selection') {
+          showDragPreview(element, nativeSetDragImage, selection.selectedItems);
+        }
       },
       getDropData: () => ({ sectionId: sectionKey() }),
       canDrop: ({ source }) => {
@@ -962,16 +1001,6 @@
         if (!virtualDropAllowed(data)) return false;
         if (data.type === 'backlog-group') return groupDropMode(data, sectionKey()) === 'move';
         return itemDropMode(data, itemId, sectionKey()) !== null;
-      },
-      onDragStart: () => {
-        document.body.classList.add('is-dragging');
-        dragState.set(itemId, { ...(dragState.get(itemId) || {}), isDragging: true });
-        dragState = new Map(dragState);
-      },
-      onDragEnd: () => {
-        document.body.classList.remove('is-dragging');
-        dragState = new Map([...dragState].map(([id]) => [id, { isDragging: false, closestEdge: null }]));
-        sectionDropHighlight = new Map();
       },
       onEnter: (closestEdge, source) => {
         const data = /** @type {any} */ (source.data);
@@ -998,7 +1027,12 @@
         const mode = itemDropMode(data, itemId, key);
         if (!item || !mode) return;
         if (mode === 'edge' && closestEdge && claimVirtualDrop(data)) {
-          handleEdgeBasedDrop(data.item, item, closestEdge, { sectionId: key });
+          if (data.type === 'backlog-selection') {
+            const siblings = groupItemsIn(key, data.groupId);
+            void reorderBacklogRows(siblings, data.itemIds, itemId, closestEdge);
+          } else {
+            handleEdgeBasedDrop(data.item, item, closestEdge, { sectionId: key });
+          }
         } else if (mode === 'section' && claimVirtualDrop(data)) {
           void moveItemsToSection([data.item], key);
         }

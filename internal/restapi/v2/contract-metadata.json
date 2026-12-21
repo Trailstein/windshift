@@ -8386,7 +8386,7 @@
     },
     "/items/{item_id}/rank": {
       "patch": {
-        "description": "Patch item rank. The operation uses JSON Merge Patch: omitted fields remain unchanged and documented nullable fields accept null. Unknown fields are rejected.",
+        "description": "Place the item between previous_item_id and next_item_id. A null bound indicates the start or end. Supply following_item_ids to move the path item and those items, in that order, as one atomic block of up to 500 distinct items. Blocks require at least one neighbor, the same iteration for all items and neighbors, and edit permission on every moved item. Returns the path item.",
         "parameters": [
           {
             "Name": "item_id",

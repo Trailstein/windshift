@@ -566,13 +566,78 @@ func fracIndexJitter() string {
 //
 // prevID / nextID may be nil to indicate "start of list" / "end of list".
 func MoveItemBetween(db database.Database, itemID int, prevID, nextID *int) (string, error) {
+	return moveItemsBetween(context.Background(), db, []int{itemID}, prevID, nextID, nil)
+}
+
+// MoveItemBlockBetween moves an ordered selection in one transaction, checking
+// the authorized workspace snapshot under the same locks as the rank write.
+func MoveItemBlockBetween(ctx context.Context, db database.Database, ids []int, prevID, nextID *int, owners map[int]int) error {
+	if len(ids) < 2 || (prevID == nil && nextID == nil) {
+		return ErrConflict
+	}
+	_, err := moveItemsBetween(ctx, db, ids, prevID, nextID, owners)
+	return err
+}
+
+func lockRankBlock(ctx context.Context, tx database.Tx, driver string, ids []int, owners map[int]int) error {
+	clause, args := inPlaceholders(ids)
+	query := "SELECT id, workspace_id, iteration_id FROM items WHERE id IN (" + clause + ") ORDER BY id"
+	if database.IsPostgresDriver(driver) {
+		query += " FOR UPDATE"
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var section sql.NullInt64
+	count := 0
+	for rows.Next() {
+		var id, workspaceID int
+		var iteration sql.NullInt64
+		if err := rows.Scan(&id, &workspaceID, &iteration); err != nil {
+			return err
+		}
+		if owners[id] != workspaceID || (count > 0 && iteration != section) {
+			return ErrConflict
+		}
+		section = iteration
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return ErrConflict
+	}
+	return nil
+}
+
+func moveItemsBetween(ctx context.Context, db database.Database, ids []int, prevID, nextID *int, owners map[int]int) (string, error) {
+	itemID := ids[0]
 	driver := db.GetDriverName()
+	var lockIDs []int
+	excludeID := itemID
+	if len(ids) > 1 {
+		excludeID = 0
+		lockIDs = append(lockIDs, ids...)
+		for _, neighbor := range []*int{prevID, nextID} {
+			if neighbor != nil {
+				lockIDs = append(lockIDs, *neighbor)
+			}
+		}
+	}
 	var lastErr error
 	for attempt := 0; attempt < FracIndexMaxRetries; attempt++ {
 		requestGlobalMigration := false
 		key, err := database.WithTxResult(db, func(tx database.Tx) (string, error) {
 			if err := acquireGlobalRankMutationLock(tx, driver); err != nil {
 				return "", err
+			}
+			if len(lockIDs) > 0 {
+				if err := lockRankBlock(ctx, tx, driver, lockIDs, owners); err != nil {
+					return "", err
+				}
 			}
 			prev, perr := readFracIndexForUpdate(tx, prevID, driver)
 			if perr != nil {
@@ -582,11 +647,14 @@ func MoveItemBetween(db database.Database, itemID int, prevID, nextID *int) (str
 			if nerr != nil {
 				return "", nerr
 			}
-			newKey, kerr := chooseMoveFracIndex(tx, itemID, prev, next, driver)
+			if len(ids) > 1 && next != "" && prev >= next {
+				return "", ErrConflict
+			}
+			keys, kerr := chooseMoveFracIndexes(tx, excludeID, prev, next, driver, len(ids))
 			if kerr != nil {
 				return "", fmt.Errorf("compute key between %q and %q: %w", prev, next, kerr)
 			}
-			if len(newKey) > fracIndexRebalanceLengthThreshold {
+			if newKey := longestRank(keys); len(newKey) > fracIndexRebalanceLengthThreshold {
 				rank, parseErr := ParseGlobalRank(newKey)
 				if parseErr != nil {
 					return "", fmt.Errorf("parse overlong move key %q: %w", newKey, parseErr)
@@ -608,10 +676,11 @@ func MoveItemBetween(db database.Database, itemID int, prevID, nextID *int) (str
 					if nerr != nil {
 						return "", nerr
 					}
-					newKey, kerr = chooseMoveFracIndex(tx, itemID, prev, next, driver)
+					keys, kerr = chooseMoveFracIndexes(tx, itemID, prev, next, driver, len(ids))
 					if kerr != nil {
 						return "", fmt.Errorf("compute key after local rebalance between %q and %q: %w", prev, next, kerr)
 					}
+					newKey = longestRank(keys)
 				}
 				if len(newKey) > fracIndexRebalanceLengthThreshold {
 					slog.Warn("frac_index local rebalance left a long move key",
@@ -620,10 +689,11 @@ func MoveItemBetween(db database.Database, itemID int, prevID, nextID *int) (str
 						slog.String("component", "fracindex"))
 				}
 			}
-			if _, eerr := tx.Exec("UPDATE items SET frac_index = ? WHERE id = ?", newKey, itemID); eerr != nil {
-				return "", eerr
+			updates := make([]fracIndexUpdate, len(ids))
+			for i, id := range ids {
+				updates[i] = fracIndexUpdate{id: int64(id), key: keys[i]}
 			}
-			return newKey, nil
+			return keys[0], updateFracIndexes(tx, updates)
 		})
 		if err == nil {
 			if requestGlobalMigration {
@@ -642,6 +712,16 @@ func MoveItemBetween(db database.Database, itemID int, prevID, nextID *int) (str
 			slog.String("component", "fracindex"))
 	}
 	return "", fmt.Errorf("move item %d failed after %d transaction retries: %w", itemID, FracIndexMaxRetries, lastErr)
+}
+
+func longestRank(keys []string) string {
+	var longest string
+	for _, key := range keys {
+		if len(key) > len(longest) {
+			longest = key
+		}
+	}
+	return longest
 }
 
 func requestGlobalRankMigrationAfterHotGap(db database.Database, itemID int) {
@@ -667,34 +747,24 @@ func requestGlobalRankMigrationAfterHotGap(db database.Database, itemID int) {
 		slog.String("component", "fracindex"))
 }
 
-// chooseMoveFracIndex finds a globally unique bucket-prefixed key within
-// filtered-view bounds. It uses the nearest global neighbor to avoid
-// deterministic collisions with items outside the view while preserving the
-// requested open interval.
-func chooseMoveFracIndex(tx database.Tx, itemID int, prev, next, driver string) (string, error) {
+// chooseMoveFracIndexes allocates the entire block in one empty global gap.
+// Exclude only a single moving row or a temporary rebalance key: during a
+// batch write every old rank must stay clear of all new ranks.
+func chooseMoveFracIndexes(tx database.Tx, excludeID int, prev, next, driver string, count int) ([]string, error) {
 	if prev == "" && next == "" {
-		// Move to the global end: continue after the current maximum.
-		maxKey, found, err := readGlobalBoundaryFracIndexForUpdate(tx, itemID, "DESC", driver)
+		maxKey, found, err := readGlobalBoundaryFracIndexForUpdate(tx, excludeID, "DESC", driver)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		if !found {
-			base, bucket, err := freshGlobalRankKey(tx)
-			if err != nil {
-				return "", err
-			}
-			base += fracIndexJitter()
-			return EncodeGlobalRank(bucket, base)
+		if found {
+			return globalRanksBetween(tx, maxKey, "", count)
 		}
-		rank, err := ParseGlobalRank(maxKey)
+		base, bucket, err := freshGlobalRankKey(tx)
 		if err != nil {
-			return "", fmt.Errorf("parse max rank %q: %w", maxKey, err)
+			return nil, err
 		}
-		fraction, err := KeyBetween(rank.Fraction, "")
-		if err != nil {
-			return "", err
-		}
-		return EncodeGlobalRank(rank.Bucket, fraction)
+		key, err := EncodeGlobalRank(bucket, base+fracIndexJitter())
+		return []string{key}, err
 	}
 
 	// Narrow filtered-view bounds to the nearest actual global neighbor. This
@@ -702,9 +772,9 @@ func chooseMoveFracIndex(tx database.Tx, itemID int, prev, next, driver string) 
 	effectivePrev := prev
 	effectiveNext := next
 	if prev == "" {
-		maxBelowNext, found, err := readBoundedFracIndexForUpdate(tx, itemID, "frac_index < ?", []any{next}, "DESC", driver)
+		maxBelowNext, found, err := readBoundedFracIndexForUpdate(tx, excludeID, "frac_index < ?", []any{next}, "DESC", driver)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if found {
 			effectivePrev = maxBelowNext
@@ -716,32 +786,32 @@ func chooseMoveFracIndex(tx database.Tx, itemID int, prev, next, driver string) 
 			where += " AND frac_index < ?"
 			args = append(args, next)
 		}
-		minAbovePrev, found, err := readBoundedFracIndexForUpdate(tx, itemID, where, args, "ASC", driver)
+		minAbovePrev, found, err := readBoundedFracIndexForUpdate(tx, excludeID, where, args, "ASC", driver)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if found {
 			effectiveNext = minAbovePrev
 		}
 	}
 
-	return globalRankBetween(tx, effectivePrev, effectiveNext)
+	return globalRanksBetween(tx, effectivePrev, effectiveNext, count)
 }
 
-func globalRankBetween(tx database.Tx, lowerValue, upperValue string) (string, error) {
+func globalRanksBetween(tx database.Tx, lowerValue, upperValue string, count int) ([]string, error) {
 	lowerFraction, lowerBucket, err := splitGlobalRankBound(lowerValue)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	upperFraction, upperBucket, err := splitGlobalRankBound(upperValue)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	var bucket GlobalRankBucket
 	switch {
 	case lowerBucket == nil && upperBucket == nil:
-		return "", fmt.Errorf("global rank move has no bounds")
+		return nil, fmt.Errorf("global rank move has no bounds")
 	case lowerBucket == nil:
 		bucket = *upperBucket
 	case upperBucket == nil:
@@ -751,27 +821,27 @@ func globalRankBetween(tx database.Tx, lowerValue, upperValue string) (string, e
 	default:
 		state, err := loadGlobalRankState(tx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if state.Phase != GlobalRankPhaseMigrating && state.Phase != GlobalRankPhasePaused {
-			return "", fmt.Errorf("global rank bounds use different buckets outside an active migration: %d and %d", *lowerBucket, *upperBucket)
+			return nil, fmt.Errorf("global rank bounds use different buckets outside an active migration: %d and %d", *lowerBucket, *upperBucket)
 		}
 		if state.TargetBucket == nil || state.Direction == nil {
-			return "", fmt.Errorf("global rank migration has no target or direction")
+			return nil, fmt.Errorf("global rank migration has no target or direction")
 		}
 		validFrontierPair := *state.Direction == GlobalRankDirectionHighToLow &&
 			*lowerBucket == state.ActiveBucket && *upperBucket == *state.TargetBucket
 		validFrontierPair = validFrontierPair || (*state.Direction == GlobalRankDirectionLowToHigh &&
 			*lowerBucket == *state.TargetBucket && *upperBucket == state.ActiveBucket)
 		if !validFrontierPair {
-			return "", fmt.Errorf("global rank bounds %d and %d do not match the migration frontier", *lowerBucket, *upperBucket)
+			return nil, fmt.Errorf("global rank bounds %d and %d do not match the migration frontier", *lowerBucket, *upperBucket)
 		}
 		if state.Frontier == nil {
-			return "", fmt.Errorf("global rank migration has mixed buckets without a frontier")
+			return nil, fmt.Errorf("global rank migration has mixed buckets without a frontier")
 		}
 		frontier, err := ParseGlobalRank(*state.Frontier)
 		if err != nil || frontier.Bucket != state.ActiveBucket {
-			return "", fmt.Errorf("global rank migration has invalid frontier %q", *state.Frontier)
+			return nil, fmt.Errorf("global rank migration has invalid frontier %q", *state.Frontier)
 		}
 		// Keep the new row in the active bucket so the worker will migrate it.
 		// Target-bucket payloads are freshly balanced and therefore are not
@@ -779,23 +849,24 @@ func globalRankBetween(tx database.Tx, lowerValue, upperValue string) (string, e
 		// supplies the opposite fractional bound and ensures the new rank remains
 		// inside the worker's unprocessed active-bucket range.
 		bucket = state.ActiveBucket
-		var fraction string
 		if *state.Direction == GlobalRankDirectionHighToLow {
-			fraction, err = KeyBetween(lowerFraction, frontier.Fraction)
+			upperFraction = frontier.Fraction
 		} else {
-			fraction, err = KeyBetween(frontier.Fraction, upperFraction)
+			lowerFraction = frontier.Fraction
 		}
-		if err != nil {
-			return "", err
-		}
-		return EncodeGlobalRank(bucket, fraction)
 	}
 
-	fraction, err := KeyBetween(lowerFraction, upperFraction)
+	keys, err := generateEvenlySpacedFracKeys(lowerFraction, upperFraction, count)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return EncodeGlobalRank(bucket, fraction)
+	for i, fraction := range keys {
+		keys[i], err = EncodeGlobalRank(bucket, fraction)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
 }
 
 func splitGlobalRankBound(value string) (string, *GlobalRankBucket, error) {
