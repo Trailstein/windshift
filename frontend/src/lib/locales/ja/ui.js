@@ -1,4 +1,12 @@
 export default {
+  items: {
+    compareDescriptions: '説明を比較',
+    currentDescription: '現在の説明',
+    previousDescription: 'この変更前の説明',
+    restoreDescription: '以前の説明を復元',
+    descriptionDraftOpen: '復元する前に説明の編集内容を保存するか、キャンセルしてください。',
+    descriptionComparisonStale: '説明が変更されました。比較画面を開き直して最新のバージョンを確認してください。',
+  },
   pickers: {
     selectStatus: 'ステータスを選択',
     selectTeam: 'チームを選択',

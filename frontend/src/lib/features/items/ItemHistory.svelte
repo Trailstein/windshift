@@ -8,6 +8,8 @@
 	import User from '@lucide/svelte/icons/user';
 	import Bot from '@lucide/svelte/icons/bot';
 	import AlertBox from '../../components/AlertBox.svelte';
+	import Button from '../../components/Button.svelte';
+	import ItemDescriptionHistoryDialog from './ItemDescriptionHistoryDialog.svelte';
 	import EmptyState from '../../components/EmptyState.svelte';
 	import Tooltip from '../../components/Tooltip.svelte';
 	import { t } from '../../stores/i18n.svelte.js';
@@ -20,8 +22,9 @@
 		loadAttributedItemHistory
 	} from './activityAttributionData.js';
 
-	let { itemId } = $props();
+	let { itemId, canEdit = false } = $props();
 
+	let previousDescription = $state(null);
 	let history = $state([]);
 	let loading = $state(true);
 	let error = $state('');
@@ -417,6 +420,16 @@
 									<span class="old">{formatValue(change.old_value, change.resolved_old_value)}</span>
 									<span class="arrow">→</span>
 									<span class="new">{formatValue(change.new_value, change.resolved_new_value)}</span>
+									{#if change.field_name === 'description' && change.old_value}
+										<Button
+											variant="link"
+											size="small"
+											dataTestid="item-history-compare-description"
+											onclick={() => previousDescription = change.old_value}
+										>
+											{t('items.compareDescriptions')}
+										</Button>
+									{/if}
 								{/if}
 							</div>
 						{/each}
@@ -426,6 +439,16 @@
 		</ul>
 	{/if}
 </div>
+
+{#if previousDescription !== null}
+	<ItemDescriptionHistoryDialog
+		{itemId}
+		{canEdit}
+		previous={previousDescription}
+		onclose={() => previousDescription = null}
+		onrestored={loadHistory}
+	/>
+{/if}
 
 <style>
 	.item-history {

@@ -494,6 +494,12 @@ export default {
     // Item Detail Description
     enterDescription: 'Enter description...',
     clickToEditDescription: 'Click to edit description',
+    compareDescriptions: 'Compare descriptions',
+    currentDescription: 'Current description',
+    previousDescription: 'Description before this change',
+    restoreDescription: 'Restore previous description',
+    descriptionDraftOpen: 'Save or cancel your description edits before restoring.',
+    descriptionComparisonStale: 'The description changed. Reopen the comparison to see the latest version.',
     descriptionChangedElsewhere: 'The description changed elsewhere. Saving your edits replaces the newer version. Cancel to see it.',
     clickToAddDescription: 'Click to add description',
     noDescriptionProvided: 'No description provided - click to add one',

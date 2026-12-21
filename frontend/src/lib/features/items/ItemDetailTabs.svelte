@@ -712,7 +712,9 @@
           </EmptyState>
         {/if}
       {:else if effectiveTab === 'history'}
-        <ItemHistory itemId={item.id} />
+        {#key item.id}
+          <ItemHistory itemId={item.id} {canEdit} />
+        {/key}
       {:else if effectiveTab === 'agent-log'}
         <ItemAgentLog itemId={item.id} workspaceId={item.workspace_id} />
       {/if}
