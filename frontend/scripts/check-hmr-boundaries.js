@@ -6,7 +6,7 @@
 // not. Any JS module with an importer chain to `main.js` that avoids a Svelte
 // component therefore reloads the whole page.
 
-import { readFile } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -59,58 +59,28 @@ function isModuleFile(file) {
  */
 function maskComments(source) {
   let result = '';
-  let index = 0;
-  let quote = null;
-
-  while (index < source.length) {
-    const character = source[index];
-
-    if (quote) {
-      result += character;
-      if (character === '\\') {
-        result += source[index + 1] ?? '';
-        index += 2;
-        continue;
+  let start = 0;
+  const tokens = /['"`]|\/\/|\/\*/g;
+  let match;
+  while ((match = tokens.exec(source)) !== null) {
+    const token = match[0];
+    if (token.length === 1) {
+      let index = tokens.lastIndex;
+      while (index < source.length && source[index] !== token) {
+        index += source[index] === '\\' ? 2 : 1;
       }
-      if (character === quote) quote = null;
-      index += 1;
+      tokens.lastIndex = index + 1;
       continue;
     }
 
-    if (character === '"' || character === "'" || character === '`') {
-      quote = character;
-      result += character;
-      index += 1;
-      continue;
-    }
-
-    if (character === '/' && source[index + 1] === '/') {
-      while (index < source.length && source[index] !== '\n') {
-        result += ' ';
-        index += 1;
-      }
-      continue;
-    }
-
-    if (character === '/' && source[index + 1] === '*') {
-      result += '  ';
-      index += 2;
-      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) {
-        result += ' ';
-        index += 1;
-      }
-      if (index < source.length) {
-        result += '  ';
-        index += 2;
-      }
-      continue;
-    }
-
-    result += character;
-    index += 1;
+    result += `${source.slice(start, match.index)} `;
+    const terminator = token === '//' ? '\n' : '*/';
+    const end = source.indexOf(terminator, tokens.lastIndex);
+    if (end === -1) return result;
+    start = token === '//' ? end : end + terminator.length;
+    tokens.lastIndex = start;
   }
-
-  return result;
+  return result + source.slice(start);
 }
 
 /**
@@ -135,7 +105,7 @@ export function extractImportSpecifiers(source) {
  * Resolve a relative import specifier to a file on disk.
  * @param {string} fromFile absolute path of the importing file
  * @param {string} specifier raw specifier
- * @param {(candidate: string) => Promise<boolean>} [exists]
+ * @param {(candidate: string) => boolean | Promise<boolean>} [exists]
  * @returns {Promise<string|null>} absolute path, or null for bare/bundled imports
  */
 export async function resolveSpecifier(fromFile, specifier, exists = fileExists) {
@@ -154,18 +124,13 @@ export async function resolveSpecifier(fromFile, specifier, exists = fileExists)
   return null;
 }
 
-async function fileExists(file) {
-  try {
-    const { stat } = await import('node:fs/promises');
-    return (await stat(file)).isFile();
-  } catch {
-    return false;
-  }
+function fileExists(file) {
+  return statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 /**
  * Build the importer graph for every module reachable from the entry.
- * @param {{ srcDir: string, entry?: string, exists?: (file: string) => Promise<boolean> }} options
+ * @param {{ srcDir: string, entry?: string, exists?: (file: string) => boolean | Promise<boolean> }} options
  * @returns {Promise<Map<string, Set<string>>>} module -> absolute importer paths
  */
 export async function buildImporterGraph({ srcDir, entry = defaultEntry, exists = fileExists }) {
@@ -173,17 +138,21 @@ export async function buildImporterGraph({ srcDir, entry = defaultEntry, exists 
   const importers = new Map([[entryFile, new Set()]]);
   const queue = [entryFile];
   const unresolved = [];
+  const files = new Map();
+  function cachedExists(candidate) {
+    if (!files.has(candidate)) files.set(candidate, exists(candidate));
+    return files.get(candidate);
+  }
 
   while (queue.length > 0) {
     const file = queue.shift();
-    const source = await readFile(file, 'utf8');
+    const source = readFileSync(file, 'utf8');
     for (const specifier of extractImportSpecifiers(source)) {
-      const resolved = await resolveSpecifier(file, specifier, exists);
+      const resolved = await resolveSpecifier(file, specifier, cachedExists);
       if (resolved === null) {
         if (specifier.startsWith('.')) unresolved.push({ file, specifier });
         continue;
       }
-      // CSS, JSON and asset imports are leaves with no HMR graph of their own.
       if (!isModuleFile(resolved)) continue;
       if (!importers.has(resolved)) {
         importers.set(resolved, new Set());
