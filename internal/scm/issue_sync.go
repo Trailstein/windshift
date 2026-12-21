@@ -1362,10 +1362,10 @@ func (s *IssueSyncService) loadSyncJob(ctx context.Context, configID int, source
 }
 
 func (s *IssueSyncService) issueProvider(ctx context.Context, connectionID int) (IssueProvider, error) {
-	resolver := NewCredentialResolver(s.db, s.encryption, s.httpClients).WithoutProviderPAT()
+	resolver := NewCredentialResolver(s.db, s.encryption, s.httpClients).EnabledConnectionsOnly()
 	creds, err := resolver.GetCredentialsByConnectionID(ctx, connectionID)
 	if err != nil {
-		return nil, invalidSyncField("connection", "configure a workspace token or reconnect the workspace account in Source Control")
+		return nil, invalidSyncField("connection", "configure a workspace token, check the provider token or reconnect the workspace account in Source Control")
 	}
 	if creds.ProviderType != models.SCMProviderTypeGitHub && creds.ProviderType != models.SCMProviderTypeGitea {
 		return nil, unsupportedIssueSync()
@@ -1377,10 +1377,10 @@ func (s *IssueSyncService) issueProvider(ctx context.Context, connectionID int) 
 		}
 	case models.SCMAuthMethodPAT, models.SCMAuthMethodOAuth:
 		if creds.PersonalAccessToken == "" && creds.OAuthAccessToken == "" {
-			return nil, invalidSyncField("connection", "connect a workspace account or configure a workspace token in Source Control")
+			return nil, invalidSyncField("connection", "connect a workspace account or configure a workspace or provider token in Source Control")
 		}
 	default:
-		return nil, invalidSyncField("connection", "choose a workspace token, OAuth account or GitHub App installation")
+		return nil, invalidSyncField("connection", "choose a personal access token, OAuth account or GitHub App installation")
 	}
 	provider, err := resolver.CreateProvider(creds)
 	if err != nil {

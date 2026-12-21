@@ -1,4 +1,11 @@
 export default {
+  scmSettings: {
+    setWorkspaceToken: 'ワークスペースのトークンを設定',
+    replaceWorkspaceToken: 'ワークスペースのトークンを変更',
+    workspaceTokenHelp: 'このワークスペースでは既定でプロバイダーのトークンを使用します。ここで個人アクセストークンを設定すると、この接続ではそちらが優先されます。',
+    workspaceTokenSaved: 'ワークスペースのトークンを保存しました',
+    workspaceTokenFailed: 'ワークスペースのトークンを保存できませんでした',
+  },
   workspaceMembers: {
     roles: {
       viewer: {

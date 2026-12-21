@@ -393,7 +393,7 @@ func (h *SCMItemLinksHandler) RotateRepoWebhookSecret(w http.ResponseWriter, r *
 // repository without rotating its secret. Issue sync calls it once when it is
 // enabled so a denied registration is not retried on every poll.
 func (h SCMItemLinksHandler) EnsureManagedWebhook(ctx context.Context, repoID int) error {
-	h.credResolver = h.credResolver.WithoutProviderPAT()
+	h.credResolver = h.credResolver.EnabledConnectionsOnly()
 	access, err := h.webhookRepo.GetRepositoryAccess(ctx, repoID)
 	if err != nil {
 		return err
@@ -447,7 +447,7 @@ func (h SCMItemLinksHandler) EnsureManagedWebhook(ctx context.Context, repoID in
 // current issue-sync state. It updates an existing managed hook and never
 // registers a new one, so disabling sync does not create a hook.
 func (h SCMItemLinksHandler) RefreshManagedWebhookEvents(ctx context.Context, repoID int) error {
-	h.credResolver = h.credResolver.WithoutProviderPAT()
+	h.credResolver = h.credResolver.EnabledConnectionsOnly()
 	access, err := h.webhookRepo.GetRepositoryAccess(ctx, repoID)
 	if err != nil {
 		return err

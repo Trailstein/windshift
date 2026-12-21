@@ -28,6 +28,8 @@
   import Checkbox from '../components/Checkbox.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import Input from '../components/Input.svelte';
+  import TextField from '../components/TextField.svelte';
+  import FormModal from '../dialogs/FormModal.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import { safeHref } from '../utils/sanitize';
   import { loadWorkspaceSCMOverview } from './workspaceSCMData.js';
@@ -47,6 +49,7 @@
   // Modal state
   let showRepoSelector = $state(false);
   let selectedConnection = $state(null);
+  let tokenEditor = $state(null);
 
   // Repo automation settings (per-repo glob patterns) inline editor.
   // Keyed by repo id; null means "not currently open."
@@ -129,12 +132,36 @@
     }
   }
 
+  function workspaceTokenLabel(conn) {
+    return authStatuses[conn.id]?.has_workspace_pat
+      ? t('scmSettings.replaceWorkspaceToken')
+      : t('scmSettings.setWorkspaceToken');
+  }
+
+  async function saveWorkspaceToken() {
+    const editor = tokenEditor;
+    if (!editor?.token.trim() || editor.saving) return;
+    const { id } = editor.connection;
+    editor.saving = true;
+    try {
+      await workspaceSCM.setWorkspacePAT(workspaceId, id, editor.token.trim());
+      authStatuses[id].has_workspace_pat = true;
+      authStatuses[id].is_authenticated = true;
+      if (tokenEditor === editor) tokenEditor = null;
+      successToast(t('scmSettings.workspaceTokenSaved'));
+    } catch {
+      editor.saving = false;
+      errorToast(t('scmSettings.workspaceTokenFailed'));
+    }
+  }
+
   async function connectProvider(provider) {
     try {
       const newConn = await workspaceSCM.createConnection(workspaceId, {
         scm_provider_id: provider.id
       });
       connections = [...connections, newConn];
+      authStatuses[newConn.id] = { auth_method: provider.auth_method };
       // Update provider status
       availableProviders = availableProviders.map(p =>
         p.id === provider.id ? { ...p, is_connected: true } : p
@@ -390,10 +417,10 @@
           <div data-testid={`scm-connection-${conn.id}`} class="rounded-lg border overflow-hidden" style="border-color: var(--ds-border); background-color: var(--ds-surface-raised);">
             <!-- Connection Header -->
             <div
-              class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-opacity-50"
+              class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 cursor-pointer hover:bg-opacity-50"
               style="background-color: var(--ds-surface);"
               onclick={() => toggleExpanded(conn.id)}
-              onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && toggleExpanded(conn.id)}
+              onkeydown={(e) => e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ') && toggleExpanded(conn.id)}
               role="button"
               tabindex="0"
             >
@@ -410,11 +437,21 @@
               </div>
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div class="flex items-center gap-2" onclick={e => e.stopPropagation()}>
+              <div class="flex flex-wrap items-center gap-2" onclick={e => e.stopPropagation()}>
                 {#if authStatuses[conn.id]?.auth_method === 'oauth' && !authStatuses[conn.id]?.has_workspace_token}
                   <Button size="sm" variant="ghost" onclick={() => reconnectOAuth(conn)}>
                     <KeyRound class="w-4 h-4 mr-1" />
                     {t('scmSettings.reconnect')}
+                  </Button>
+                {:else if authStatuses[conn.id]?.auth_method === 'pat'}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={KeyRound}
+                    dataTestid={`scm-workspace-token-${conn.id}`}
+                    onclick={() => tokenEditor = { connection: conn, token: '', saving: false }}
+                  >
+                    {workspaceTokenLabel(conn)}
                   </Button>
                 {/if}
                 <Button size="sm" variant="ghost" onclick={() => openRepoSelector(conn)}>
@@ -603,6 +640,31 @@
     {/if}
   {/if}
 </div>
+
+{#if tokenEditor}
+  <FormModal
+    isOpen
+    title={workspaceTokenLabel(tokenEditor.connection)}
+    subtitle={tokenEditor.connection.provider_name}
+    saveLabel={t('common.save')}
+    saveDisabled={!tokenEditor.token.trim()}
+    saving={tokenEditor.saving}
+    onSave={saveWorkspaceToken}
+    onCancel={() => tokenEditor = null}
+  >
+    <TextField
+      id="scm-workspace-token"
+      dataTestid="scm-workspace-token-input"
+      label={t('settings.scmProviders.accessToken')}
+      helper={t('scmSettings.workspaceTokenHelp')}
+      type="password"
+      autocomplete="new-password"
+      required
+      disabled={tokenEditor.saving}
+      bind:value={tokenEditor.token}
+    />
+  </FormModal>
+{/if}
 
 <!-- Repository Selector Modal -->
 {#if showRepoSelector && selectedConnection}

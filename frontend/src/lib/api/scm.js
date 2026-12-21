@@ -139,6 +139,12 @@ export const workspaceSCM = {
       method: 'POST',
     }),
 
+  setWorkspacePAT: (workspaceId, connId, token) =>
+    fetchAPI(`/workspaces/${workspaceId}/scm-connections/${connId}/auth/pat`, {
+      method: 'POST',
+      body: JSON.stringify({ personal_access_token: token }),
+    }),
+
   getAuthStatus: (workspaceId, connId) =>
     fetchAPI(`/workspaces/${workspaceId}/scm-connections/${connId}/auth/status`),
 };

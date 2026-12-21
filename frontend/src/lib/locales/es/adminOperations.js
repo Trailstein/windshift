@@ -1,6 +1,13 @@
 import { withEnglishAdminOperations } from '../adminOperationsFallback.js';
 
 export default withEnglishAdminOperations({
+  scmSettings: {
+    setWorkspaceToken: 'Configurar token del espacio de trabajo',
+    replaceWorkspaceToken: 'Reemplazar token del espacio de trabajo',
+    workspaceTokenHelp: 'Este espacio de trabajo usa el token del proveedor de forma predeterminada. Configura aquí un token de acceso personal para usarlo en su lugar en esta conexión.',
+    workspaceTokenSaved: 'Token del espacio de trabajo guardado',
+    workspaceTokenFailed: 'No se pudo guardar el token del espacio de trabajo',
+  },
   systemImport: {
     csv: {
       connect: "Conectar a Jira",

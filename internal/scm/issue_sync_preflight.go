@@ -137,9 +137,9 @@ func issueAccessError(err error, resource string) error {
 	case errors.Is(err, ErrRateLimited):
 		return err
 	case errors.Is(err, ErrInvalidCredentials):
-		return invalidSyncField("connection", "reconnect the workspace account or replace its invalid token")
+		return invalidSyncField("connection", "reconnect the workspace account or replace the invalid access token")
 	case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotFound):
-		return invalidSyncField("connection", "the workspace token cannot read "+resource+"; check repository selection and token permissions")
+		return invalidSyncField("connection", "the access token cannot read "+resource+"; check repository selection and token permissions")
 	default:
 		return invalidSyncField("connection", "could not check "+resource+"; check the provider URL and availability, then retry")
 	}

@@ -61,16 +61,15 @@ func acquireRefreshLock(key refreshLockKey) func() {
 //   - PAT: workspace-level if set, otherwise the provider's shared PAT.
 //   - GitHub App: provider-level keys plus a workspace-level installation ID.
 type CredentialResolver struct {
-	db                  database.Database
-	encryption          *sso.SecretEncryption
-	httpClients         *HTTPClientPool
-	requireWorkspacePAT bool
+	db          database.Database
+	encryption  *sso.SecretEncryption
+	httpClients *HTTPClientPool
+	enabledOnly bool
 }
 
-// WithoutProviderPAT scopes connection lookups to the workspace token. GitHub
-// Apps still authenticate as the installation bound to the connection.
-func (r CredentialResolver) WithoutProviderPAT() *CredentialResolver {
-	r.requireWorkspacePAT = true
+// EnabledConnectionsOnly requires both the workspace connection and its provider to be enabled.
+func (r CredentialResolver) EnabledConnectionsOnly() *CredentialResolver {
+	r.enabledOnly = true
 	return &r
 }
 
@@ -159,7 +158,7 @@ func (r *CredentialResolver) GetCredentialsByConnectionID(ctx context.Context, c
 		FROM workspace_scm_connections wsc
 		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
 		WHERE wsc.id = ? AND (NOT ? OR (wsc.enabled AND sp.enabled))
-	`, connectionID, r.requireWorkspacePAT).Scan(
+	`, connectionID, r.enabledOnly).Scan(
 		&providerID,
 		&creds.ProviderType, &creds.AuthMethod, &baseURL,
 		&providerPATEnc,
@@ -228,7 +227,7 @@ func (r *CredentialResolver) GetCredentialsByConnectionID(ctx context.Context, c
 				return nil, fmt.Errorf("failed to decrypt workspace PAT: %w", decryptErr)
 			}
 			creds.PersonalAccessToken = token
-		case !r.requireWorkspacePAT && providerPATEnc.Valid && providerPATEnc.String != "":
+		case providerPATEnc.Valid && providerPATEnc.String != "":
 			creds.AuthSource = "provider"
 			token, decryptErr := r.encryption.Decrypt(providerPATEnc.String)
 			if decryptErr != nil {
@@ -270,8 +269,8 @@ func (r *CredentialResolver) GetCredentialsForUser(ctx context.Context, connecti
 			wsc.personal_access_token_encrypted
 		FROM workspace_scm_connections wsc
 		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
-		WHERE wsc.id = ?
-	`, connectionID).Scan(
+		WHERE wsc.id = ? AND (NOT ? OR (wsc.enabled AND sp.enabled))
+	`, connectionID, r.enabledOnly).Scan(
 		&providerID,
 		&providerType, &authMethod, &baseURL,
 		&oauthClientID, &oauthClientSecretEnc,
@@ -372,7 +371,7 @@ func (r *CredentialResolver) GetCredentialsForUser(ctx context.Context, connecti
 				return nil, fmt.Errorf("failed to decrypt workspace PAT: %w", err)
 			}
 			creds.PersonalAccessToken = token
-		case !r.requireWorkspacePAT && providerPATEnc.Valid && providerPATEnc.String != "":
+		case providerPATEnc.Valid && providerPATEnc.String != "":
 			creds.AuthSource = "provider"
 			token, err := r.encryption.Decrypt(providerPATEnc.String)
 			if err != nil {
