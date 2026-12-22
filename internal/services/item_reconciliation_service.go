@@ -51,6 +51,9 @@ type ExternalItemUpdateRequest struct {
 	ItemID      int
 	UpdateData  map[string]any
 	AfterUpdate ItemUpdateTransactionHook
+	// KeepStatus optionally decides, against the locked item, whether its
+	// current status stays in place of the mapped one in UpdateData.
+	KeepStatus func(ctx context.Context, tx database.Tx, current *models.Item) (bool, error)
 }
 
 // ExternalItemReconciliationService applies inbound changes through the
@@ -173,7 +176,17 @@ func (s *ExternalItemReconciliationService) Update(ctx context.Context, req Exte
 	}
 	var beforeUpdate ItemUpdateTransactionHook
 	if mappedStatusID != nil {
-		beforeUpdate = func(_ context.Context, _ database.Tx, _, updated *models.Item) error {
+		beforeUpdate = func(ctx context.Context, tx database.Tx, original, updated *models.Item) error {
+			if req.KeepStatus != nil {
+				keep, err := req.KeepStatus(ctx, tx, original)
+				if err != nil {
+					return err
+				}
+				if keep {
+					updated.StatusID = original.StatusID
+					return nil
+				}
+			}
 			return validateExternalStatus(s.db, updated.WorkspaceID, updated.ItemTypeID, *mappedStatusID)
 		}
 	}
