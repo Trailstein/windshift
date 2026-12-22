@@ -147,6 +147,7 @@ export const MAIN_APP_ROUTE_CONFIG = {
         'workspace-settings-templates',
         'workspace-settings-canned-responses',
         'workspace-settings-service-levels',
+        'workspace-settings-alerting',
         'workspace-settings-danger',
       ],
       getProps: (currentRoute) => ({
@@ -557,6 +558,7 @@ export const WORKSPACE_SETTINGS_TABS = {
   'workspace-settings-templates': 'templates',
   'workspace-settings-canned-responses': 'canned-responses',
   'workspace-settings-service-levels': 'service-levels',
+  'workspace-settings-alerting': 'alerting',
   'workspace-settings-danger': 'danger',
 };
 

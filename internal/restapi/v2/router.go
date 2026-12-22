@@ -785,6 +785,9 @@ type Deps struct {
 	// SLATeamBindings serves team-workspace consent bindings. Optional: nil
 	// keeps the routes registered but answering not-found.
 	SLATeamBindings *services.SLATeamBindingService
+	// WorkspaceAlerts serves alert rules for bound teams. Optional: nil keeps
+	// the routes registered but answering not-found.
+	WorkspaceAlerts *services.WorkspaceAlertService
 	// SLAMetrics serves SLA metric configuration. Optional: nil keeps the
 	// routes registered but answering not-found.
 	SLAMetrics *services.SLAMetricService
@@ -1070,6 +1073,7 @@ func buildRoutes(deps Deps) []route {
 	registerSLATeamCalendarRoutes(&builder, deps)
 	registerSLAWarningThresholdRoutes(&builder, deps)
 	registerSLATeamBindingRoutes(&builder, deps)
+	registerWorkspaceAlertRoutes(&builder, deps)
 	registerSLAMetricRoutes(&builder, deps)
 	registerTicketImportRoutes(&builder, deps.TicketImport)
 	registerJiraCSVRoutes(&builder, deps)
