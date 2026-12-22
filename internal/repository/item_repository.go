@@ -100,7 +100,7 @@ func (r *ItemRepository) GetDetailSummaryPresenceContext(ctx context.Context, wo
 
 const itemBaseColumns = `id, workspace_id, workspace_item_number, item_type_id, title, description, status_id,
        priority_id, due_date, start_date, end_date, is_task, iteration_id, project_id, inherit_project,
-       time_project_id, assignee_id, creator_id, creator_portal_customer_id, contact_email, contact_name, custom_field_values, parent_id, related_work_item_id,
+       time_project_id, assignee_id, team_id, creator_id, creator_portal_customer_id, contact_email, contact_name, custom_field_values, parent_id, related_work_item_id,
        story_points, estimate_minutes, frac_index, created_at, updated_at, channel_id`
 
 func scanItemBase(scanner interface {
@@ -109,7 +109,7 @@ func scanItemBase(scanner interface {
 	var item models.Item
 	var customFieldValuesJSON sql.NullString
 	var itemTypeID, parentID, statusID, iterationID, projectID, priorityID sql.NullInt64
-	var timeProjectID, assigneeID, creatorID, creatorPortalCustomerID, relatedWorkItemID sql.NullInt64
+	var timeProjectID, assigneeID, teamID, creatorID, creatorPortalCustomerID, relatedWorkItemID sql.NullInt64
 	var contactEmail, contactName sql.NullString
 	var dueDate, startDate, endDate sql.NullTime
 	var storyPoints sql.NullFloat64
@@ -120,7 +120,7 @@ func scanItemBase(scanner interface {
 	err := scanner.Scan(
 		&item.ID, &item.WorkspaceID, &item.WorkspaceItemNumber, &itemTypeID, &item.Title, &item.Description,
 		&statusID, &priorityID, &dueDate, &startDate, &endDate, &item.IsTask, &iterationID,
-		&projectID, &item.InheritProject, &timeProjectID, &assigneeID, &creatorID, &creatorPortalCustomerID, &contactEmail, &contactName, &customFieldValuesJSON, &parentID,
+		&projectID, &item.InheritProject, &timeProjectID, &assigneeID, &teamID, &creatorID, &creatorPortalCustomerID, &contactEmail, &contactName, &customFieldValuesJSON, &parentID,
 		&relatedWorkItemID, &storyPoints, &estimateMinutes, &fracIndex, &item.CreatedAt, &item.UpdatedAt, &channelID,
 	)
 	if err != nil {
@@ -135,6 +135,7 @@ func scanItemBase(scanner interface {
 	assignNullableInt(&item.ProjectID, projectID)
 	assignNullableInt(&item.TimeProjectID, timeProjectID)
 	assignNullableInt(&item.AssigneeID, assigneeID)
+	assignNullableInt(&item.TeamID, teamID)
 	assignNullableInt(&item.CreatorID, creatorID)
 	assignNullableInt(&item.CreatorPortalCustomerID, creatorPortalCustomerID)
 	assignNullableString(&item.ContactEmail, contactEmail)
