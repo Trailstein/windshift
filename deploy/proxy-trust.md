@@ -50,11 +50,18 @@ memory and configuration, so it is treated as trusted in both modes.
 
 ### New deployments and upgrades
 
-The Compose `.env.example`, Kubernetes manifest, Dokploy blueprint and release
+The Compose `.env.example`, Kubernetes manifest and release
 archive `config.example.env` set `PROXY_TRUST_MODE=strict`. For Compose, run
 `./init.sh` to create `.env`. If you write your own configuration, set the mode
 explicitly. List the verified source IPs of any non-loopback proxies in
 `ADDITIONAL_PROXIES` before serving traffic.
+
+The **Dokploy blueprint** defaults to `legacy` because Dokploy assigns Traefik
+a dynamic private IP. HTTPS forwarding works without manual setup, but other
+private peers can also supply forwarding headers. Keep the deployment isolated.
+If Traefik has a [stable source IP](#docker-compose--dokploy-a-fixed-address-proxy),
+set `ADDITIONAL_PROXIES` to that verified IP and `PROXY_TRUST_MODE=strict` in
+Dokploy’s Environment panel, then redeploy.
 
 **Upgrading with your existing configuration keeps your current trust mode.**
 Windshift and both Compose manifests fall back to `legacy` when the mode is

@@ -3,14 +3,14 @@
   import { onMount } from 'svelte';
   import { configurationSets, itemTypes as itemTypesApi } from '../../api/configuration.js';
   import { requestTypes } from '../../api/channels.js';
-  import { workspacesStore } from '../../stores/workspaces.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
-  import { errorToast } from '../../stores/toasts.svelte.js';
+  import { errorToast, surfaceError } from '../../stores/toasts.svelte.js';
   import Modal from '../../dialogs/Modal.svelte';
   import ModalHeader from '../../dialogs/ModalHeader.svelte';
   import Label from '../../components/Label.svelte';
   import DialogFooter from '../../dialogs/DialogFooter.svelte';
   import BasePicker from '../../pickers/BasePicker.svelte';
+  import WorkspacePicker from '../../pickers/WorkspacePicker.svelte';
   import DescriptionText from '../../components/DescriptionText.svelte';
 	import TextField from '../../components/TextField.svelte';
 
@@ -24,8 +24,8 @@
 
   let submitting = $state(false);
   let itemTypes = $state([]);
-  let availableWorkspaces = $state([]);
-  let configSets = [];
+  let workspace = $state(null);
+  let configSets = $state(null);
 
   let formData = $state({
     name: '',
@@ -33,19 +33,15 @@
     icon: 'FileText',
     color: '#6b7280',
     item_type_id: null,
-    workspace_id: null,
   });
+  const submitDisabled = $derived(!formData.name.trim() || !workspace || !formData.item_type_id || submitting);
 
   onMount(async () => {
     try {
-      const [allConfigSets] = await Promise.all([
-        configurationSets.getAll(),
-      ]);
-      const allWorkspaces = await workspacesStore.load();
+      const allConfigSets = await configurationSets.getAll();
       configSets = allConfigSets?.configuration_sets || [];
-      availableWorkspaces = allWorkspaces || [];
     } catch (err) {
-      console.error('Failed to load workspaces:', err);
+      surfaceError(err, { context: 'loadFormConfigurationSets' });
     }
   });
 
@@ -57,41 +53,30 @@
         icon: 'FileText',
         color: '#6b7280',
         item_type_id: null,
-        workspace_id: null,
       };
+      workspace = null;
       itemTypes = [];
     }
   });
 
   $effect(() => {
-    const wsId = formData.workspace_id;
-    if (!wsId) {
-      itemTypes = [];
-      return;
-    }
-    const ws = availableWorkspaces.find(w => w.id === wsId);
-    let configSetId = ws?.configuration_set_id;
-    if (!configSetId) {
-      const defaultCs = configSets.find(cs => cs.is_default);
-      if (defaultCs) configSetId = defaultCs.id;
-    }
+    itemTypes = [];
+    formData.item_type_id = null;
+    if (!workspace || (!workspace.configuration_set_id && !configSets)) return;
+    const configSetId = workspace.configuration_set_id || configSets.find(cs => cs.is_default)?.id;
     const filters = configSetId ? { configuration_set_id: configSetId } : {};
-    const requestedWsId = wsId;
+    let current = true;
     itemTypesApi.getAll(filters).then(types => {
-      // Out-of-order responses: if workspace_id changed while the request was
-      // in flight, drop this result so a slower earlier fetch can't clobber a
-      // faster later one.
-      if (formData.workspace_id !== requestedWsId) return;
-      itemTypes = types;
-      formData.item_type_id = null;
+      if (current) itemTypes = types;
     }).catch(err => {
-      if (formData.workspace_id !== requestedWsId) return;
-      console.error('Failed to load item types:', err);
-      itemTypes = [];
+      if (current) surfaceError(err, { context: 'loadFormItemTypes' });
     });
+    return () => { current = false; };
   });
 
   async function handleSubmit() {
+    const workspaceId = workspace?.id;
+    if (submitting || !workspaceId) return;
     if (!formData.name.trim()) {
       errorToast(t('forms.formNameRequired', 'Name is required'));
       return;
@@ -103,16 +88,17 @@
 
     try {
       submitting = true;
-      await onPrepare(formData.workspace_id);
-      await requestTypes.create(channelId, {
+      const request = {
         name: formData.name.trim(),
         description: formData.description.trim(),
         icon: formData.icon,
         color: formData.color,
         item_type_id: formData.item_type_id,
-        workspace_id: formData.workspace_id || null,
+        workspace_id: workspaceId,
         is_active: true,
-      });
+      };
+      await onPrepare(workspaceId);
+      await requestTypes.create(channelId, request);
       handleClose();
       onCreated();
     } catch (err) {
@@ -133,7 +119,7 @@
   bind:isOpen
   onclose={handleClose}
   onSubmit={handleSubmit}
-  submitDisabled={!formData.name.trim() || !formData.workspace_id || !formData.item_type_id}
+  {submitDisabled}
   maxWidth="max-w-lg"
   autoFocus={true}
 >
@@ -160,13 +146,12 @@
       <div>
         <FormField class="contents" requiredMark>
         <Label color="default" required class="mb-2">{t('channel.targetWorkspace')}</Label>
-        <BasePicker
+        <WorkspacePicker
           id="form-workspace"
-          bind:value={formData.workspace_id}
-          items={availableWorkspaces}
+          multiple={false}
+          value={workspace?.id ?? null}
+          onSelect={(selected) => workspace = selected}
           placeholder={t('channel.selectWorkspace')}
-          getValue={(item) => item.id}
-          getLabel={(item) => item.name}
           optionTestid={(option) => `form-workspace-${option.value}`}
         />
         </FormField>
@@ -186,10 +171,10 @@
           getValue={(item) => item.id}
           getLabel={(item) => item.name}
           optionTestid={(option) => `form-item-type-${option.value}`}
-          disabled={!formData.workspace_id}
+          disabled={!workspace}
         />
         </FormField>
-        {#if !formData.workspace_id}
+        {#if !workspace}
           <DescriptionText>
             {t('channel.selectWorkspaceFirst')}
           </DescriptionText>
@@ -207,7 +192,7 @@
       onConfirm={handleSubmit}
       confirmLabel={t('forms.createForm')}
       confirmTestid="form-create-confirm"
-      disabled={!formData.name.trim() || !formData.workspace_id || !formData.item_type_id || submitting}
+      disabled={submitDisabled}
       showKeyboardHint={true}
       confirmKeyboardHint={submitHint}
     />

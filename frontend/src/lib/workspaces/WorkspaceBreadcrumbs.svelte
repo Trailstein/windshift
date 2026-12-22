@@ -1,25 +1,18 @@
 <script>
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import DropdownMenu from '../layout/DropdownMenu.svelte';
-  import { workspaceMenuItems } from '../navigation/workspaceMenu.js';
+  import { useWorkspaceMenu } from '../navigation/useWorkspaceMenu.svelte.js';
   import { currentRoute } from '../router.js';
-  import { workspacesStore } from '../stores/workspaces.svelte.js';
   import { t } from '../stores/i18n.svelte.js';
 
   let { workspace = null, onOpen = () => {} } = $props();
-  let search = $state('');
   let open = $state(false);
-  const items = $derived(workspaceMenuItems(
-    $workspacesStore.regularWorkspaces,
-    search,
-    (value) => search = value,
-    t
-  ));
+  const menu = useWorkspaceMenu();
 
   $effect(() => {
     $currentRoute.path;
     open = false;
-    search = '';
+    menu.reset();
   });
 </script>
 
@@ -33,7 +26,7 @@
         triggerStyle="color: var(--ds-text-subtle);"
         placement="bottom-start"
         maxWidth="max-w-xs"
-        {items}
+        items={menu.items}
         bind:isOpen={open}
         onOpenChange={(value) => { if (value) onOpen(); }}
       />

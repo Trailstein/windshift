@@ -42,7 +42,7 @@ func (r *TeamRepository) GetByID(id int) (*models.Team, error) {
 
 	var icon, color, avatarURL sql.NullString
 	err := r.db.QueryRow(`
-		SELECT t.id, t.name, t.description, t.is_active,
+		SELECT t.id, t.name, COALESCE(t.description, ''), t.is_active,
 		       COALESCE(t.icon, ''), COALESCE(t.color, ''), COALESCE(t.avatar_url, ''),
 		       t.created_by, t.created_at, t.updated_at,
 		       u.first_name || ' ' || u.last_name as created_by_name,
@@ -82,7 +82,7 @@ func (r *TeamRepository) GetByID(id int) (*models.Team, error) {
 // List returns all teams with member counts, ordered by name
 func (r *TeamRepository) List() ([]models.Team, error) {
 	rows, err := r.db.Query(`
-		SELECT t.id, t.name, t.description, t.is_active,
+		SELECT t.id, t.name, COALESCE(t.description, ''), t.is_active,
 		       COALESCE(t.icon, ''), COALESCE(t.color, ''), COALESCE(t.avatar_url, ''),
 		       t.created_by, t.created_at, t.updated_at,
 		       u.first_name || ' ' || u.last_name as created_by_name,
@@ -446,7 +446,7 @@ func (r *TeamRepository) GetResolvedMembers(teamID int) ([]models.ResolvedTeamMe
 // group, with the user's direct membership role joined for permission-aware UIs.
 func (r *TeamRepository) GetTeamsForUser(userID int) ([]models.Team, error) {
 	rows, err := r.db.Query(`
-		SELECT t.id, t.name, t.description, t.is_active, t.created_by, t.created_at, t.updated_at,
+		SELECT t.id, t.name, COALESCE(t.description, ''), t.is_active, t.created_by, t.created_at, t.updated_at,
 		       COALESCE(tm.role, 'member') AS role
 		FROM teams t
 		LEFT JOIN team_members tm ON tm.team_id = t.id AND tm.user_id = ?

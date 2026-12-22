@@ -12,7 +12,7 @@
   import { brandStore, resolveBrandLockup } from '../stores/brand.svelte.js';
   import { aiStore } from '../stores/aiStore.svelte.js';
   import { getShortcutDisplay } from '../utils/keyboardShortcuts.js';
-  import { workspaceMenuItems } from '../navigation/workspaceMenu.js';
+  import { useWorkspaceMenu } from '../navigation/useWorkspaceMenu.svelte.js';
   import { isTauri as getIsTauri } from '../utils/isTauri.js';
   import DropdownMenu from './DropdownMenu.svelte';
   import TimeNavMenu from './TimeNavMenu.svelte';
@@ -44,28 +44,8 @@
 
   const isTauri = getIsTauri();
 
-  let workspaceSearchQuery = $state('');
-  let searchedWorkspaces = $state(null);
   let recentWorkspaceIds = $state([]);
-  let workspaceSearchGeneration = 0;
-  let workspaceSearchTimer = null;
-
-  // When the cached directory page is partial, typing extends the matches to
-  // the rest of the directory via the server. Until the first server result
-  // arrives, the local filter over the cached page still applies.
-  const directoryWorkspaces = $derived(
-    workspaceSearchQuery && $workspacesStore.truncated && searchedWorkspaces
-      ? searchedWorkspaces
-      : ($workspacesStore.regularWorkspaces || [])
-  );
-
-  const workspacesDropdownItems = $derived(workspaceMenuItems(
-    directoryWorkspaces,
-    workspaceSearchQuery,
-    onWorkspaceSearchInput,
-    t,
-    recentWorkspaceIds
-  ));
+  const workspaceMenu = useWorkspaceMenu(() => recentWorkspaceIds);
 
   async function loadRecentWorkspaceOrder() {
     try {
@@ -92,27 +72,6 @@
     void loadRecentWorkspaceOrder();
     void timeLogStore.refreshDrafts();
   });
-
-  function onWorkspaceSearchInput(value) {
-    workspaceSearchQuery = value;
-    if (workspaceSearchTimer) {
-      clearTimeout(workspaceSearchTimer);
-      workspaceSearchTimer = null;
-    }
-    workspaceSearchGeneration += 1;
-    const generation = workspaceSearchGeneration;
-    const query = value.trim();
-    if (!query || !$workspacesStore.truncated) {
-      searchedWorkspaces = null;
-      return;
-    }
-    workspaceSearchTimer = setTimeout(async () => {
-      workspaceSearchTimer = null;
-      const result = await workspacesStore.searchWorkspaces(query);
-      if (generation !== workspaceSearchGeneration) return;
-      searchedWorkspaces = result.workspaces;
-    }, 150);
-  }
 
   // Filter nav items based on permissions (registry: navigation/mainNavigation.js)
   const filteredMainNav = $derived(
@@ -210,7 +169,7 @@
           ? 'justify-start px-3'
           : 'justify-center'} cursor-pointer nav-button {isWorkspaceRoute($currentRoute.view) ? 'nav-button-selected' : ''} {!$workspacesStore.loaded ? 'opacity-50 cursor-wait' : ''}"
         triggerTestid="workspaces-dropdown-trigger"
-        items={workspacesDropdownItems}
+        items={workspaceMenu.items}
         maxWidth="max-w-xs"
         showChevron={false}
         placement="right-start"

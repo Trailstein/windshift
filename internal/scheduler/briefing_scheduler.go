@@ -44,7 +44,7 @@ type BriefingScheduler struct {
 	runRepo         *repository.SchedulerRunRepository
 	ticker          *time.Ticker
 	stopChan        chan struct{}
-	loopWG          sync.WaitGroup
+	runDone         chan struct{}
 	mu              sync.RWMutex
 	running         bool
 
@@ -63,7 +63,6 @@ func NewBriefingScheduler(db database.Database, llmManager *llm.ConnectionManage
 		promptStore:     promptStore,
 		aiRepo:          repository.NewAIRepository(db),
 		runRepo:         repository.NewSchedulerRunRepository(db),
-		stopChan:        make(chan struct{}),
 		now:             time.Now,
 	}
 }
@@ -79,14 +78,11 @@ func (bs *BriefingScheduler) Start() {
 
 	bs.ticker = time.NewTicker(6 * time.Hour)
 	bs.stopChan = make(chan struct{})
+	bs.runDone = make(chan struct{})
 	bs.running = true
 	slog.Info("briefing scheduler started", slog.String("component", "scheduler"), slog.String("interval", "6h"))
 
-	bs.loopWG.Add(1)
-	go func() {
-		defer bs.loopWG.Done()
-		bs.schedulerLoop(bs.ticker, bs.stopChan)
-	}()
+	go bs.schedulerLoop(bs.ticker, bs.stopChan, bs.runDone)
 }
 
 // Stop stops the briefing scheduler.
@@ -103,15 +99,11 @@ func (bs *BriefingScheduler) Stop() {
 		bs.ticker = nil
 	}
 	close(bs.stopChan)
+	done := bs.runDone
 	bs.mu.Unlock()
 
 	// Join the in-flight run with a bounded wait. Canceling the run context
 	// aborts in-flight LLM calls, so the join is normally prompt.
-	done := make(chan struct{})
-	go func() {
-		bs.loopWG.Wait()
-		close(done)
-	}()
 	select {
 	case <-done:
 	case <-time.After(briefingShutdownTimeout):
@@ -122,7 +114,8 @@ func (bs *BriefingScheduler) Stop() {
 	slog.Info("briefing scheduler stopped", slog.String("component", "scheduler"))
 }
 
-func (bs *BriefingScheduler) schedulerLoop(ticker *time.Ticker, stopChan <-chan struct{}) {
+func (bs *BriefingScheduler) schedulerLoop(ticker *time.Ticker, stopChan <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
 	bs.safeGenerateAllBriefings(stopChan)
 
 	for {

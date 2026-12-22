@@ -33,11 +33,11 @@
 
 {#if subscriptions.length > 0}
   <div class="mt-8" data-testid="profile-workspace-alerts">
-    <h2 class="text-lg font-medium flex items-center gap-2" style="color: var(--ds-text);">
-      <BellRing class="h-5 w-5" style="color: var(--ds-text-subtle);" />
+    <h2 class="text-lg font-medium flex items-center gap-2 text-ds-text">
+      <BellRing class="h-5 w-5 text-ds-text-subtle" />
       {t('workspaceSettings.alerting.profileTitle')}
     </h2>
-    <p class="text-sm mb-4" style="color: var(--ds-text-subtle);">{t('workspaceSettings.alerting.profileDescription')}</p>
+    <p class="text-sm mb-4 text-ds-text-subtle">{t('workspaceSettings.alerting.profileDescription')}</p>
     <div class="space-y-3">
       {#each subscriptions as subscription (subscription.workspace_id)}
         <Toggle
