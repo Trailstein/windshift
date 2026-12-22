@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -217,6 +218,20 @@ func (r *StatusRepository) CategoryIDs(statusIDs []int) (map[int]int, error) {
 		result[statusID] = categoryID
 	}
 	return result, nil
+}
+
+// IsCompletedInTx reports whether a status belongs to a completed category.
+func (r *StatusRepository) IsCompletedInTx(ctx context.Context, tx database.Tx, statusID int) (bool, error) {
+	var completed bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(sc.is_completed, FALSE)
+		FROM statuses s
+		LEFT JOIN status_categories sc ON sc.id = s.category_id
+		WHERE s.id = ?
+	`, statusID).Scan(&completed); err != nil {
+		return false, fmt.Errorf("get status %d completion: %w", statusID, err)
+	}
+	return completed, nil
 }
 
 // GetName returns a status name. Missing statuses return an empty name for

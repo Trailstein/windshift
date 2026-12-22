@@ -477,7 +477,7 @@ func (s *IssueSyncService) createItemFromIssueWithBackfill(ctx context.Context, 
 
 // updateItemFromIssue updates an existing Windshift item from a changed remote issue.
 func (s *IssueSyncService) updateItemFromIssue(ctx context.Context, config *models.IssueSyncConfig, issue *Issue, itemID, syncItemID int) error {
-	statusID, err := resolveStatusID(config, issue.State)
+	statusMapping, err := resolveStatusMapping(config, issue.State)
 	if err != nil {
 		return err
 	}
@@ -498,9 +498,12 @@ func (s *IssueSyncService) updateItemFromIssue(ctx context.Context, config *mode
 		UpdateData: map[string]any{
 			"title":         issue.Title,
 			"description":   issue.Body,
-			"status_id":     statusID,
+			"status_id":     statusMapping[issue.State],
 			"assignee_id":   assigneeValue,
 			"milestone_ids": milestoneIDs,
+		},
+		KeepStatus: func(ctx context.Context, tx database.Tx, current *models.Item) (bool, error) {
+			return s.statusRepresentsIssueState(ctx, tx, config, statusMapping, current.StatusID, issue.State)
 		},
 		AfterUpdate: func(ctx context.Context, tx database.Tx, _, _ *models.Item) error {
 			now := time.Now()
@@ -1396,11 +1399,43 @@ func (s *IssueSyncService) issueProvider(ctx context.Context, connectionID int) 
 // Helper methods
 
 func resolveStatusID(config *models.IssueSyncConfig, ghState string) (int, error) {
+	mapping, err := resolveStatusMapping(config, ghState)
+	return mapping[ghState], err
+}
+
+// resolveStatusMapping returns the forward mapping once it covers ghState.
+func resolveStatusMapping(config *models.IssueSyncConfig, ghState string) (map[string]int, error) {
 	var mapping map[string]int
 	if err := json.Unmarshal([]byte(config.StatusMapping), &mapping); err != nil || mapping[ghState] <= 0 || !validIssueState(ghState) {
-		return 0, invalidSyncField("status_mapping", "missing or invalid mapping for remote issue state")
+		return nil, invalidSyncField("status_mapping", "missing or invalid mapping for remote issue state")
 	}
-	return mapping[ghState], nil
+	return mapping, nil
+}
+
+// statusRepresentsIssueState reports whether an item status already stands for
+// the remote state. Remote issues only know open and closed, so a status such as
+// "In Progress" must survive edits that leave the state alone. The forward
+// mapping decides first, then the reverse mapping, then whether the status
+// belongs to a completed category.
+func (s *IssueSyncService) statusRepresentsIssueState(ctx context.Context, tx database.Tx, config *models.IssueSyncConfig, mapping map[string]int, statusID *int, ghState string) (bool, error) {
+	if statusID == nil {
+		return false, nil
+	}
+	if *statusID == mapping["open"] || *statusID == mapping["closed"] {
+		return *statusID == mapping[ghState], nil
+	}
+
+	var reverse map[string]string
+	if err := json.Unmarshal([]byte(config.ReverseStatusMapping), &reverse); err == nil {
+		if state := reverse[strconv.Itoa(*statusID)]; validIssueState(state) {
+			return state == ghState, nil
+		}
+	}
+	completed, err := repository.NewStatusRepository(s.db).IsCompletedInTx(ctx, tx, *statusID)
+	if err != nil {
+		return false, err
+	}
+	return completed == (ghState == "closed"), nil
 }
 
 func (s *IssueSyncService) resolveAssigneeID(config *models.IssueSyncConfig, issue *Issue) *int {
