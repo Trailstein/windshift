@@ -135,6 +135,43 @@ func (s *Service) CreateImportedUser(
 	return int(id), err
 }
 
+// UserAvatar is the external avatar link stored for a user.
+type UserAvatar struct {
+	UserID int
+	URL    string
+}
+
+// ExternalUserAvatars lists the users seen by an import whose avatar still
+// points at another server.
+func (s *Service) ExternalUserAvatars(ctx context.Context, jobID string) ([]UserAvatar, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT u.id, u.avatar_url
+		FROM jira_import_user_mappings m
+		JOIN users u ON u.id = m.windshift_user_id
+		WHERE m.job_id = ? AND u.avatar_url LIKE 'https://%'
+		ORDER BY u.id
+	`, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("list external avatars: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var avatars []UserAvatar
+	for rows.Next() {
+		var avatar UserAvatar
+		if err := rows.Scan(&avatar.UserID, &avatar.URL); err != nil {
+			return nil, fmt.Errorf("scan external avatar: %w", err)
+		}
+		avatars = append(avatars, avatar)
+	}
+	return avatars, rows.Err()
+}
+
+// ReplaceUserAvatarURL swaps a user's avatar unless it changed since current
+// was read.
+func (s *Service) ReplaceUserAvatarURL(userID int, current, replacement string) (bool, error) {
+	return s.users.ReplaceAvatarURL(userID, current, replacement)
+}
+
 func (s *Service) EnsureImportedDummyUser(email string) (int, error) {
 	id, err := s.users.GetIDByEmail(email)
 	if err == nil {

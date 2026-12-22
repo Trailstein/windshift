@@ -46,6 +46,8 @@ type JiraImportHandler struct {
 	// importAttachmentTimeout overrides the Jira client's download timeout.
 	importAttachmentTimeout time.Duration
 	importAdmission         operatorcontrols.ImportAdmission
+	// avatarClient downloads public avatars and never carries Jira credentials.
+	avatarClient *http.Client
 }
 
 // WithImportAdmission supplies a host/fleet permit implementation. It is used
@@ -110,6 +112,7 @@ func NewJiraImportHandler(db database.Database, sessionSecret, capturePayloadsDi
 		capturePayloadsDir: capturePayloadsDir,
 		mappingFailures:    make(map[string]error),
 		importConcurrency:  jiraImportDefaultConcurrency,
+		avatarClient:       utils.NewSSRFSafeHTTPClient(jiraAvatarTimeout),
 	}
 }
 

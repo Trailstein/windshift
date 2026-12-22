@@ -511,6 +511,7 @@ func (h *JiraImportHandler) executeImportWithClientContext(ctx context.Context, 
 	if h.finishTimedOutJiraImport(ctx, jobID, progress) {
 		return
 	}
+	h.importUserAvatars(ctx, jobID)
 	status, phase, errorMessage := jiraImportTerminalOutcome(progress)
 	progress.Phase = phase
 	h.persistJiraImportResult(jobID, progress)
