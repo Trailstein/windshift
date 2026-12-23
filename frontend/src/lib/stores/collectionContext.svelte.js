@@ -138,6 +138,8 @@ class CollectionStore {
   #countGeneration = 0;
   publicSlug = $state(null);
   loading = $state(false);
+  /** @type {boolean} Whether a load finished, with or without data, since the last reset. */
+  settled = $state(false);
 
   // Items pagination
   itemsPagination = $state(null);
@@ -420,6 +422,7 @@ class CollectionStore {
     this.collectionTotal = null;
     this.publicSlug = null;
     this.loading = false;
+    this.settled = false;
     this.itemsPagination = null;
     this.itemsHasMore = false;
     this.itemsLoadingMore = false;
@@ -601,6 +604,7 @@ class CollectionStore {
   #finishLoad(loadId) {
     if (loadId !== this.#loadId) return;
     this.loading = false;
+    this.settled = true;
     this.#replayPending();
   }
 
