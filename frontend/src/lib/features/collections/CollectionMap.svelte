@@ -33,7 +33,6 @@
   import Select from '../../components/Select.svelte';
   import StaticViewBackground from '../../layout/StaticViewBackground.svelte';
   import SubFilterBar from './SubFilterBar.svelte';
-  import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
   import { errorToast } from '../../stores/toasts.svelte.js';
   import ItemKey from '../../components/ItemKey.svelte';
   import ItemCard from '../items/ItemCard.svelte';
@@ -220,12 +219,6 @@
       untrack(() => processMapItems());
     }
   });
-
-  // Scoped SSE invalidations (WI-1624): any frame runs the existing delta fetch.
-  useCollectionEventStream(
-    () => (collectionId ? { kind: 'collection', id: collectionId } : { kind: 'workspace', id: workspaceId }),
-    { onInvalidate: () => scheduleCollectionReconciliation() }
-  );
 
   async function loadAllData() {
     loading = true;

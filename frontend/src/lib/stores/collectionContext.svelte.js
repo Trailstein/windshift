@@ -26,7 +26,7 @@ import {
 } from '../utils/backgroundSync.js';
 import { onCollectionsChanged } from '../utils/collectionChanges.js';
 import { calcHasMore } from '../utils/paginationUtils.js';
-import { collectionPreferences } from './collectionPreferences.svelte.js';
+import { collectionPreferences, collectionScopeId } from './collectionPreferences.svelte.js';
 import { surfaceError } from './toasts.svelte.js';
 import { workspaceDataStore } from './workspaceDataStore.svelte.js';
 
@@ -74,6 +74,14 @@ function delay(ms, signal) {
     }
     signal.addEventListener('abort', abort, { once: true });
   });
+}
+
+function normalizeBoardSortMode(mode) {
+  return mode === 'bubble' || mode === 'rank' ? mode : 'default';
+}
+
+function loadReferenceData(wsId) {
+  return wsId ? workspaceDataStore.initialize(wsId) : workspaceDataStore.initializeGlobal();
 }
 
 function appendUniqueItems(existing, incoming) {
@@ -249,6 +257,23 @@ class CollectionStore {
     }
   }
 
+  /**
+   * Stored board order for a scope. No stored choice follows the collection's
+   * imported default, which is different from an explicit Rank choice.
+   * @returns {'default'|'rank'|'bubble'}
+   */
+  #persistedBoardSortMode(wsId, colId) {
+    const stored = collectionPreferences.viewStateValue(wsId, colId, 'board', 'sort_mode');
+    if (stored !== undefined) return normalizeBoardSortMode(stored);
+    try {
+      return normalizeBoardSortMode(
+        localStorage.getItem(`board-sort-mode-${collectionScopeId(wsId, colId)}`)
+      );
+    } catch {
+      return 'default';
+    }
+  }
+
   // Persisted hierarchy level for a scope/view, or null when none is stored.
   #persistedHierarchyLevel(wsId, colId, view) {
     const stored = collectionPreferences.getViewState(
@@ -344,7 +369,10 @@ class CollectionStore {
    */
   async #ensureHierarchyLevel(wsId, colId, view, loadId) {
     if (this.hierarchyLevel != null) return;
-    const counts = await this.ensureLevelCounts(wsId, colId, this.effectiveSubFilterQL);
+    const [counts] = await Promise.all([
+      this.ensureLevelCounts(wsId, colId, this.effectiveSubFilterQL),
+      loadReferenceData(wsId),
+    ]);
     if (loadId !== this.#loadId) return;
     const levels = buildHierarchyLevels(workspaceDataStore.itemTypes, counts);
     const level = this.filteredTree ? levels[0]?.level : defaultHierarchyLevel(levels);
@@ -362,10 +390,12 @@ class CollectionStore {
   boardWorkspaceScopeLoaded = $state(false);
   #sortBy = $state(null);
   #sortDirection = $state(null);
-  // Matches the board's default ("Collection default"): the server applies the
-  // collection's imported order, falling back to native rank. Starting at rank
-  // would make the first board mount reload the page it just fetched.
-  #boardSortMode = 'default';
+  /**
+   * Board order the server applies before paging. 'default' follows the
+   * collection's imported order and falls back to native rank.
+   * @type {'default'|'rank'|'bubble'}
+   */
+  boardSortMode = $state('default');
   #boardPlacement = new Map();
   // Selected item-type hierarchy level for tree/map/roadmap. Null until the
   // view resolves a persisted or default level; hierarchy item fetches are
@@ -439,7 +469,7 @@ class CollectionStore {
     this.showCompleted = false;
     this.#sortBy = null;
     this.#sortDirection = null;
-    this.#boardSortMode = 'default';
+    this.boardSortMode = 'default';
     this.#boardPlacement.clear();
     this.sortableFields = [];
     this.boardConfiguration = null;
@@ -486,6 +516,9 @@ class CollectionStore {
     const targetInitialLimit = initialItemsPageSize(view);
     if (BOARD_VIEWS.has(view)) {
       this.showCompleted = true;
+      if (!sameCollection || viewChanged) {
+        this.boardSortMode = this.#persistedBoardSortMode(wsId, colId);
+      }
     } else if (!sameCollection || viewChanged) {
       this.showCompleted = this.#showCompletedFor(wsId, colId, view);
     }
@@ -503,6 +536,7 @@ class CollectionStore {
     const loadId = this.#supersedeReads();
 
     this.loading = true;
+    this.getBoardConfiguration(wsId, colId).catch(() => null);
 
     try {
       const boardPartition = await this.#resolveBoardPartition(wsId, colId, view);
@@ -733,11 +767,7 @@ class CollectionStore {
       if (generation !== this.#generation) return null;
       let statuses = this.boardStatuses;
       if (statuses.length === 0) {
-        if (wsId) {
-          await workspaceDataStore.initialize(wsId);
-        } else {
-          await workspaceDataStore.initializeGlobal();
-        }
+        await loadReferenceData(wsId);
         statuses = workspaceDataStore.statuses;
       }
 
@@ -1547,10 +1577,10 @@ class CollectionStore {
    * cannot be hidden on a later frac_index-ordered page.
    */
   setBoardSortMode(mode) {
-    const nextMode = mode === 'bubble' ? 'bubble' : mode === 'rank' ? 'rank' : 'default';
-    if (nextMode === this.#boardSortMode) return;
+    const nextMode = normalizeBoardSortMode(mode);
+    if (nextMode === this.boardSortMode) return;
 
-    this.#boardSortMode = nextMode;
+    this.boardSortMode = nextMode;
     if (BOARD_VIEWS.has(this.#currentView) && (this.#wsId || this.#colId)) {
       this.load(this.#wsId, this.#colId, this.#currentView);
     }
@@ -1875,9 +1905,9 @@ class CollectionStore {
   // an imported collection default. "Collection default" without a saved order
   // falls back to native rank, so those boards keep the cheap scoped read.
   #boardRowsAreRankOrdered() {
-    if (this.#boardSortMode === 'rank') return true;
+    if (this.boardSortMode === 'rank') return true;
     return (
-      this.#boardSortMode === 'default' && (this.boardCollection?.default_sort?.length ?? 0) === 0
+      this.boardSortMode === 'default' && (this.boardCollection?.default_sort?.length ?? 0) === 0
     );
   }
 
@@ -1993,10 +2023,10 @@ class CollectionStore {
 
   #itemSortOptions() {
     if (BOARD_VIEWS.has(this.#currentView)) {
-      if (this.#boardSortMode === 'bubble') {
+      if (this.boardSortMode === 'bubble') {
         return { order_by: 'last_active_at', sort_direction: 'desc' };
       }
-      if (this.#boardSortMode === 'rank') {
+      if (this.boardSortMode === 'rank') {
         return { order_by: 'frac_index', sort_direction: 'asc' };
       }
       // Collection default: send no sort so the server applies the imported

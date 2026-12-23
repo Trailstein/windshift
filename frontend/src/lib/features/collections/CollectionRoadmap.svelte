@@ -11,7 +11,6 @@
     collectionStore,
     reloadCollection,
     refreshCollectionItem,
-    scheduleCollectionReconciliation,
   } from '../../stores/collectionContext.js';
   import { useCollectionHierarchy } from '../../composables/useCollectionHierarchy.svelte.js';
   import CollectionLevelFilter from './CollectionLevelFilter.svelte';
@@ -28,7 +27,6 @@
   import Toggle from '../../components/Toggle.svelte';
   import RoadmapItemPreview from './RoadmapItemPreview.svelte';
   import CollectionHierarchyLoadMore from './CollectionHierarchyLoadMore.svelte';
-  import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
   import { buildHierarchyDatePatches, projectHierarchyDates } from './roadmapHierarchyDates.js';
   import { boardColumnsForSave } from '../../utils/workItemListColumns.js';
   import Settings from '@lucide/svelte/icons/settings';
@@ -681,12 +679,6 @@
       if (dependencyLinkTypeId) untrack(() => loadLinksForItems(allItemsSorted));
     }
   });
-
-  // Scoped SSE invalidations (WI-1624): any frame runs the existing delta fetch.
-  useCollectionEventStream(
-    () => (collectionId ? { kind: 'collection', id: collectionId } : { kind: 'workspace', id: workspaceId }),
-    { onInvalidate: () => scheduleCollectionReconciliation() }
-  );
 
   // Load links for visible items in batched requests instead of one per item.
   async function loadLinksForItems(items) {

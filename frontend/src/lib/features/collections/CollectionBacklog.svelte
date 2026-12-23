@@ -51,7 +51,6 @@
   import { workspaceDataStore } from '../../stores/workspaceDataStore.svelte.js';
   import { collectionPreferences } from '../../stores/collectionPreferences.svelte.js';
   import { itemModalStore } from '../../stores/itemModalStore.svelte.js';
-  import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
   import { useCollectionDragDrop } from '../../composables/useCollectionDragDrop.js';
   import { useItemBulkSelection } from '../../composables/useItemBulkSelection.svelte.js';
   import { provideBacklogSelection } from './backlogSelectionContext.svelte.js';
@@ -711,13 +710,6 @@
   $effect(() => {
     if (!loading) backlogStore.setCount(workspaceId, backlogTotal);
   });
-
-  // Scoped SSE invalidations (WI-1624): any frame runs the existing delta fetch,
-  // and a reconnect reconciles. No polling fallback.
-  useCollectionEventStream(
-    () => (collectionId ? { kind: 'collection', id: collectionId } : { kind: 'workspace', id: workspaceId }),
-    { onInvalidate: () => scheduleCollectionReconciliation() }
-  );
 
   function openItem(itemId, event) {
     // Don't open item if we're dragging
