@@ -22325,6 +22325,10 @@
                 ],
                 "type": "object"
               },
+              "team_has_active_escalation_policy": {
+                "description": "The team has active escalation policy value.",
+                "type": "boolean"
+              },
               "transitions": {
                 "additionalProperties": false,
                 "description": "The transitions value.",
@@ -22458,6 +22462,7 @@
               "scm_available",
               "screen_context",
               "section_errors",
+              "team_has_active_escalation_policy",
               "transitions",
               "watcher_count",
               "watching"
@@ -55355,6 +55360,10 @@
                 ],
                 "type": "object"
               },
+              "team_has_active_escalation_policy": {
+                "description": "The team has active escalation policy value.",
+                "type": "boolean"
+              },
               "transitions": {
                 "additionalProperties": false,
                 "description": "The transitions value.",
@@ -55488,6 +55497,7 @@
               "scm_available",
               "screen_context",
               "section_errors",
+              "team_has_active_escalation_policy",
               "transitions",
               "watcher_count",
               "watching"

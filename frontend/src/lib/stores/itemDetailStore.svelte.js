@@ -180,6 +180,7 @@ class ItemDetailStore {
   loadingStatusTransitions = $state(false);
   pendingApproval = $state(null);
   panelAvailability = $state.raw(panelAvailabilityFromSummary());
+  teamHasActiveEscalationPolicy = $state(false);
 
   // Links
   itemLinks = $state([]);
@@ -532,6 +533,7 @@ class ItemDetailStore {
       this.availableStatusTransitions = summary.transitions?.available_transitions || [];
       this.pendingApproval = summary.transitions?.pending_approval || null;
       this.panelAvailability = panelAvailabilityFromSummary(summary);
+      this.teamHasActiveEscalationPolicy = summary.team_has_active_escalation_policy === true;
       this.isWatching = summary.watching || false;
       this.watcherCount = summary.watcher_count || 0;
       this.watchers = null;
@@ -1094,6 +1096,7 @@ class ItemDetailStore {
       store.item = structuredClone($state.snapshot(this.item));
       store.availableStatusTransitions = this.availableStatusTransitions;
       store.pendingApproval = this.pendingApproval;
+      store.teamHasActiveEscalationPolicy = this.teamHasActiveEscalationPolicy;
       this.#saveOwner = { token, store };
     }
     const owner = this.#saveOwner;
@@ -1108,6 +1111,7 @@ class ItemDetailStore {
       this.saving = store.saving;
       this.availableStatusTransitions = store.availableStatusTransitions;
       this.pendingApproval = store.pendingApproval;
+      this.teamHasActiveEscalationPolicy = store.teamHasActiveEscalationPolicy;
     };
     try {
       const pending = store.#saveField(
@@ -1285,6 +1289,7 @@ class ItemDetailStore {
           return;
         }
         updateData.team_id = newTeamId;
+        this.teamHasActiveEscalationPolicy = false;
         this.item = {
           ...this.item,
           team_id: newTeamId,
@@ -1661,6 +1666,7 @@ class ItemDetailStore {
     this.loadingStatusTransitions = false;
     this.pendingApproval = null;
     this.panelAvailability = panelAvailabilityFromSummary();
+    this.teamHasActiveEscalationPolicy = false;
     this.itemLinks = [];
     this.linkTypes = [];
     this.loadingLinks = false;
