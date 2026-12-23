@@ -1382,7 +1382,6 @@ class CollectionStore {
     }
     const loadId = this.#supersedeReads();
 
-    const itemsLimit = Math.max(initialItemsPageSize(this.#currentView), this.mainItemsLoadedCount);
     // Page-based list views replace their rows per page, so a background
     // refresh must reload the page the user is on instead of jumping to the
     // first page. Board and hierarchy views accumulate their pages, so a
@@ -1391,6 +1390,10 @@ class CollectionStore {
     const accumulatesPages =
       BOARD_VIEWS.has(this.#currentView) || HIERARCHY_VIEWS.has(this.#currentView);
     const itemsPage = accumulatesPages ? 1 : (this.itemsPagination?.page ?? 1);
+    const initialLimit = initialItemsPageSize(this.#currentView);
+    const itemsLimit = accumulatesPages
+      ? Math.max(initialLimit, this.mainItemsLoadedCount)
+      : (this.itemsPagination?.limit ?? initialLimit);
     const backlogLimit = Math.max(
       DEFAULT_PAGE_SIZE,
       this.#partitionBacklog ? this.#backlogRemainderLoadedCount : this.backlogItems.length
