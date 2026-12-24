@@ -1638,6 +1638,25 @@ func (r *ItemRepository) FindIDByKeyAndNumber(workspaceKey string, itemNumber in
 	return id, nil
 }
 
+// ResolveItemReadKey prefers a current key and follows moves only for reads.
+func (r *ItemRepository) ResolveItemReadKey(workspaceKey string, itemNumber int) (int, error) {
+	id, err := r.FindIDByKeyAndNumber(workspaceKey, itemNumber)
+	if !errors.Is(err, ErrNotFound) {
+		return id, err
+	}
+	err = r.db.QueryRow(`
+		SELECT i.id
+		FROM item_key_reservations k
+		JOIN workspaces w ON k.workspace_id = w.id
+		JOIN items i ON k.moved_item_id = i.id
+		WHERE UPPER(w.key) = UPPER(?) AND k.workspace_item_number = ?
+	`, workspaceKey, itemNumber).Scan(&id)
+	if err != nil {
+		return 0, mapItemErr(err, "resolve item by moved key")
+	}
+	return id, nil
+}
+
 // GetItemKey returns an item's KEY-NUMBER display key.
 func (r *ItemRepository) GetItemKey(itemID int) (string, error) {
 	var workspaceKey string
