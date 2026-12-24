@@ -15,7 +15,9 @@ import (
 
 	"windshift/internal/jiraimport"
 	"windshift/internal/services"
+	"windshift/internal/utils"
 
+	_ "golang.org/x/image/webp"
 	"uuid"
 )
 
@@ -47,7 +49,7 @@ var errJiraAvatarHostUnreachable = errors.New("avatar host unreachable")
 // Avatars on other hosts, such as Gravatar, are left alone.
 func jiraHostedAvatar(raw string) (hosted, placeholder bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Port() != "" ||
+	if err != nil || u.Scheme != "https" || u.Port() != "" || u.User != nil ||
 		!strings.HasSuffix(strings.ToLower(u.Hostname()), jiraAvatarHostSuffix) {
 		return false, false
 	}
@@ -98,7 +100,14 @@ func (h *JiraImportHandler) importUserAvatar(ctx context.Context, avatar jiraimp
 		return err
 	}
 
-	data, mimeType, err := h.downloadJiraAvatar(ctx, avatar.URL)
+	return h.importJiraAvatar(ctx, avatar.URL, "avatar", &avatar.UserID, func(_ int, localURL string) (bool, error) {
+		return h.imports.ReplaceUserAvatarURL(avatar.UserID, avatar.URL, localURL)
+	})
+}
+
+// importJiraAvatar removes the attachment and its blob unless the owner accepts it.
+func (h *JiraImportHandler) importJiraAvatar(ctx context.Context, source, kind string, uploader *int, attach func(int, string) (bool, error)) error {
+	data, mimeType, err := h.downloadJiraAvatar(ctx, source)
 	if err != nil {
 		return err
 	}
@@ -111,20 +120,20 @@ func (h *JiraImportHandler) importUserAvatar(ctx context.Context, avatar jiraimp
 
 	attachments := services.NewAttachmentService(h.db)
 	attachmentID, err := attachments.CreateRecord(services.CreateAttachmentParams{
-		EntityType:       "avatar",
+		EntityType:       kind,
 		Filename:         filename,
 		OriginalFilename: "avatar" + jiraAvatarExtensions[mimeType],
 		FilePath:         storedPath,
 		MimeType:         mimeType,
 		FileSize:         size,
-		UploadedBy:       &avatar.UserID,
-		Category:         "avatar",
+		UploadedBy:       uploader,
+		Category:         kind,
 	})
 	if err != nil {
 		return errors.Join(err, h.storage.Remove(context.WithoutCancel(ctx), storedPath))
 	}
 
-	replaced, err := h.imports.ReplaceUserAvatarURL(avatar.UserID, avatar.URL, fmt.Sprintf("/api/attachments/%d/download", attachmentID))
+	replaced, err := attach(int(attachmentID), fmt.Sprintf("/api/attachments/%d/download", attachmentID))
 	if err != nil || !replaced {
 		_, deleteErr := attachments.DeleteRecord(int(attachmentID))
 		return errors.Join(err, deleteErr, h.storage.Remove(context.WithoutCancel(ctx), storedPath))
@@ -157,6 +166,9 @@ func (h *JiraImportHandler) downloadJiraAvatar(ctx context.Context, avatarURL st
 	mimeType = http.DetectContentType(data)
 	if jiraAvatarExtensions[mimeType] == "" {
 		return nil, "", fmt.Errorf("download avatar: unsupported content type %q", mimeType)
+	}
+	if err := utils.EnsureImageDimensionsBounded(bytes.NewReader(data), 4096*4096); err != nil {
+		return nil, "", fmt.Errorf("invalid avatar: %w", err)
 	}
 	return data, mimeType, nil
 }

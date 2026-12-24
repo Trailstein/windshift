@@ -141,14 +141,23 @@ type UserAvatar struct {
 	URL    string
 }
 
-// ExternalUserAvatars lists the users seen by an import whose avatar still
-// points at another server.
+// ExternalUserAvatars includes retries for accounts created by this connection,
+// excluding pre-existing Windshift accounts matched by email.
 func (s *Service) ExternalUserAvatars(ctx context.Context, jobID string) ([]UserAvatar, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT u.id, u.avatar_url
 		FROM jira_import_user_mappings m
 		JOIN users u ON u.id = m.windshift_user_id
+		JOIN jira_import_jobs current_job ON current_job.id = m.job_id
 		WHERE m.job_id = ? AND u.avatar_url LIKE 'https://%'
+		  AND EXISTS (
+		    SELECT 1 FROM jira_import_user_mappings created
+		    JOIN jira_import_jobs original ON original.id = created.job_id
+		    WHERE created.windshift_user_id = m.windshift_user_id
+		      AND created.jira_account_id = m.jira_account_id
+		      AND original.connection_id = current_job.connection_id
+		      AND created.was_created = TRUE
+		  )
 		ORDER BY u.id
 	`, jobID)
 	if err != nil {

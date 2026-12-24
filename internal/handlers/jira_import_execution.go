@@ -511,10 +511,12 @@ func (h *JiraImportHandler) executeImportWithClientContext(ctx context.Context, 
 	if issueLinkImportErr != nil {
 		progress.FailedLinks = 1
 	}
+	if ctx.Err() == nil {
+		h.importUserAvatars(ctx, jobID)
+	}
 	if h.finishTimedOutJiraImport(ctx, jobID, progress) {
 		return
 	}
-	h.importUserAvatars(ctx, jobID)
 	status, phase, errorMessage := jiraImportTerminalOutcome(progress)
 	progress.Phase = phase
 	h.persistJiraImportResult(jobID, progress)
