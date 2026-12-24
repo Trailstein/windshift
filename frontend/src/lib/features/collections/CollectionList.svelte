@@ -10,7 +10,6 @@
     reloadCollection,
     scheduleCollectionReconciliation,
   } from '../../stores/collectionContext.js';
-  import { useCollectionEventStream } from '../../composables/useCollectionEventStream.svelte.js';
   import { useCollectionSearch } from '../../composables/useCollectionSearch.svelte.js';
   import { useCollectionEditorOptionsPrime } from '../../composables/useCollectionEditorOptionsPrime.svelte.js';
   import { useItemBulkSelection } from '../../composables/useItemBulkSelection.svelte.js';
@@ -137,14 +136,6 @@
       }
       scheduleCollectionReconciliation();
     })
-  );
-
-  // Scoped SSE invalidations (WI-1624): any frame runs the existing delta fetch,
-  // and a reconnect reconciles. Without this the list kept showing items that
-  // were deleted from the item detail modal, unlike the board views.
-  useCollectionEventStream(
-    () => (collectionId ? { kind: 'collection', id: collectionId } : { kind: 'workspace', id: workspaceId }),
-    { onInvalidate: () => scheduleCollectionReconciliation() }
   );
 
   // Sync collection name + clear local loading from the central store.
