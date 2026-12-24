@@ -108,6 +108,7 @@ type ChannelConfig struct {
 
 	// Webhook Configuration
 	WebhookURL              string            `json:"webhook_url,omitempty"`
+	WebhookAllowLocal       bool              `json:"webhook_allow_local,omitempty"`
 	WebhookSecret           string            `json:"webhook_secret,omitempty"`
 	WebhookHeaders          map[string]string `json:"webhook_headers,omitempty"`
 	WebhookScopeType        string            `json:"webhook_scope_type,omitempty"`        // "all" or "workspaces"

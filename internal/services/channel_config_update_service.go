@@ -57,7 +57,7 @@ type ChannelConfigUpdateService struct {
 	permission    *PermissionService
 	secret        func(string) (string, error)
 	validateEmail func(*models.Channel, *models.ChannelConfig) error
-	validateURL   func(string) error
+	validateURL   func(string, bool) error
 	refresh       func()
 	// validatePageSource checks that a knowledge-base root page exists,
 	// is live, and belongs to the wired workspace. Nil skips the check.
@@ -88,7 +88,7 @@ func (s *ChannelConfigUpdateService) SetEmailConfigValidator(validate func(*mode
 	s.validateEmail = validate
 }
 
-func (s *ChannelConfigUpdateService) SetURLValidator(validate func(string) error) {
+func (s *ChannelConfigUpdateService) SetURLValidator(validate func(string, bool) error) {
 	s.validateURL = validate
 }
 
@@ -141,6 +141,20 @@ func (s *ChannelConfigUpdateService) Update(ctx context.Context, actorUserID, ch
 		return false, err
 	}
 	normalizeEmailAuthConfig(merged)
+	for key := range merged {
+		if strings.EqualFold(key, "webhook_allow_local") {
+			delete(merged, key)
+		}
+	}
+	if channel.Type == "webhook" {
+		admin, adminErr := s.permission.IsSystemAdmin(actorUserID)
+		if adminErr != nil {
+			return false, adminErr
+		}
+		if _, provided := incoming["webhook_url"]; admin && (provided || stored.WebhookAllowLocal) {
+			merged["webhook_allow_local"] = true
+		}
+	}
 
 	configJSON, err := json.Marshal(merged)
 	if err != nil {
@@ -449,7 +463,7 @@ func (s *ChannelConfigUpdateService) prepareWebhookEnable(config *models.Channel
 	if s.validateURL == nil {
 		return channelConfigInvalid("Webhook URL validation is not configured")
 	}
-	if err := s.validateURL(config.WebhookURL); err != nil {
+	if err := s.validateURL(config.WebhookURL, admin && config.WebhookAllowLocal); err != nil {
 		return channelConfigInvalid("Webhook URL must target a public host")
 	}
 	return nil
@@ -871,7 +885,7 @@ func (s *ChannelConfigUpdateService) validatePublicChannel(ctx context.Context, 
 	return nil
 }
 
-func validateGeneralChannelURLs(config *models.ChannelConfig, validateWebhookURL func(string) error) error {
+func validateGeneralChannelURLs(config *models.ChannelConfig, validateWebhookURL func(string, bool) error) error {
 	if config.KnowledgeBaseURL != "" {
 		if err := utils.ValidateExternalURL(config.KnowledgeBaseURL); err != nil {
 			return channelConfigInvalid("Knowledge base URL must be a valid public HTTPS URL")
@@ -881,7 +895,7 @@ func validateGeneralChannelURLs(config *models.ChannelConfig, validateWebhookURL
 		if validateWebhookURL == nil {
 			return channelConfigInvalid("Webhook URL validation is not configured")
 		}
-		if err := validateWebhookURL(config.WebhookURL); err != nil {
+		if err := validateWebhookURL(config.WebhookURL, config.WebhookAllowLocal); err != nil {
 			return channelConfigInvalid("Webhook URL must target a public host")
 		}
 	}

@@ -27,12 +27,12 @@ import (
 	"windshift/internal/utils"
 )
 
-// newSSRFSafeWebhookClient returns an http.Client whose transport refuses
-// to dial loopback / RFC1918 / link-local / CGNAT addresses. Used for both
-// the long-lived production webhook client and the per-test client so the
-// validate-then-dial gap (DNS rebinding between ValidateWebhookURL and the
-// actual HTTP request) is closed at the dialer.
-func newSSRFSafeWebhookClient(timeout time.Duration) *http.Client {
+func newSSRFSafeWebhookClient(timeout time.Duration, allowLocal bool) *http.Client {
+	transport := utils.NewSSRFSafeTransport(timeout)
+	if !allowLocal {
+		transport.Proxy = nil
+		transport.DialContext = utils.PublicNetDialer(timeout).DialContext
+	}
 	return &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -41,7 +41,7 @@ func newSSRFSafeWebhookClient(timeout time.Duration) *http.Client {
 			// delivery and require operators to configure the final URL.
 			return http.ErrUseLastResponse
 		},
-		Transport: utils.NewSSRFSafeTransport(timeout),
+		Transport: transport,
 	}
 }
 
@@ -112,6 +112,7 @@ type WebhookSender struct {
 	itemRepository   *repository.ItemRepository
 	deliveryRepo     *repository.WebhookDeliveryRepository
 	httpClient       *http.Client
+	adminClient      *http.Client
 	pluginDispatcher PluginDispatcher
 	encryption       email.Encryptor
 
@@ -152,7 +153,8 @@ func NewWebhookSender(db database.Database, encryptors ...email.Encryptor) *Webh
 		db:                db,
 		itemRepository:    repository.NewItemRepository(db),
 		deliveryRepo:      repository.NewWebhookDeliveryRepository(db),
-		httpClient:        newSSRFSafeWebhookClient(30 * time.Second),
+		httpClient:        newSSRFSafeWebhookClient(30*time.Second, false),
+		adminClient:       newSSRFSafeWebhookClient(30*time.Second, true),
 		dispatchCtx:       dispatchCtx,
 		dispatchCancel:    dispatchCancel,
 		dispatchQueue:     make(chan dispatchJob, dispatchQueueCapacity),
@@ -271,6 +273,12 @@ func (w *WebhookSender) Stats() DispatchStats {
 // in-flight HTTP/plugin requests are canceled and the undrained count is
 // returned to the caller.
 func (w *WebhookSender) Shutdown(ctx context.Context) error {
+	if w.httpClient != nil {
+		defer w.httpClient.CloseIdleConnections()
+	}
+	if w.adminClient != nil {
+		defer w.adminClient.CloseIdleConnections()
+	}
 	w.dispatchMu.Lock()
 	if w.accepting {
 		w.accepting = false
@@ -335,6 +343,7 @@ type WebhookPayload struct {
 
 // WebhookConfig represents a webhook configuration from the channels table
 type WebhookConfig struct {
+	AllowLocal       bool
 	ChannelID        int
 	Name             string
 	URL              string
@@ -474,6 +483,7 @@ func (w *WebhookSender) subscriptionIndex(ctx context.Context) (*subscriptionInd
 			ChannelID:        channelID,
 			Name:             channelName,
 			URL:              config.WebhookURL,
+			AllowLocal:       config.WebhookAllowLocal,
 			Secret:           secret,
 			Headers:          config.WebhookHeaders,
 			ScopeType:        config.WebhookScopeType,
@@ -519,10 +529,14 @@ func MatchesScope(scope string, workspaceIDs []int, workspaceID int) bool {
 	}
 }
 
-// ValidateWebhookURL checks that a webhook URL is safe to call (not targeting internal networks).
-// Exported so that admin endpoints (e.g. handlers.UpdateChannelConfig) can
-// reject SSRF-shaped URLs at write time, rather than only at send time.
-func ValidateWebhookURL(rawURL string) error {
+// ValidateDestination applies the same policy at configuration and delivery.
+func ValidateDestination(rawURL string, allowLocal bool) error {
+	blocked := func(ip net.IP) bool {
+		if allowLocal {
+			return utils.IsBlockedSSRFAddr(ip)
+		}
+		return !utils.IsPublicDestination(ip)
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("invalid webhook URL: %w", err)
@@ -554,20 +568,15 @@ func ValidateWebhookURL(rawURL string) error {
 			return fmt.Errorf("cannot resolve webhook host %q: %w", host, err)
 		}
 		for _, ipStr := range ips {
-			if ip := net.ParseIP(ipStr); ip != nil && isPrivateIP(ip) {
+			if ip := net.ParseIP(ipStr); ip == nil || blocked(ip) {
 				return fmt.Errorf("webhook URL %q resolves to private IP %s", host, ipStr)
 			}
 		}
-	} else if isPrivateIP(lower) {
+	} else if blocked(lower) {
 		return fmt.Errorf("webhook URL must not target private IP %s", host)
 	}
 
 	return nil
-}
-
-// isPrivateIP returns true for loopback, private, and link-local addresses.
-func isPrivateIP(ip net.IP) bool {
-	return utils.IsBlockedSSRFAddr(ip)
 }
 
 func (w *WebhookSender) itemPayloadJSON(ctx context.Context, event string, item *models.Item) (json.RawMessage, error) {
@@ -715,7 +724,7 @@ func (w *WebhookSender) sendWebhookPayload(parentCtx context.Context, webhook We
 
 	delivery.RequestURL = redactedWebhookURL(webhook.URL)
 
-	if err := ValidateWebhookURL(webhook.URL); err != nil {
+	if err := ValidateDestination(webhook.URL, webhook.AllowLocal); err != nil {
 		logger.Get().Error("Webhook URL validation failed", "error", err, "url", delivery.RequestURL, "webhook_id", webhook.ChannelID)
 		delivery.ErrorMessage = "URL validation failed: " + err.Error()
 		w.recordDelivery(ctx, delivery)
@@ -750,7 +759,11 @@ func (w *WebhookSender) sendWebhookPayload(parentCtx context.Context, webhook We
 	}
 
 	httpStart := time.Now()
-	resp, err := w.httpClient.Do(req)
+	client := w.httpClient
+	if webhook.AllowLocal {
+		client = w.adminClient
+	}
+	resp, err := client.Do(req)
 	elapsedMs := int(time.Since(httpStart).Milliseconds())
 	delivery.ResponseTimeMs = &elapsedMs
 
@@ -856,11 +869,12 @@ func (w *WebhookSender) TriggerManually(ctx context.Context, webhookID, itemID i
 
 	// Build webhook config
 	webhook := WebhookConfig{
-		ChannelID: webhookID,
-		Name:      channelName,
-		URL:       config.WebhookURL,
-		Secret:    secret,
-		Headers:   config.WebhookHeaders,
+		ChannelID:  webhookID,
+		Name:       channelName,
+		URL:        config.WebhookURL,
+		AllowLocal: config.WebhookAllowLocal,
+		Secret:     secret,
+		Headers:    config.WebhookHeaders,
 	}
 
 	// Send synchronously for manual triggers
@@ -881,7 +895,7 @@ func (w *WebhookSender) SendTestWebhook(ctx context.Context, config *models.Chan
 	}
 
 	// Validate URL to prevent SSRF
-	if err := ValidateWebhookURL(config.WebhookURL); err != nil {
+	if err := ValidateDestination(config.WebhookURL, config.WebhookAllowLocal); err != nil {
 		return false, fmt.Sprintf("Invalid webhook URL: %v", err)
 	}
 
@@ -929,9 +943,8 @@ func (w *WebhookSender) SendTestWebhook(ctx context.Context, config *models.Chan
 		req.Header.Set("X-Webhook-Signature", "sha256="+signature)
 	}
 
-	// Send request through an SSRF-safe client (validate-then-dial gap closed
-	// at the dialer; URL form already validated by ValidateWebhookURL above).
-	client := newSSRFSafeWebhookClient(10 * time.Second)
+	client := newSSRFSafeWebhookClient(10*time.Second, config.WebhookAllowLocal)
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return false, fmt.Sprintf("Failed to send webhook: %v", err)

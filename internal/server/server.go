@@ -3292,8 +3292,8 @@ type scmCredsAdapter struct {
 }
 
 // ResolveForRun resolves SCM credentials for run-start Git authentication.
-func (a *scmCredsAdapter) ResolveForRun(ctx context.Context, connectionID int) (token, providerType, baseURL string, err error) {
-	creds, err := a.cr.GetCredentialsByConnectionID(ctx, connectionID)
+func (a *scmCredsAdapter) ResolveForRun(ctx context.Context, workspaceID, connectionID int) (token, providerType, baseURL string, err error) {
+	creds, err := a.cr.ForWorkspace(workspaceID).GetCredentialsByConnectionID(ctx, connectionID)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -3302,8 +3302,8 @@ func (a *scmCredsAdapter) ResolveForRun(ctx context.Context, connectionID int) (
 
 // ResolveForRunAsUser requires a triggering user's OAuth token while retaining
 // PAT and GitHub App connection-level resolution.
-func (a *scmCredsAdapter) ResolveForRunAsUser(ctx context.Context, connectionID, userID int) (token, providerType, baseURL string, err error) {
-	creds, err := a.cr.GetCredentialsForUser(ctx, connectionID, userID)
+func (a *scmCredsAdapter) ResolveForRunAsUser(ctx context.Context, workspaceID, connectionID, userID int) (token, providerType, baseURL string, err error) {
+	creds, err := a.cr.ForWorkspace(workspaceID).GetCredentialsForUser(ctx, connectionID, userID)
 	if err != nil {
 		if errors.Is(err, scm.ErrUserSCMNotConnected) {
 			return "", "", "", fmt.Errorf("user %d on connection %d: %w", userID, connectionID, services.ErrTriggerUserSCMNotConnected)
@@ -3399,9 +3399,9 @@ func openPRViaCredentialResolver(cr *scm.CredentialResolver) services.OpenPRFn {
 		var creds *scm.ProviderCredentials
 		var err error
 		if req.UserID > 0 {
-			creds, err = cr.GetCredentialsForUser(ctx, req.ConnectionID, req.UserID)
+			creds, err = cr.ForWorkspace(req.WorkspaceID).GetCredentialsForUser(ctx, req.ConnectionID, req.UserID)
 		} else {
-			creds, err = cr.GetCredentialsByConnectionID(ctx, req.ConnectionID)
+			creds, err = cr.ForWorkspace(req.WorkspaceID).GetCredentialsByConnectionID(ctx, req.ConnectionID)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve connection %d: %w", req.ConnectionID, err)
@@ -3445,9 +3445,9 @@ func commentPRViaCredentialResolver(cr *scm.CredentialResolver) services.Comment
 		var creds *scm.ProviderCredentials
 		var err error
 		if req.UserID > 0 {
-			creds, err = cr.GetCredentialsForUser(ctx, req.ConnectionID, req.UserID)
+			creds, err = cr.ForWorkspace(req.WorkspaceID).GetCredentialsForUser(ctx, req.ConnectionID, req.UserID)
 		} else {
-			creds, err = cr.GetCredentialsByConnectionID(ctx, req.ConnectionID)
+			creds, err = cr.ForWorkspace(req.WorkspaceID).GetCredentialsByConnectionID(ctx, req.ConnectionID)
 		}
 		if err != nil {
 			return fmt.Errorf("resolve connection %d: %w", req.ConnectionID, err)
@@ -3481,8 +3481,9 @@ func (r *itemPRContinuationResolver) ContinuationForItem(ctx context.Context, it
 
 func (r *itemPRContinuationResolver) ContinuationForItemAsUser(ctx context.Context, itemID, userID int, allowedRepoSlugs []string) (*services.ContinuationTarget, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT l.external_id, wr.repository_name, wr.workspace_scm_connection_id
+		SELECT l.external_id, wr.repository_name, wr.workspace_scm_connection_id, i.workspace_id
 		FROM item_scm_links l
+		JOIN items i ON i.id = l.item_id
 		JOIN workspace_repositories wr ON l.workspace_repository_id = wr.id
 		WHERE l.item_id = ? AND l.link_type = 'pull_request' AND lower(l.state) = 'open'
 		ORDER BY l.updated_at DESC
@@ -3491,13 +3492,13 @@ func (r *itemPRContinuationResolver) ContinuationForItemAsUser(ctx context.Conte
 		return nil, fmt.Errorf("query open PR links: %w", err)
 	}
 	type prLink struct {
-		externalID, repoName string
-		connectionID         int
+		externalID, repoName      string
+		connectionID, workspaceID int
 	}
 	var links []prLink
 	for rows.Next() {
 		var l prLink
-		if err := rows.Scan(&l.externalID, &l.repoName, &l.connectionID); err != nil {
+		if err := rows.Scan(&l.externalID, &l.repoName, &l.connectionID, &l.workspaceID); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -3530,9 +3531,9 @@ func (r *itemPRContinuationResolver) ContinuationForItemAsUser(ctx context.Conte
 		}
 		var creds *scm.ProviderCredentials
 		if userID > 0 {
-			creds, err = r.cr.GetCredentialsForUser(ctx, l.connectionID, userID)
+			creds, err = r.cr.ForWorkspace(l.workspaceID).GetCredentialsForUser(ctx, l.connectionID, userID)
 		} else {
-			creds, err = r.cr.GetCredentialsByConnectionID(ctx, l.connectionID)
+			creds, err = r.cr.ForWorkspace(l.workspaceID).GetCredentialsByConnectionID(ctx, l.connectionID)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve connection %d: %w", l.connectionID, err)

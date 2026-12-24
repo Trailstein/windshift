@@ -134,8 +134,8 @@ var (
 // triggering user's OAuth token without falling back to workspace credentials;
 // PAT and GitHub App resolution is unchanged.
 type SCMCredentialResolver interface {
-	ResolveForRun(ctx context.Context, connectionID int) (token string, providerType string, baseURL string, err error)
-	ResolveForRunAsUser(ctx context.Context, connectionID, userID int) (token string, providerType string, baseURL string, err error)
+	ResolveForRun(ctx context.Context, workspaceID, connectionID int) (token string, providerType string, baseURL string, err error)
+	ResolveForRunAsUser(ctx context.Context, workspaceID, connectionID, userID int) (token string, providerType string, baseURL string, err error)
 }
 
 // ErrTriggerUserSCMNotConnected prevents runs from using another user's SCM
@@ -590,34 +590,21 @@ func (s *BindingService) validateSCMConnections(ctx context.Context, workspaceID
 	if len(repos) == 0 {
 		return nil
 	}
-	if s.db == nil {
+	if s.db == nil || workspaceID <= 0 {
 		return ErrBindingInvalidSCMConnection
 	}
+	connections := repository.NewSCMWorkspaceRepository(s.db)
 	seen := make(map[int]bool, len(repos))
 	for _, repo := range repos {
 		if repo.SCMConnectionID == nil {
-			continue
+			return ErrBindingInvalidSCMConnection
 		}
 		id := *repo.SCMConnectionID
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		var allowed bool
-		err := s.db.QueryRowContext(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM workspace_scm_connections wsc
-				JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
-				WHERE wsc.id = ? AND wsc.workspace_id = ? AND wsc.enabled = true
-				  AND (
-					COALESCE(sp.workspace_restriction_mode, 'unrestricted') <> 'restricted'
-					OR EXISTS (
-						SELECT 1 FROM scm_provider_workspace_allowlist al
-						WHERE al.provider_id = sp.id AND al.workspace_id = ?
-					)
-				  )
-			)
-		`, id, workspaceID, workspaceID).Scan(&allowed)
+		allowed, err := connections.CanUseConnection(ctx, workspaceID, id)
 		if err != nil {
 			return fmt.Errorf("validate binding SCM connection: %w", err)
 		}
@@ -996,10 +983,10 @@ func (s *BindingService) startTestRun(ctx context.Context, bindingID, workspaceI
 	if err != nil {
 		return 0, fmt.Errorf("load binding: %w", err)
 	}
-	if binding.WorkspaceID != 0 && binding.WorkspaceID != workspaceID {
+	if binding.WorkspaceID != workspaceID {
 		return 0, ErrBindingNotFound
 	}
-	if err := s.validateSCMConnections(ctx, workspaceID, binding.Repos); err != nil {
+	if err := s.validateSCMConnections(ctx, workspaceID, orderReposPrimaryFirst(binding)); err != nil {
 		return 0, err
 	}
 	if !binding.HasRepo() {
@@ -1028,7 +1015,7 @@ func (s *BindingService) startTestRun(ctx context.Context, bindingID, workspaceI
 	}
 
 	// Derive the trusted clone URL; askpass receives the triggering user's token.
-	token, providerType, baseURL, err := s.scmCreds.ResolveForRunAsUser(ctx, *binding.SCMConnectionID, triggeredByUserID)
+	token, providerType, baseURL, err := s.scmCreds.ResolveForRunAsUser(ctx, workspaceID, *binding.SCMConnectionID, triggeredByUserID)
 	if err != nil {
 		if errors.Is(err, ErrTriggerUserSCMNotConnected) {
 			req := RunRequest{
@@ -1359,10 +1346,10 @@ func (s *BindingService) startRunForBinding(ctx context.Context, binding *models
 	if binding == nil || binding.Lifecycle != models.AgentLifecycleReady {
 		return 0, ErrBindingUnavailable
 	}
-	if binding.WorkspaceID != 0 && binding.WorkspaceID != workspaceID {
+	if binding.WorkspaceID != workspaceID {
 		return 0, ErrBindingNotFound
 	}
-	if err := s.validateSCMConnections(ctx, workspaceID, binding.Repos); err != nil {
+	if err := s.validateSCMConnections(ctx, workspaceID, orderReposPrimaryFirst(binding)); err != nil {
 		return 0, err
 	}
 	if binding.ProfileType == models.AgentProfileStandard {
@@ -1453,7 +1440,7 @@ func (s *BindingService) startRunForBinding(ctx context.Context, binding *models
 				if br.SCMConnectionID == nil {
 					continue
 				}
-				_, providerType, baseURL, err := s.scmCreds.ResolveForRunAsUser(ctx, *br.SCMConnectionID, triggeredByUserID)
+				_, providerType, baseURL, err := s.scmCreds.ResolveForRunAsUser(ctx, workspaceID, *br.SCMConnectionID, triggeredByUserID)
 				if err == nil {
 					_, err = deriveCloneURL(providerType, baseURL, br.RepoSlug)
 				}
@@ -1519,7 +1506,7 @@ func (s *BindingService) startRunForBinding(ctx context.Context, binding *models
 				}
 				return 0, err
 			}
-			token, providerType, baseURL, err := s.scmCreds.ResolveForRunAsUser(ctx, *br.SCMConnectionID, triggeredByUserID)
+			token, providerType, baseURL, err := s.scmCreds.ResolveForRunAsUser(ctx, workspaceID, *br.SCMConnectionID, triggeredByUserID)
 			var cloneURL string
 			if err == nil {
 				cloneURL, err = deriveCloneURL(providerType, baseURL, br.RepoSlug)
@@ -1892,7 +1879,7 @@ func (s *BindingService) ResolveRunInputs(ctx context.Context, run *models.Agent
 	if binding.WorkspaceID != run.WorkspaceID {
 		return nil, fmt.Errorf("resolve run inputs: binding %d belongs to another workspace", binding.ID)
 	}
-	if err := s.validateSCMConnections(ctx, run.WorkspaceID, binding.Repos); err != nil {
+	if err := s.validateSCMConnections(ctx, run.WorkspaceID, orderReposPrimaryFirst(binding)); err != nil {
 		return nil, fmt.Errorf("resolve run inputs: %w", err)
 	}
 	itemID := 0

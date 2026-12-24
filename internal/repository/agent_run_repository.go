@@ -623,6 +623,9 @@ func (r *AgentRunRepository) ClaimQueuedForRunner(ctx context.Context, poolID, n
 			SELECT ar.id
 			FROM agent_runs ar
 			JOIN action_capabilities ac ON ac.id = ar.target_pool_id
+			JOIN runner_instances ri ON ri.pool_capability_id = ar.target_pool_id
+			 AND ri.id = ? AND ri.status = 'active' AND ri.revoked_at IS NULL
+			 AND (ri.workspace_id IS NULL OR ri.workspace_id = ar.workspace_id)
 			WHERE ar.status = ?
 			  AND ar.target_pool_id = ?
 			  AND ac.capability_type = ?
@@ -637,7 +640,7 @@ func (r *AgentRunRepository) ClaimQueuedForRunner(ctx context.Context, poolID, n
 			  )
 			ORDER BY ar.queued_at ASC
 			LIMIT 1
-		`, models.AgentRunStatusQueued, poolID, models.CapabilityRunnerPool)
+		`, nextRunnerID, models.AgentRunStatusQueued, poolID, models.CapabilityRunnerPool)
 		var id int
 		switch err := row.Scan(&id); err {
 		case sql.ErrNoRows:
@@ -650,7 +653,13 @@ func (r *AgentRunRepository) ClaimQueuedForRunner(ctx context.Context, poolID, n
 		run, err := r.claimRun(ctx, id, now, `
 			UPDATE agent_runs
 			SET status = ?, runner_id = ?, started_at = ?, updated_at = ?
-			WHERE id = ? AND status = ?
+			WHERE id = ? AND status = ? AND target_pool_id = ?
+			  AND EXISTS (
+				SELECT 1 FROM runner_instances ri
+				WHERE ri.id = ? AND ri.pool_capability_id = agent_runs.target_pool_id
+				  AND ri.status = 'active' AND ri.revoked_at IS NULL
+				  AND (ri.workspace_id IS NULL OR ri.workspace_id = agent_runs.workspace_id)
+			  )
 			  AND EXISTS (
 				SELECT 1 FROM action_capabilities ac
 				WHERE ac.id = agent_runs.target_pool_id
@@ -667,7 +676,7 @@ func (r *AgentRunRepository) ClaimQueuedForRunner(ctx context.Context, poolID, n
 			  )
 		`,
 			models.AgentRunStatusRunning, nextRunnerID, now, now,
-			id, models.AgentRunStatusQueued, models.CapabilityRunnerPool,
+			id, models.AgentRunStatusQueued, poolID, nextRunnerID, models.CapabilityRunnerPool,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("claim queued: %w", err)
@@ -842,16 +851,17 @@ func (r *AgentRunRepository) ReapOverdueRuns(ctx context.Context, startedBefore,
 
 // StaleQueuedPoolRun carries queue-stall diagnostic fields.
 type StaleQueuedPoolRun struct {
-	RunID    int
-	PoolID   int
-	ItemID   *int
-	QueuedAt time.Time
+	WorkspaceID int
+	RunID       int
+	PoolID      int
+	ItemID      *int
+	QueuedAt    time.Time
 }
 
 // ListStaleQueuedPoolRuns excludes local jobs and returns oldest first.
 func (r *AgentRunRepository) ListStaleQueuedPoolRuns(ctx context.Context, olderThan time.Time) ([]StaleQueuedPoolRun, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, target_pool_id, item_id, queued_at FROM agent_runs
+		SELECT id, workspace_id, target_pool_id, item_id, queued_at FROM agent_runs
 		WHERE status = ? AND target_pool_id IS NOT NULL AND queued_at < ?
 		ORDER BY queued_at ASC
 	`, models.AgentRunStatusQueued, olderThan)
@@ -863,7 +873,7 @@ func (r *AgentRunRepository) ListStaleQueuedPoolRuns(ctx context.Context, olderT
 	for rows.Next() {
 		var run StaleQueuedPoolRun
 		var itemID sql.NullInt64
-		if err := rows.Scan(&run.RunID, &run.PoolID, &itemID, &run.QueuedAt); err != nil {
+		if err := rows.Scan(&run.RunID, &run.WorkspaceID, &run.PoolID, &itemID, &run.QueuedAt); err != nil {
 			return nil, fmt.Errorf("scan stale queued pool run: %w", err)
 		}
 		if itemID.Valid {
@@ -1032,25 +1042,7 @@ func (r *AgentRunRepository) ListForItem(ctx context.Context, itemID, limit, bef
 // SCMConnectionInWorkspace reports whether the connection belongs to the
 // workspace and is still usable there.
 func (r *AgentRunRepository) SCMConnectionInWorkspace(ctx context.Context, connectionID, workspaceID int) (bool, error) {
-	var ok bool
-	err := r.db.QueryRowContext(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM workspace_scm_connections wsc
-			JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
-			WHERE wsc.id = ? AND wsc.workspace_id = ? AND wsc.enabled = true
-			  AND (
-				COALESCE(sp.workspace_restriction_mode, 'unrestricted') <> 'restricted'
-				OR EXISTS (
-					SELECT 1 FROM scm_provider_workspace_allowlist al
-					WHERE al.provider_id = sp.id AND al.workspace_id = ?
-				)
-			  )
-		)
-	`, connectionID, workspaceID, workspaceID).Scan(&ok)
-	if err != nil {
-		return false, fmt.Errorf("check scm connection workspace: %w", err)
-	}
-	return ok, nil
+	return NewSCMWorkspaceRepository(r.db).CanUseConnection(ctx, workspaceID, connectionID)
 }
 
 func (r *AgentRunRepository) listRunsForItem(ctx context.Context, itemID, limit, beforeID int) ([]*models.AgentRun, error) {

@@ -118,7 +118,7 @@ func NewChannelHandler(
 		service:           channelService,
 		configUpdate:      services.NewChannelConfigUpdateService(channelService, permissionService),
 	}
-	handler.configUpdate.SetURLValidator(webhook.ValidateWebhookURL)
+	handler.configUpdate.SetURLValidator(webhook.ValidateDestination)
 	handler.configUpdate.SetEmailConfigValidator(email.ValidateConfigForEnable)
 	handler.configUpdate.SetSubscriptionInvalidator(handler.invalidateWebhookSubscriptions)
 	return handler
@@ -771,7 +771,8 @@ func (h *ChannelHandler) TestChannelConfig(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second) // Longer timeout for network operations
 	defer cancel()
 
-	if _, ok := h.requireChannelManageAccess(ctx, w, r, id); !ok {
+	user, ok := h.requireChannelManageAccess(ctx, w, r, id)
+	if !ok {
 		return
 	}
 
@@ -842,6 +843,12 @@ func (h *ChannelHandler) TestChannelConfig(w http.ResponseWriter, r *http.Reques
 		}
 	case "webhook":
 		if h.webhookSender != nil {
+			admin, adminErr := h.service.UserIsSystemAdmin(user.ID)
+			if adminErr != nil {
+				respondInternalError(w, r, adminErr)
+				return
+			}
+			testData.Config.WebhookAllowLocal = admin
 			success, message := h.webhookSender.SendTestWebhook(ctx, &testData.Config)
 			result["success"] = success
 			result["message"] = message

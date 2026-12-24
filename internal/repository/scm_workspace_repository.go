@@ -20,6 +20,23 @@ type SCMWorkspaceRepository struct {
 	db database.Database
 }
 
+// SCMWorkspaceAccessSQL scopes the joined connection (wsc) and provider (sp) to one workspace.
+const SCMWorkspaceAccessSQL = `wsc.workspace_id = ? AND wsc.enabled AND sp.enabled AND (
+	COALESCE(sp.workspace_restriction_mode, 'unrestricted') = 'unrestricted'
+	OR EXISTS (SELECT 1 FROM scm_provider_workspace_allowlist allowed
+		WHERE allowed.provider_id = sp.id AND allowed.workspace_id = wsc.workspace_id)
+)`
+
+func (r *SCMWorkspaceRepository) CanUseConnection(ctx context.Context, workspaceID, connectionID int) (bool, error) {
+	var allowed bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM workspace_scm_connections wsc
+		JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
+		WHERE wsc.id = ? AND `+SCMWorkspaceAccessSQL+`
+	)`, connectionID, workspaceID).Scan(&allowed)
+	return allowed, err
+}
+
 // ItemSCMLinkSummary is the source-control projection used by item briefings.
 // ExternalID holds the PR number, commit SHA, or branch name depending on
 // LinkType; Title and State are empty when the link has none stored.

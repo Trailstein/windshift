@@ -4991,7 +4991,53 @@ END $$;
 		SQLite:        userWorkspaceAlertOptoutsSchema,
 		Postgres:      userWorkspaceAlertOptoutsSchemaPostgres,
 	},
+	{
+		Version:       "20261224_runner_registration_workspace",
+		Name:          "Retain workspace selection during runner registration",
+		CheckSQLite:   sqliteColumnCheck("runner_registration_tokens", "workspace_id"),
+		CheckPostgres: pgColumnCheck("runner_registration_tokens", "workspace_id"),
+		SQLite:        runnerRegistrationWorkspace,
+		Postgres:      runnerRegistrationWorkspace,
+	},
+	{
+		Version:       "20261224_runner_instance_workspace",
+		Name:          "Retain workspace selection on runner instances",
+		CheckSQLite:   sqliteColumnCheck("runner_instances", "workspace_id"),
+		CheckPostgres: pgColumnCheck("runner_instances", "workspace_id"),
+		SQLite:        runnerInstanceWorkspace,
+		Postgres:      runnerInstanceWorkspace,
+	},
 }
+
+const runnerAdminIssuers = `
+	SELECT ugp.user_id FROM user_global_permissions ugp
+	JOIN permissions p ON p.id = ugp.permission_id WHERE p.permission_key = 'system.admin'
+	UNION
+	SELECT gm.user_id FROM group_members gm
+	JOIN groups g ON g.id = gm.group_id
+	JOIN group_global_permissions ggp ON ggp.group_id = gm.group_id
+	JOIN permissions p ON p.id = ggp.permission_id
+	WHERE p.permission_key = 'system.admin' AND g.is_active = true`
+
+const runnerRegistrationWorkspace = `
+	ALTER TABLE runner_registration_tokens ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE;
+	UPDATE runner_registration_tokens SET revoked_at = CURRENT_TIMESTAMP
+	WHERE revoked_at IS NULL AND (created_by_user_id IS NULL OR created_by_user_id NOT IN (` + runnerAdminIssuers + `));`
+
+// Legacy instances cannot be matched to individual registration tokens.
+const runnerInstanceWorkspace = `
+	ALTER TABLE runner_instances ADD COLUMN workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE;
+	UPDATE runner_instances SET status = 'revoked', revoked_at = CURRENT_TIMESTAMP
+	WHERE status = 'active' AND pool_capability_id NOT IN (
+		SELECT pool_capability_id FROM runner_registration_tokens
+		GROUP BY pool_capability_id
+		HAVING COUNT(*) = SUM(CASE WHEN created_by_user_id IN (` + runnerAdminIssuers + `) THEN 1 ELSE 0 END)
+	);
+	DELETE FROM api_tokens WHERE is_temporary = true AND id IN (
+		SELECT ar.run_token_id FROM agent_runs ar
+		JOIN runner_instances ri ON ri.id = ar.runner_id
+		WHERE ri.status = 'revoked' AND ar.run_token_id IS NOT NULL
+	);`
 
 const userItemActivityRecencyIndexes = `
 	CREATE INDEX IF NOT EXISTS idx_user_item_activities_recent ON user_item_activities(user_id, activity_type, last_activity_at DESC);

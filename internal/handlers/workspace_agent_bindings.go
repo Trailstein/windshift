@@ -779,8 +779,9 @@ func (h *WorkspaceAgentBindingHandler) MintRunnerSetupToken(w http.ResponseWrite
 	if ttlHours == 0 {
 		ttlHours = defaultRunnerTokenTTLHours
 	}
-	full, token, err := h.runnerRegistry.MintRegistrationToken(
+	full, token, err := h.runnerRegistry.MintWorkspaceRegistrationToken(
 		r.Context(),
+		workspaceID,
 		poolID,
 		&user.ID,
 		req.Description,
