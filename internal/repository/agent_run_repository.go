@@ -1022,12 +1022,46 @@ func (r *AgentRunRepository) ListForWorkspace(ctx context.Context, workspaceID, 
 	return r.listRuns(ctx, "workspace_id", workspaceID, limit, beforeID)
 }
 
-// ListForItem uses the same history order and cursor as ListForWorkspace.
+// ListForItem uses the same history order and cursor as ListForWorkspace,
+// but only returns runs recorded in the item's current workspace. Runs from a
+// previous workspace stay with that workspace after a move.
 func (r *AgentRunRepository) ListForItem(ctx context.Context, itemID, limit, beforeID int) ([]*models.AgentRun, error) {
-	return r.listRuns(ctx, "item_id", itemID, limit, beforeID)
+	return r.listRunsForItem(ctx, itemID, limit, beforeID)
+}
+
+// SCMConnectionInWorkspace reports whether the connection belongs to the
+// workspace and is still usable there.
+func (r *AgentRunRepository) SCMConnectionInWorkspace(ctx context.Context, connectionID, workspaceID int) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM workspace_scm_connections wsc
+			JOIN scm_providers sp ON sp.id = wsc.scm_provider_id
+			WHERE wsc.id = ? AND wsc.workspace_id = ? AND wsc.enabled = true
+			  AND (
+				COALESCE(sp.workspace_restriction_mode, 'unrestricted') <> 'restricted'
+				OR EXISTS (
+					SELECT 1 FROM scm_provider_workspace_allowlist al
+					WHERE al.provider_id = sp.id AND al.workspace_id = ?
+				)
+			  )
+		)
+	`, connectionID, workspaceID, workspaceID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("check scm connection workspace: %w", err)
+	}
+	return ok, nil
+}
+
+func (r *AgentRunRepository) listRunsForItem(ctx context.Context, itemID, limit, beforeID int) ([]*models.AgentRun, error) {
+	return r.listRunsWith(ctx, "item_id", itemID, limit, beforeID, " AND workspace_id = (SELECT workspace_id FROM items WHERE id = ?)", []any{itemID})
 }
 
 func (r *AgentRunRepository) listRuns(ctx context.Context, scopeColumn string, scopeID, limit, beforeID int) ([]*models.AgentRun, error) {
+	return r.listRunsWith(ctx, scopeColumn, scopeID, limit, beforeID, "", nil)
+}
+
+func (r *AgentRunRepository) listRunsWith(ctx context.Context, scopeColumn string, scopeID, limit, beforeID int, extraClause string, extraArgs []any) ([]*models.AgentRun, error) {
 	if limit <= 0 || limit > MaxAgentRunPageSize+1 {
 		limit = 50
 	}
@@ -1040,6 +1074,10 @@ func (r *AgentRunRepository) listRuns(ctx context.Context, scopeColumn string, s
 		WHERE ` + scopeColumn + ` = ? AND is_ephemeral = ?
 	`
 	args := []any{scopeID, false}
+	if extraClause != "" {
+		query += extraClause
+		args = append(args, extraArgs...)
+	}
 	if beforeID > 0 {
 		query += " AND id < ?"
 		args = append(args, beforeID)

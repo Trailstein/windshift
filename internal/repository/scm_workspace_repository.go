@@ -37,10 +37,13 @@ func NewSCMWorkspaceRepository(db database.Database) *SCMWorkspaceRepository {
 // ListItemSCMLinkSummaries returns source-control links attached to an item.
 func (r *SCMWorkspaceRepository) ListItemSCMLinkSummaries(itemID int) ([]ItemSCMLinkSummary, error) {
 	rows, err := r.db.Query(`
-		SELECT link_type, external_id, COALESCE(title, ''), COALESCE(state, '')
-		FROM item_scm_links
-		WHERE item_id = ?
-		ORDER BY id
+		SELECT isl.link_type, isl.external_id, COALESCE(isl.title, ''), COALESCE(isl.state, '')
+		FROM item_scm_links isl
+		JOIN workspace_repositories wr ON wr.id = isl.workspace_repository_id
+		JOIN workspace_scm_connections wsc ON wsc.id = wr.workspace_scm_connection_id
+		JOIN items i ON i.id = isl.item_id AND i.workspace_id = wsc.workspace_id
+		WHERE isl.item_id = ?
+		ORDER BY isl.id
 	`, itemID)
 	if err != nil {
 		return nil, fmt.Errorf("list SCM links for item %d: %w", itemID, err)

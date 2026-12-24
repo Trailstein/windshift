@@ -337,7 +337,7 @@ func (h *RunnerBrokerHandler) ProxyGit(w http.ResponseWriter, r *http.Request) {
 		respondUnauthorized(w, r)
 		return
 	}
-	_, _, grants, status, err := h.runs.GetRunByTokenID(r.Context(), apiToken.ID)
+	_, workspaceID, grants, status, err := h.runs.GetRunByTokenID(r.Context(), apiToken.ID)
 	if err != nil {
 		respondNotFound(w, r, "agent run")
 		return
@@ -347,6 +347,15 @@ func (h *RunnerBrokerHandler) ProxyGit(w http.ResponseWriter, r *http.Request) {
 	// Deny-by-default: no matching grant → forbidden.
 	gitGrant := grants.GitGrantFor(repoName)
 	if status != models.AgentRunStatusRunning || gitGrant == nil {
+		respondForbidden(w, r)
+		return
+	}
+	belongs, err := h.runs.SCMConnectionInWorkspace(r.Context(), gitGrant.ConnectionID, workspaceID)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	if !belongs {
 		respondForbidden(w, r)
 		return
 	}

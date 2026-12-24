@@ -560,6 +560,7 @@ func (h *WorkspaceAgentBindingHandler) CreateProfile(w http.ResponseWriter, r *h
 			errors.Is(err, services.ErrLLMConnectionInvalid),
 			errors.Is(err, services.ErrBindingTokenTTLOverCap),
 			errors.Is(err, services.ErrBindingRepoNeedsSCMConnection),
+			errors.Is(err, services.ErrBindingInvalidSCMConnection),
 			errors.Is(err, services.ErrBindingInvalidRepoSlug),
 			errors.Is(err, services.ErrBindingDuplicateRepoSlug),
 			errors.Is(err, services.ErrBindingPrimaryRepoRequired),
@@ -749,7 +750,7 @@ func (h *WorkspaceAgentBindingHandler) requireRunnerPoolAdmin(w http.ResponseWri
 		respondServiceUnavailable(w, r, "runner onboarding is not configured")
 		return 0, 0, nil, false
 	}
-	if err := h.bindings.ValidateRunnerPool(workspaceID, poolID); err != nil {
+	if err := h.bindings.ValidateDedicatedRunnerPool(r.Context(), workspaceID, poolID); err != nil {
 		respondNotFound(w, r, "runner pool")
 		return 0, 0, nil, false
 	}
@@ -1095,6 +1096,7 @@ func (h *WorkspaceAgentBindingHandler) Create(w http.ResponseWriter, r *http.Req
 			respondBadRequest(w, r, err.Error())
 		case errors.Is(err, services.ErrBindingTokenTTLOverCap),
 			errors.Is(err, services.ErrBindingRepoNeedsSCMConnection),
+			errors.Is(err, services.ErrBindingInvalidSCMConnection),
 			errors.Is(err, services.ErrBindingInvalidRepoSlug),
 			errors.Is(err, services.ErrBindingDuplicateRepoSlug),
 			errors.Is(err, services.ErrBindingPrimaryRepoRequired),
@@ -1177,6 +1179,7 @@ func (h *WorkspaceAgentBindingHandler) Update(w http.ResponseWriter, r *http.Req
 			errors.Is(err, services.ErrLLMConnectionInvalid),
 			errors.Is(err, services.ErrBindingTokenTTLOverCap),
 			errors.Is(err, services.ErrBindingRepoNeedsSCMConnection),
+			errors.Is(err, services.ErrBindingInvalidSCMConnection),
 			errors.Is(err, services.ErrBindingInvalidRepoSlug),
 			errors.Is(err, services.ErrBindingDuplicateRepoSlug),
 			errors.Is(err, services.ErrBindingPrimaryRepoRequired),
@@ -1403,6 +1406,8 @@ func (h *WorkspaceAgentBindingHandler) TestRun(w http.ResponseWriter, r *http.Re
 			respondNotFound(w, r, "agent binding")
 		case errors.Is(err, services.ErrBindingNoRepo):
 			respondBadRequest(w, r, "this binding has no repo configured — a test run needs a repo to check out")
+		case errors.Is(err, services.ErrBindingInvalidSCMConnection):
+			respondBadRequest(w, r, err.Error())
 		case errors.Is(err, services.ErrBindingRunnerNotConfigured):
 			respondConflict(w, r, "the coding-agent runner is not configured on this server")
 		case errors.Is(err, services.ErrBindingTestRunRemotePool):
