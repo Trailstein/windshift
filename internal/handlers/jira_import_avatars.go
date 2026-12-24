@@ -17,8 +17,9 @@ import (
 	"windshift/internal/services"
 	"windshift/internal/utils"
 
-	_ "golang.org/x/image/webp"
 	"uuid"
+
+	_ "golang.org/x/image/webp"
 )
 
 const (
