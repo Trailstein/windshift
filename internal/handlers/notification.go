@@ -575,7 +575,11 @@ func (nm *NotificationManager) MarkItemNotificationsAsRead(userID, itemID int) e
 	if err != nil {
 		return fmt.Errorf("mark item notifications read: %w", err)
 	}
-	if affected, _ := result.RowsAffected(); affected > 0 {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("mark item notifications read: rows affected: %w", err)
+	}
+	if affected > 0 {
 		services.PublishUserChange(userID)
 	}
 	cache, ok := nm.cacheSnapshot(userID)
